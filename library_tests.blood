@@ -39,6 +39,22 @@ test "cues require ordered intervals in range and never bridge silence" {
     assert passage([a, b], 20).is_none()
 }
 
+test "silence holds the previous page without marking a paragraph" {
+    provide { std.sys.Host } {
+        let books = library()?
+        let b = books[0].clone()
+        b.cues[0].start = 1
+        let turn = b.cues[2].start
+        for frame in [0u64, b.cues[1].end, turn - 1, b.cues[3].end, b.frames()] {
+            b.frame = frame
+            assert passage(b.cues, frame).is_none()
+            assert page_start(b) == (if frame < turn { 0 } else { 2 })
+        }
+        b.frame = turn
+        assert page_start(b) == 2 && passage(b.cues, turn) == .Some(2)
+    }
+}
+
 test "the four bundled works load their actual chapter, PCM and cue files" {
     provide { std.sys.Host } {
         let books = library()?

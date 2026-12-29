@@ -41,20 +41,25 @@ fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode) {
     }
 }
 
-// The reading page changes only on an explicit page turn. During narration,
-// keep the previous page visible through silence but remove its marker.
-fn visible_page(b: Book, mode: Mode) -> u64 {
-    if mode == .Read { return b.page }
+// During silence keep the last page in view. Only an active cue gets a marker.
+fn page_start(b: Book) -> u64 {
+    if !b.supports(.Along) { return b.unmapped_page * 2 }
     let result: u64 = 0
     for i in 0..b.cues.len() {
-        if b.frame >= b.cues[i].start { result = i / 2 * 2 }
+        if b.frame < b.cues[i].start { break }
+        result = i / 2 * 2
     }
     result
 }
 
 fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
-    let first = visible_page(b, mode)
-    let marked: Option<u64> = if mode == .Along { passage(b.cues, b.frame) } else { .None }
+    let first = page_start(b)
+    let matched = b.supports(.Along)
+    let marked: Option<u64> = if matched { passage(b.cues, b.frame) } else { .None }
+    let selectable = mode == .Read && matched
+    let row = if selectable {
+        v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
+    } else { ui.StyleId.none() }
     let narrow = width < 512.0
     let body = v.style(ui.Style { color: .Some(t.ink), font: ui.Font {
         face: ui.FACE_USER + 1, size_pt: if narrow { 18.0 } else { 20.0 },
@@ -67,7 +72,12 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
             v.text("author", b.author, v.style(type_style(t.tint(0.72), 16.0)))
         }
         for i in first..std.num.min(first + 2, b.text.len()) {
-            v.row_ix(i, ui.Box { gap: 13.0 }) { mut v =>
+            v.row_ix(i, ui.Box { gap: 13.0, style: row }) { mut v =>
+                if selectable {
+                    v.on_click(.ReadAt { paragraph: i })
+                    v.on_key(.Space, ui.Mods {}, .ReadAt { paragraph: i })
+                    v.describe_click_label("Set reading position to paragraph ${i + 1}")
+                }
                 let ink = if marked == .Some(i) { t.accent } else { ui.Color.clear() }
                 v.rect("marker", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
                     style: v.style(ui.Style { bg: .Some(ink) }) })
@@ -78,13 +88,13 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
     if mode == .Read {
         v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
             if first >= 2 {
-                v.key(.Left, ui.Mods {}, .Page { index: first - 2 })
-                action(mut v, t, "Previous", .Page { index: first - 2 })
+                v.key(.Left, ui.Mods {}, .ReadAt { paragraph: first - 2 })
+                action(mut v, t, "Previous", .ReadAt { paragraph: first - 2 })
             }
             v.text("number", "Page ${first / 2 + 1} of ${(b.text.len() + 1) / 2}", v.style(type_style(t.tint(0.72), 15.0)))
             if first + 2 < b.text.len() {
-                v.key(.Right, ui.Mods {}, .Page { index: first + 2 })
-                action(mut v, t, "Next", .Page { index: first + 2 })
+                v.key(.Right, ui.Mods {}, .ReadAt { paragraph: first + 2 })
+                action(mut v, t, "Next", .ReadAt { paragraph: first + 2 })
             }
         }
     }

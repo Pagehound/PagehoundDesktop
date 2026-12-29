@@ -49,27 +49,90 @@ priv fn wait_for_queue(device: u32, max_bytes: u32) needs { std.sys.Clock, Audio
     while Audio.remaining(device) > max_bytes && timer.elapsed_ms() < 2500 { yield_device() }
 }
 
-test "switching keeps one playing queue, independent reading place and inert late ticks" {
+test "reading sets the playback start and returning from narration keeps the last sampled frame" {
     provide { std.sys.Host, Audio } {
         let books = library()?
         let b = books[0].clone()
         let mode = Mode.Read
-        let p = Player { device: Audio.dummy(RATE.to_i32()) }
-        assert p.device != 0
-        update_book(mut p, mut b, mut mode, .Page { index: 2 })
+        let p = Player {}
+        update_book(mut p, mut b, mut mode, .ReadAt { paragraph: 2 })
         update_book(mut p, mut b, mut mode, .Select { mode: .Listen })
-        update_book(mut p, mut b, mut mode, .Seek { frame: RATE })
+        let start = b.cues[2].start
+        assert b.frame == start && timestamp(start) == "0:15"
+        p.device = Audio.dummy(RATE.to_i32())
+        assert p.device != 0
         update_book(mut p, mut b, mut mode, .Play)
         let id = p.device
         update_book(mut p, mut b, mut mode, .Select { mode: .Along })
         assert mode == .Along && p.device == id && p.playing
-        assert visible_page(b, mode) == 0 && b.page == 2
+        assert page_start(b) == 2
+        wait_for_queue(id, ((b.frames() - start) * 2 - 1).to_u32())
         update_book(mut p, mut b, mut mode, .Select { mode: .Read })
         let frame = b.frame
-        assert frame >= RATE && visible_page(b, mode) == 2
+        assert frame > start && page_start(b) == 2
         assert !p.playing && p.device == 0
         update_book(mut p, mut b, mut mode, .Tick)
-        assert frame == b.frame
+        update_book(mut p, mut b, mut mode, .Select { mode: .Listen })
+        assert mode == .Listen && b.frame == frame
+        update_book(mut p, mut b, mut mode, .Seek { frame: b.frames() })
+        update_book(mut p, mut b, mut mode, .Select { mode: .Read })
+        assert page_start(b) == 2 && b.frame == b.frames()
+        update_book(mut p, mut b, mut mode, .Select { mode: .Listen })
+        p.device = Audio.dummy(RATE.to_i32())
+        assert p.device != 0
+        update_book(mut p, mut b, mut mode, .Play)
+        assert p.playing && b.frame == 0
+        p.stop(mut b)
+    }
+}
+
+test "one place follows the book through paragraph selection, seeking and reopening from either filter" {
+    provide { std.sys.Host, Audio } {
+        let s = State { books: library()? }
+        let cmds = ui.Cmds.new<Msg>()
+        for i in [0u64, 2u64] {
+            on(mut s, .Open { index: i }, mut cmds)
+            on(mut s, .ReadAt { paragraph: 3 }, mut cmds)
+            assert page_start(s.books[i]) == 2
+            on(mut s, .Shelf, mut cmds)
+            on(mut s, .FilterBy { value: .Audio }, mut cmds)
+            on(mut s, .Open { index: i }, mut cmds)
+            assert s.mode == .Listen && s.books[i].frame == s.books[i].cues[3].start
+            let middle = RATE * 10 + 37
+            on(mut s, .Seek { frame: middle }, mut cmds)
+            on(mut s, .Shelf, mut cmds)
+            on(mut s, .FilterBy { value: .Ebooks }, mut cmds)
+            on(mut s, .Open { index: i }, mut cmds)
+            assert s.mode == .Read && page_start(s.books[i]) == 0
+            assert passage(s.books[i].cues, s.books[i].frame) == .Some(1)
+            on(mut s, .Select { mode: .Along }, mut cmds)
+            assert s.books[i].frame == middle
+            on(mut s, .Scrub { kind: .Start, frame: s.books[i].frames() }, mut cmds)
+            assert page_start(s.books[i]) == 2
+            on(mut s, .Select { mode: .Read }, mut cmds)
+            on(mut s, .Scrub { kind: .End, frame: 0 }, mut cmds)
+            assert page_start(s.books[i]) == 0 && s.books[i].frame == middle
+            on(mut s, .ReadAt { paragraph: 1 }, mut cmds)
+            on(mut s, .Select { mode: .Listen }, mut cmds)
+            assert s.books[i].frame == s.books[i].cues[1].start
+            on(mut s, .Shelf, mut cmds)
+        }
+    }
+}
+
+test "unmapped text navigates without inventing a playback time" {
+    provide { std.sys.Host, Audio } {
+        let books = library()?
+        let b = books[0].clone()
+        b.cues.clear()
+        let p = Player {}
+        let mode = Mode.Listen
+        update_book(mut p, mut b, mut mode, .Seek { frame: RATE })
+        update_book(mut p, mut b, mut mode, .Select { mode: .Read })
+        update_book(mut p, mut b, mut mode, .ReadAt { paragraph: 3 })
+        assert page_start(b) == 2 && b.frame == RATE
+        update_book(mut p, mut b, mut mode, .Select { mode: .Along })
+        assert mode == .Read
     }
 }
 

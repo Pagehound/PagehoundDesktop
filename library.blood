@@ -26,7 +26,8 @@ struct Book {
     pcm: Vec<u8> = []
     peaks: Vec<f32> = []
     cues: Vec<Cue> = []
-    page: u64 = 0
+    // Matched editions share the playback frame. Only unmapped text needs a page.
+    unmapped_page: u64 = 0
     frame: u64 = 0
 }
 

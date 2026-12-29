@@ -12,7 +12,7 @@ enum Msg {
     Shelf
     Select { mode: Mode }
     FilterBy { value: Filter }
-    Page { index: u64 }
+    ReadAt { paragraph: u64 }
     ToggleTheme
     Play
     Seek { frame: u64 }
@@ -35,7 +35,7 @@ fn Book.supports(b: Book, mode: Mode) -> bool {
     match mode {
         .Read => !b.text.is_empty()
         .Listen => !b.pcm.is_empty()
-        .Along => !b.cues.is_empty() && !b.text.is_empty() && !b.pcm.is_empty()
+        .Along => !b.text.is_empty() && b.cues.len() == b.text.len() && !b.pcm.is_empty()
     }
 }
 
@@ -63,8 +63,13 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
             if mode == .Read { p.stop(mut b) }
             active = mode
         }
-        .Page { index } => {
-            if active == .Read && index < b.text.len() { b.page = index }
+        .ReadAt { paragraph } => {
+            if active != .Read || paragraph >= b.text.len() { return }
+            if b.supports(.Along) {
+                b.frame = b.cues[paragraph].start
+            } else {
+                b.unmapped_page = paragraph / 2
+            }
         }
         .Play => { if active != .Read { p.toggle(mut b) } }
         .Seek { frame } => { if active != .Read { p.seek(mut b, frame) } }

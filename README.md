@@ -2,22 +2,24 @@
 
 # Pagehound Desktop
 
-Read an ebook, listen to its audiobook, or follow the narration paragraph by paragraph. Pagehound keeps your reading and listening positions separate, so you can listen ahead without losing your page.
+Pagehound keeps an ebook and its audiobook together under one cover. Switch from **Read** to **Listen** and the narration picks up at the paragraph you’re reading. Switch back and you’ll see the passage you just heard.
 
 <p>
   <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="49%" alt="Four books on the library shelf. Book and headphone icons show which editions are available."></a>
   <a href="docs/screenshots/read-along.png"><img src="docs/screenshots/read-along.png" width="49%" alt="The Sounding Line in dark mode, with a green line beside the paragraph being read aloud."></a>
 </p>
 
-This native desktop prototype runs offline with four sample books. It remembers your place until you quit. You can’t import your own books or connect to [Pagehound Server](https://github.com/Pagehound/PagehoundServer) yet.
+This native desktop prototype runs offline with four sample books. Two have narration matched to the text, paragraph by paragraph. Pagehound remembers your place until you quit. You can’t import your own books or connect to [Pagehound Server](https://github.com/Pagehound/PagehoundServer) yet.
 
 ## Try it
 
 Build from source on [Linux](docs/Build.md#linux) or [macOS](docs/Build.md#macos). [Windows](docs/Build.md#windows) is experimental.
 
-1. Open *The Sounding Line* and turn to page two.
-2. Choose **Listen**, press **Play**, then switch to **Read along**.
-3. Drag the waveform and watch the green line move to the paragraph you hear. Switch back to **Read** and you’ll still be on page two.
+1. Open *The Sounding Line* and turn to page two. A green line marks the first paragraph.
+2. Choose **Listen** and press **Play**. The recording picks up at 0:15 with “At their feet, far below the white foam…”
+3. Switch to **Read along**, pause and drag the waveform back to 0:10. Choose **Read**. The green line now marks “She took it up the cliff to the keeper” on page one.
+
+Click a paragraph in **Read** to choose where the narration starts. If you leave the marker alone, **Play** resumes where you paused.
 
 <details>
 <summary>Keyboard shortcuts</summary>
@@ -27,7 +29,7 @@ Build from source on [Linux](docs/Build.md#linux) or [macOS](docs/Build.md#macos
 | ← / → | Turn pages in **Read** or skip one second when the waveform has focus. |
 | Home / End | Jump to the start or end of the recording when the waveform has focus. |
 | P | Play or pause in **Listen** and **Read along**. |
-| Space | Activate the focused button or toggle playback if no button has focus. |
+| Space | Select the focused paragraph or button, or toggle playback when neither has focus. |
 | Esc | Stop playback and return to the shelf. Press again to quit. |
 | Ctrl+Q | Quit from anywhere. |
 
