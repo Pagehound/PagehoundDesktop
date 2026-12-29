@@ -24,7 +24,7 @@ fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32) {
             let jump = 5 * RATE
             action(mut v, t, "−5 s", .Seek { frame: b.frame - std.num.min(jump, b.frame) })
             v.describe_label("Back five seconds")
-            action(mut v, t, if p.playing { "Pause" } else { "Play" }, .Play, false, true)
+            action(mut v, t, if p.playing { "Pause" } else { "Play" }, .Play, true)
             action(mut v, t, "+5 s", .Seek { frame: b.frame + jump })
             v.describe_label("Forward five seconds")
         }
@@ -33,10 +33,10 @@ fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32) {
 
 fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode) {
     v.row("modes", segments(mut v, t)) { mut v =>
-        action(mut v, t, "Read", .Select { mode: .Read }, mode == .Read)
-        action(mut v, t, "Listen", .Select { mode: .Listen }, mode == .Listen)
+        choice(mut v, t, "Read", .Select { mode: .Read }, mode == .Read)
+        choice(mut v, t, "Listen", .Select { mode: .Listen }, mode == .Listen)
         if b.supports(.Along) {
-            action(mut v, t, "Read along", .Select { mode: .Along }, mode == .Along)
+            choice(mut v, t, "Read along", .Select { mode: .Along }, mode == .Along)
         }
     }
 }

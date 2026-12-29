@@ -13,11 +13,12 @@ fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
         if deleting {
             v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
         } else {
-            v.field("draft", label, s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
+            v.field("draft", "", s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
+            v.describe_label(label)
         }
         v.row("commands", ui.Box { gap: 8.0 }) { mut v =>
             if deleting || !s.draft.trim().is_empty() {
-                action(mut v, t, if deleting { "Delete" } else { "Save" }, .Save, false, true)
+                action(mut v, t, if deleting { "Delete" } else { "Save" }, .Save, true)
             }
             action(mut v, t, "Cancel", .Cancel)
         }
@@ -37,39 +38,64 @@ fn list_actions(mut v: ui.View<Msg>, s: State, t: Palette) {
     }
 }
 
-fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
-    let muted = v.style(type_style(t.tint(0.78), 16.0))
-    v.row("summary", ui.Box { gap: 18.0, align: .Center }) { mut v =>
-        art(mut v, b.cover, 88.0, 132.0, 4.0)
-        v.col("metadata", ui.Box { gap: 6.0 }) { mut v =>
-            v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
-            let lines: Vec<str> = []
-            let seen = std.Set.new<str>()
-            for ed in b.editions {
-                for series in ed.seriesList {
-                    let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name} · ${series.number}" }
-                    if !lines.contains(name) { lines.push(move name) }
-                }
-                for name in ed.genres {
-                    let genre = name.trim()
-                    if !genre.is_empty() && seen.insert(std.text.lower(genre)) { lines.push(genre.clone()) }
-                }
-            }
-            v.text_box("subjects", std.text.join(lines, "   /   "), .Fill, .Hug, muted)
-            if b.frames() > 0 { v.text("runtime", "Audio   ${timestamp(b.frames())}", muted) }
-        }
-    }
-    let title = if b.rating == 0 { "Rate this book" } else { "Rating   ${b.rating} of 5" }
-    v.text("rating", title, v.style(type_style(t.ink, 20.0, ui.FACE_USER)))
-    v.row("stars", ui.Box { gap: 3.0 }) { mut v =>
+fn rating(mut v: ui.View<Msg>, b: Book, t: Palette) {
+    v.row("stars", ui.Box { align: .Center }) { mut v =>
         for n in 1..=5 {
             v.col_ix(n, ui.Box { w: .Hug }) { mut v =>
                 action(mut v, t, if n <= b.rating { "★" } else { "☆" }, .Rate { stars: n })
                 v.describe_label("Rate ${n} of 5")
+                v.describe_radio(n == b.rating)
             }
         }
         if b.rating > 0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
     }
+}
+
+fn panel_title(mut v: ui.View<Msg>, b: Book, t: Palette, size: f32) {
+    v.text_box("heading", b.title, .Fill, .Hug, v.style(type_style(t.ink, size, ui.FACE_USER)))
+    v.describe_heading()
+}
+
+fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let compact = width < 540.0
+    let cover: f32 = if compact { 108.0 } else { 164.0 }
+    let muted = v.style(type_style(t.tint(0.78), if compact { 15.0 } else { 16.0 }))
+    v.row("summary", ui.Box { gap: if compact { 16.0 } else { 32.0 }, align: .Center }) { mut v =>
+        art(mut v, b.cover, cover, cover * 1.5, 6.0)
+        v.col("metadata", ui.Box { gap: 8.0 }) { mut v =>
+            panel_title(mut v, b, t, if compact { 26.0 } else { 36.0 })
+            v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.ink, if compact { 17.0 } else { 20.0 })))
+            let volumes: Vec<str> = []
+            let genres: Vec<str> = []
+            let seen = std.Set.new<str>()
+            for ed in b.editions {
+                for series in ed.seriesList {
+                    let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name}, Book ${series.number}" }
+                    if !volumes.contains(name) { volumes.push(move name) }
+                }
+                for name in ed.genres {
+                    let genre = name.trim()
+                    if !genre.is_empty() && seen.insert(std.text.lower(genre)) { genres.push(genre.clone()) }
+                }
+            }
+            for i in 0..volumes.len() {
+                v.text_box("series-$i", volumes[i], .Fill, .Hug, muted)
+            }
+            if !genres.is_empty() { v.text_box("genres", std.text.join(genres, ", "), .Fill, .Hug, muted) }
+            if b.frames() > 0 {
+                v.row("runtime", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("label", "Audiobook", muted)
+                    v.text("length", timestamp(b.frames()), muted)
+                }
+            }
+            if !compact { rating(mut v, b, t) }
+        }
+    }
+    if compact { rating(mut v, b, t) }
+    v.col("collections", ui.Box { gap: 4.0 }) { mut v => memberships(mut v, s, b, t, muted) }
+}
+
+fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.StyleId) {
     v.row("lists", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
         v.text("heading", "Collections", v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
         action(mut v, t, "New collection", .Edit { task: .Create })
@@ -78,7 +104,8 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         let c = s.lists[j]
         let member = c.rank(b).is_some()
         if c.shared && !member { continue }
-        v.row_ix(j, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        v.row_ix(j, ui.Box { align: .Center, gap: 12.0, min_h: 44.0,
+            pad: ui.Insets { right: if c.shared { 14.0 } else { 0.0 } } }) { mut v =>
             v.text_box("name", c.name, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
             if c.shared { v.text("shared", "Shared", muted) }
             else { action(mut v, t, if member { "Remove" } else { "Add" }, .Membership { id: c.id.clone() }) }
@@ -87,7 +114,7 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
 }
 
 fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
-    action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, false, true)
+    action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true)
     if b.marks.is_empty() {
         v.text_box("empty", "Bookmark this passage or time to return to it while Pagehound is open.", .Fill, .Hug,
             v.style(type_style(t.tint(0.76), 16.0)))
@@ -110,14 +137,15 @@ fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
 fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let st = v.style(type_style(t.ink, 17.0))
     v.row("size", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.text("label", "Text size   ${s.options.size}", st)
+        v.text("label", "Text size", st)
+        v.text("value", "${s.options.size}", st)
         v.space()
         if s.options.size > 12 { action(mut v, t, "Smaller", .Resize { larger: false }) }
         if s.options.size < 32 { action(mut v, t, "Larger", .Resize { larger: true }) }
     }
     v.row("typeface", segments(mut v, t)) { mut v =>
-        action(mut v, t, "Literata", .Typeface { serif: true }, s.options.serif)
-        action(mut v, t, "System", .Typeface { serif: false }, !s.options.serif)
+        choice(mut v, t, "Literata", .Typeface { serif: true }, s.options.serif)
+        choice(mut v, t, "System", .Typeface { serif: false }, !s.options.serif)
     }
     action(mut v, t, if s.options.marker { "Hide paragraph marker" } else { "Show paragraph marker" }, .Marker)
     v.field("find", "Find in this book", s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
@@ -142,20 +170,24 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     v.col("panel", ui.Box { h: .Fill, align: .Center }) { mut v =>
         v.scroll("book-${b.id()}-${s.panel}", ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
             h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
-            v.text_box("heading", b.title, .Fill, .Hug, v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
-            v.describe_heading()
-            if !(s.edit is .None) { editor(mut v, s, t) }
+            if !(s.edit is .None) {
+                panel_title(mut v, b, t, 32.0)
+                editor(mut v, s, t)
+            }
             else {
                 v.row("tabs", segments(mut v, t)) { mut v =>
-                    action(mut v, t, "Details", .Show { panel: .Details }, s.panel == .Details)
-                    action(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks)
-                    if b.supports(.Read) { action(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading) }
+                    choice(mut v, t, "Book details", .Show { panel: .Details }, s.panel == .Details)
+                    choice(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks)
+                    if b.supports(.Read) { choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading) }
                 }
-                if s.panel == .Details { book_details(mut v, s, b, t) }
+                if s.panel != .Details { panel_title(mut v, b, t, 32.0) }
+                if s.panel == .Details { book_details(mut v, s, b, t, width) }
                 else if s.panel == .Marks { marks(mut v, b, t, width) }
                 else if b.supports(.Read) { reading_settings(mut v, s, b, t) }
             }
-            v.text_box("session", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.72), 14.0)))
+            if s.panel != .Marks || !b.marks.is_empty() || !(s.edit is .None) {
+                v.text_box("session", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.72), 14.0)))
+            }
         }
     }
 }

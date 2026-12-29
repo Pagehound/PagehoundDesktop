@@ -26,23 +26,43 @@ fn section_name(section: Section) -> str {
 
 fn sections(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let areas = [Section.Books, .Authors, .Series, .Genres, .Collections]
-    if width < 690.0 {
-        v.text("heading", "Library", v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
-        v.describe_heading()
+    // The platform sans font varies. Wrap the group before any tab clips.
+    let compact = v.width() < 500.0
+    let font = ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: if compact { 14.0 } else { 15.0 } }
+    let needed: f32 = 8.0
+    for section in areas {
+        needed += v.measure_text(section_name(section), font) + (if compact { 12.0 } else { 28.0 })
     }
-    let cols: u64 = if width < 470.0 { 3 } else { 5 }
-    for r in 0..((areas.len() + cols - 1) / cols) {
-        v.row_ix(r, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-            if width >= 690.0 {
-                v.text("heading", "Library", v.style(type_style(t.ink, 38.0, ui.FACE_USER)))
-                v.describe_heading()
-                v.space()
-            }
-            for i in r * cols..std.num.min((r + 1) * cols, areas.len()) {
-                let section = areas[i]
-                action(mut v, t, section_name(section), .Navigate { section }, false, s.browser.section == section)
+    let cols: u64 = if needed > width { 3 } else { 5 }
+    v.col("sections", segments(mut v, t)) { mut v =>
+        for r in 0..((areas.len() + cols - 1) / cols) {
+            v.row_ix(r, ui.Box { w: .Hug, align: .Center }) { mut v =>
+                for i in r * cols..std.num.min((r + 1) * cols, areas.len()) {
+                    let section = areas[i]
+                    choice(mut v, t, section_name(section), .Navigate { section }, s.browser.section == section)
+                }
             }
         }
+    }
+}
+
+fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let inline = width >= 888.0
+    let compact = width < 500.0
+    v.col("browse", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if width < 700.0 { search_box(mut v, s, t, width - 16.0) }
+        v.row("heading", ui.Box { align: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
+            v.text("heading", "Library", v.style(type_style(t.ink, if compact { 28.0 } else { 38.0 }, ui.FACE_USER)))
+            v.describe_heading()
+            if inline { sections(mut v, s, t, width - 16.0) }
+            if width >= 332.0 {
+                v.space()
+                toolbar(mut v, s, t)
+            }
+        }
+        if !inline { sections(mut v, s, t, width - 16.0) }
+        if width < 332.0 { toolbar(mut v, s, t) }
+        if !s.browser.filters { filter_summary(mut v, s, t, width - 16.0) }
     }
 }
 
@@ -51,11 +71,17 @@ fn row_target(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
         radius: 8.0, hover_bg: .Some(t.tint(0.05)), pressed_bg: .Some(t.tint(0.11)) }) }
 }
 
-fn status_text(b: Book) -> str {
-    let labels: Vec<str> = []
-    if b.started { labels.push("In progress") } else if b.finished { labels.push("Finished") }
-    if b.rating > 0 { labels.push("${b.rating} / 5") }
-    std.text.join(labels, "   ·   ")
+fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette) {
+    if !b.started && !b.finished && b.rating == 0 { return }
+    v.row("status", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        if b.started || b.finished {
+            v.text("progress", if b.started { "In progress" } else { "Finished" }, v.style(type_style(t.accent, 14.0)))
+        }
+        if b.rating > 0 {
+            v.text("rating", "★ ${b.rating}", v.style(type_style(t.tint(0.8), 14.0)))
+            v.describe_label("Rating ${b.rating} of 5")
+        }
+    }
 }
 
 fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
@@ -67,13 +93,17 @@ fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
         art(mut v, b.cover, 44.0, 66.0, 4.0)
         v.col("work", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
-            v.text_box("by", b.author, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
+            let detail = if !resume { b.author.clone() }
+                else if b.resume == .Read { "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
+                else { "${timestamp(b.frames() - b.frame)} left" }
+            v.text_box("by", detail, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
+            if !resume && v.width() <= 600.0 { book_status(mut v, b, t) }
         }
         if resume {
             let label = if v.width() < 530.0 { "Resume" } else if b.resume == .Read { "Continue reading" } else if b.resume == .Along { "Read along" } else { "Continue listening" }
             v.text("continue", label, v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
         } else {
-            if v.width() > 600.0 { v.text("state", status_text(b), v.style(type_style(t.accent, 15.0))) }
+            if v.width() > 600.0 { book_status(mut v, b, t) }
             formats(mut v, b, t.tint(0.8))
         }
     }
@@ -117,15 +147,12 @@ fn book_grid(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, matches: Vec
 }
 
 fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let wide = width >= 700.0
     let section = s.browser.section
     let grouped = !s.browser.group.is_empty()
     let groups = directory(s)
     let page = section_name(section)
-    v.scroll("shelf-$page-${s.browser.group}", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 18.0) }) { mut v =>
-        if !wide { search_box(mut v, s, t, width) }
-        v.col("sections", ui.Box {}) { mut v => sections(mut v, s, t, width) }
-        toolbar(mut v, s, t, width)
+    v.scroll("shelf-$page-${s.browser.group}", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+        shelf_header(mut v, s, t, width)
         if s.browser.filters { filter_options(mut v, s, t, width); return }
         if grouped {
             v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
@@ -142,7 +169,7 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             if !(s.edit is .None) { return }
         }
         let count: u64 = 0
-        v.col("results", ui.Box { gap: 10.0 }) { mut v =>
+        v.col("results", ui.Box { gap: 12.0 }) { mut v =>
             for i in 0..groups.len() {
                 let g = groups[i]
                 if section != .Books && !grouped {
@@ -173,8 +200,14 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         }
         if count == 0 {
-            v.text("empty", "No books in this view.", v.style(type_style(t.ink, 18.0)))
-            if s.filter != .All || s.browser.status != .Any || !s.browser.query.is_empty() { action(mut v, t, "Clear filters", .Clear) }
+            let filtered = s.filter != .All || s.browser.status != .Any || !s.browser.query.is_empty()
+            let hint = if filtered { "No books match your search or filters." }
+                else if grouped && section == .Collections { "Open Book details to add a book to this collection." }
+                else { "No books in this view." }
+            v.col("empty", ui.Box { gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                v.text_box("message", hint, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
+                if filtered { action(mut v, t, "Clear filters", .Clear) }
+            }
         }
     }
 }

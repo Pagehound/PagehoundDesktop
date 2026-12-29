@@ -33,36 +33,40 @@ fn sort_name(value: Sort) -> str {
 
 fn showing_books(b: Browser) -> bool { b.section == .Books || !b.group.is_empty() }
 
-fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let labels: Vec<str> = []
-    if s.filter != .All { labels.push(format_name(s.filter)) }
-    if s.browser.status != .Any { labels.push(progress_name(s.browser.status)) }
-    if s.browser.order != .Default { labels.push("Sort by ${sort_name(s.browser.order)}") }
-    let summary = std.text.join(labels, "   ·   ")
-    let muted = v.style(type_style(t.tint(0.77), 15.0))
-    v.row("toolbar", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
+    v.row("toolbar", ui.Box { w: .Hug, min_h: 52.0, align: .Center, gap: 4.0 }) { mut v =>
         if s.browser.filters {
-            action(mut v, t, "Done", .Filters, false, true)
+            action(mut v, t, "Done", .Filters, true)
             action(mut v, t, "Clear filters", .Clear)
         } else {
             action(mut v, t, "Filters", .Filters)
-            if width >= 620.0 { v.text_box("filters", summary, .Fill, .Hug, muted) }
-            else { v.space() }
             if showing_books(s.browser) {
                 v.row("layout", segments(mut v, t)) { mut v =>
-                    action(mut v, t, "Covers", .ViewAs { rows: false }, !s.browser.rows)
-                    action(mut v, t, "List", .ViewAs { rows: true }, s.browser.rows)
+                    choice(mut v, t, "Covers", .ViewAs { rows: false }, !s.browser.rows)
+                    choice(mut v, t, "List", .ViewAs { rows: true }, s.browser.rows)
                 }
             }
         }
     }
-    if !s.browser.filters && width < 620.0 && !summary.is_empty() {
-        v.text_box("filters", summary, .Fill, .Hug, muted)
+}
+
+fn filter_summary(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let filtered = s.filter != .All || s.browser.status != .Any
+    let sorted = s.browser.order != .Default
+    if !filtered && !sorted { return }
+    let muted = v.style(type_style(t.tint(0.77), 15.0))
+    let wrap = width < 480.0 && filtered && sorted
+    let order = "Sort by ${sort_name(s.browser.order)}"
+    v.row("filters", ui.Box { gap: 20.0 }) { mut v =>
+        if s.filter != .All { v.text("format", format_name(s.filter), muted) }
+        if s.browser.status != .Any { v.text("state", progress_name(s.browser.status), muted) }
+        if sorted && !wrap { v.text("order", order, muted) }
     }
+    if wrap { v.text("order", order, muted) }
 }
 
 fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current: Msg, width: f32) {
-    v.col(title, ui.Box { gap: 6.0 }) { mut v =>
+    v.col(title, ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         v.text("label", title, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
         let cols: u64 = if width >= 860.0 { 6 } else if width >= 485.0 { 3 } else if width >= 334.0 { 2 } else { 1 }
         for r in 0..((items.len() + cols - 1) / cols) {
@@ -75,7 +79,7 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
                         .Progress { value } => progress_name(value)
                         _ => ""
                     }
-                    action(mut v, t, label, option, false, option == current)
+                    choice(mut v, t, label, option, option == current)
                 }
             }
         }

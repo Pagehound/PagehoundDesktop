@@ -23,14 +23,28 @@ fn type_style(color: ui.Color, pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style 
     ui.Style { color: .Some(color), font: ui.Font { size_pt: pt, face, explicit_face: true } }
 }
 
-priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: bool = false, primary: bool = false) {
-    let bg = if primary { t.accent } else if selected { t.paper } else { ui.Color.clear() }
-    let fg = if primary { t.paper } else if selected { t.ink } else { t.accent }
+priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
+    selection: Option<bool> = .None) {
+    let selected = selection ?? false
+    let filter = msg is .FilterBy || msg is .Progress || msg is .Order
+    let compact = (v.width() < 500.0 && (msg is .Navigate || filter)) ||
+        (v.width() < 360.0 && (msg is .Show || msg is .Shelf || msg is .Settings))
+    let star = match msg { .Rate { stars } => stars > 0, _ => false }
+    let raised = if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper }
+    let bg = if primary { t.accent }
+        else if selected && filter { ui.Color.mix_srgb(t.paper, t.accent, 0.16) }
+        else if selected { raised } else { ui.Color.clear() }
+    let fg = if primary { t.paper } else if selected { t.ink }
+        else if selection.is_some() { t.tint(0.8) } else { t.accent }
+    let base = if primary || selected { bg } else { t.paper }
+    let small_bar = v.width() < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
+    let pad: f32 = if star { 0.0 } else if compact { 6.0 } else if small_bar { 10.0 } else { 14.0 }
+    let size: f32 = if star { 28.0 } else if compact { 14.0 } else { 15.0 }
     let style = v.style(ui.Style {
-        pad: ui.Insets.xy(14.0, 11.0), radius: 8.0, bg: .Some(bg),
-        hover_bg: .Some(if primary { ui.Color.over_srgb(bg, fg, 0.12) } else { t.tint(0.10) }),
-        pressed_bg: .Some(if primary { ui.Color.over_srgb(bg, fg, 0.22) } else { t.tint(0.18) }),
-        ..type_style(fg, 15.0, ui.FACE_SEMIBOLD)
+        pad: ui.Insets.xy(pad, if star { 0.0 } else { 11.0 }), radius: 8.0, bg: .Some(bg),
+        hover_bg: .Some(ui.Color.mix_srgb(base, fg, if selection.is_some() && !selected { 0.16 } else { 0.07 })),
+        pressed_bg: .Some(ui.Color.mix_srgb(base, fg, if primary { 0.14 } else { 0.24 })),
+        color: .Some(fg), font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: size, align: .Center }
     })
     let key = match msg {
         .Play => "playback"
@@ -41,13 +55,19 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: 
         .Marker => "marker"
         _ => label.clone()
     }
-    v.button_box(key, label, .Hug, .Fixed { pt: 44.0 }, style, msg.clone())
+    let w: ui.Sizing = if star { .Fixed { pt: 44.0 } } else if filter && compact { .Fill } else { .Hug }
+    v.button_box(key, label, w, .Fixed { pt: 44.0 }, style, msg.clone())
     v.on_key(.Space, ui.Mods {}, msg.clone())
+    if selection.is_some() { v.describe_radio(selected) }
+}
+
+fn choice(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: bool) {
+    action(mut v, t, label, msg, false, .Some(selected))
 }
 
 fn segments(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
     ui.Box { w: .Hug, pad: ui.Insets.all(4.0),
-        style: v.style(ui.Style { bg: .Some(t.tint(0.06)), radius: 11.0 }) }
+        style: v.style(ui.Style { bg: .Some(t.tint(0.08)), radius: 12.0 }) }
 }
 
 fn art(mut v: ui.View<Msg>, id: ui.ImageId, width: f32, height: f32, radius: f32) {
@@ -92,19 +112,19 @@ fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
 fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette) {
     let muted = t.tint(0.74)
     let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
-    v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 8.0, style: target }) { mut v =>
+    v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 12.0, style: target }) { mut v =>
         v.on_click(.Open { index: i })
         v.on_key(.Space, ui.Mods {}, .Open { index: i })
         v.describe_click_label("Open ${b.title}")
         art(mut v, b.cover, width - 16.0, (width - 16.0) * 1.5, 6.0)
-        v.spacer("breath", .Hug, .Fixed { pt: 0.0 })
-        v.text("title", b.title, v.style(type_style(t.ink, if width < 192.0 { 16.0 } else { 18.0 }, ui.FACE_SEMIBOLD)))
-        v.row("author", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            formats(mut v, b, muted)
-            v.text_box("name", b.author, .Fill, .Hug, v.style(type_style(muted, 15.0)))
+        v.col("caption", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, if width < 192.0 { 16.0 } else { 18.0 }, ui.FACE_SEMIBOLD)))
+            v.row("author", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                formats(mut v, b, muted)
+                v.text_box("name", b.author, .Fill, .Hug, v.style(type_style(muted, 15.0)))
+            }
+            book_status(mut v, b, t)
         }
-        let status = status_text(b)
-        if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, v.style(type_style(t.accent, 15.0))) }
     }
 }
 
@@ -126,16 +146,18 @@ fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, back)
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
-        v.row("masthead", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 16.0) }) { mut v =>
+        v.row("masthead", ui.Box { align: .Center, gap: if width < 340.0 { 8.0 } else { 12.0 },
+            pad: ui.Insets.xy(8.0, 16.0) }) { mut v =>
             art(mut v, s.icon, 44.0, 44.0, 10.0)
-            if s.current.is_none() || width >= 680.0 {
-                v.text("brand", "Pagehound", v.style(type_style(t.ink, if width < 400.0 { 23.0 } else { 29.0 }, ui.FACE_USER)))
+            if s.current.is_none() || width >= 736.0 {
+                let small = width < 400.0 || (s.current.is_some() && width < 840.0)
+                v.text("brand", "Pagehound", v.style(type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)))
             }
             if s.current is .Some(open) {
                 action(mut v, t, "Library", .Shelf)
                 v.space()
                 if s.panel == .None {
-                    action(mut v, t, if width >= 400.0 { "Book details" } else { "Details" }, .Show { panel: .Details })
+                    action(mut v, t, "Book details", .Show { panel: .Details })
                     if width >= 536.0 { action(mut v, t, "Bookmarks", .Show { panel: .Marks }) }
                     if width >= 800.0 && s.books[open].supports(.Read) { action(mut v, t, "Reading", .Show { panel: .Reading }) }
                 } else { action(mut v, t, "Back to book", .Show { panel: .None }) }

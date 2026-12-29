@@ -38,7 +38,7 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     v.col("settings", ui.Box { align: .Center, h: .Fill }) { mut v =>
         let privacy = s.settings == .Privacy
         v.scroll(if privacy { "policy" } else { "appearance" }, ui.Box {
-            w: .Fixed { pt: std.num.min(width, 700.0) }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+            w: .Fixed { pt: std.num.min(width, 700.0) }, h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
             if privacy {
                 v.row("navigation", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                     action(mut v, t, "Settings", .Settings { screen: .Appearance })
@@ -63,8 +63,8 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 v.text("heading", "Appearance", heading)
                 v.describe_heading()
                 v.row("modes", segments(mut v, t)) { mut v =>
-                    action(mut v, t, "Light", .Light { dark: false }, !s.dark)
-                    action(mut v, t, "Dark", .Light { dark: true }, s.dark)
+                    choice(mut v, t, "Light", .Light { dark: false }, !s.dark)
+                    choice(mut v, t, "Dark", .Light { dark: true }, s.dark)
                 }
                 for j in 0..s.themes.len() {
                     let theme = s.themes[j]
@@ -72,6 +72,7 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         v.on_click(.ChooseTheme { index: j })
                         v.on_key(.Space, ui.Mods {}, .ChooseTheme { index: j })
                         v.describe_click_label("Use ${theme.name}")
+                        v.describe_radio(s.theme == j)
                         let preview = if s.dark { theme.dark.clone() } else { theme.light.clone() }
                         v.col("sample", ui.Box { pad: ui.Insets.xy(16.0, 10.0), w: .Hug,
                             style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(preview.background) ?? t.paper) }) }) { mut v =>
@@ -81,7 +82,7 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         if s.theme == j { v.text("active", "Selected", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
                     }
                 }
-                v.text_box("scope", "The sample library keeps your settings and changes until you quit.", .Fill, .Hug, body)
+                v.text_box("scope", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
                 action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
             }
         }
