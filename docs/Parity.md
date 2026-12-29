@@ -11,16 +11,18 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, set and clear stars | Bulk membership changes, server writes and conflict recovery |
 | Reading | Open the sample EPUB chapter, search paragraphs, choose type and size, show or hide the marker | Multiple spine items, contents, images, reflow, spacing and measure |
 | Listening | Play, pause, skip, seek and scrub a waveform from local PCM audio | Range requests, compressed formats, chapters, tracks, speed and system controls |
-| Switching formats | Switch between Read, Listen and Read along at the same passage when local timings cover the text | Verify server cue maps and follow settings, handle gaps, held places, finish actions, undo and other devices’ changes |
+| Switching formats | Switch between Read, Listen and Read Along at the same passage when local timings cover the text | Verify server cue maps and follow settings, handle gaps, held places, finish actions, undo and other devices’ changes |
 | Bookmarks | Save, rename, revisit and delete a passage or time | Private notes, server restore deadlines and synchronization |
 | Account | Preview Paper & Ink and Autumn in light or dark mode, read the offline privacy policy | Sign-in, account preferences, system appearance, sign-out and removal of cached data |
 | Management and activity | No server operations | Permission-aware matching, analysis, metadata and artwork edits, uploads, conversions, jobs, exports and administration |
 
 ## What the catalog test proves
 
-The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Read and listen** filter tests format availability. **Read along** also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.
+The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Both formats** filter tests format availability. **Read Along** also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.
 
-The [automated tests](../browse_tests.blood) exercise these rules without a network connection. In a separate local check, a disposable Pagehound server supplied 13 full-catalog pages of invented data. Blood decoded 616 editions into 615 works and five collections, preserved the 64-bit generation, sorted the Salt Coast series and found a narrator across both formats. The test harness supplied saved responses. Desktop has no network client yet.
+The [native controls](../icons.blood) use Pagehound Mobile’s icons for Read, Listen, Read Along, Library, Books, Authors, Series, Genres and Collections. The library tabs and reading modes each show labels when the whole group fits. The [control tests](../mode_tests.blood) check accessible names, selection and keyboard focus across window sizes.
+
+The [library tests](../browse_tests.blood) exercise the catalog rules without a network connection. In a separate local check, a disposable Pagehound server supplied 13 full-catalog pages of invented data. Blood decoded 616 editions into 615 works and five collections, preserved the 64-bit generation, sorted the Salt Coast series and found a narrator across both formats. The test harness supplied saved responses. Desktop has no network client yet.
 
 ## Next steps
 

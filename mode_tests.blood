@@ -1,0 +1,231 @@
+namespace pagehound_desktop
+
+priv fn draw_modes(b: Book, mut v: ui.View<Msg>) {
+    let width = v.width()
+    // The transport also binds Space. A focused mode must take precedence.
+    v.key(.Space, ui.Mods {}, .Play)
+    modes(mut v, palette(false), b, b.resume, width)
+}
+
+priv fn choose_mode(mut b: Book, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .Select
+    if msg is .Select { mode } { b.resume = mode }
+    move cmds
+}
+
+priv fn controls(scene: ui.Scene<Msg>) -> (Vec<ui.engine.A11yNode>, Vec<u8>) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let ids: Vec<u64> = []
+    let names: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut ids, mut names)
+    (move nodes, move names)
+}
+
+test "mode buttons keep their names, selection and targets with or without text" {
+    provide { std.sys.Host } {
+        let books = library()?
+        let b = books[0].clone()
+        b.resume = .Along
+        for width in [290.0f32, 712.0] {
+            let scene = ui.Scene.new<Msg>(width, 120.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_modes)
+            let (nodes, names) = controls(scene)
+            let labels: Vec<str> = []
+            for n in nodes {
+                if n.role != ui.engine.Role.RadioButton.raw() { continue }
+                assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                assert (n.flags & ui.CHECKED != 0) == (label == "Read Along")
+                let id = ui.Id { bits: n.id }
+                assert scene.rect_of(id.child("icon")).is_some()
+                assert scene.rect_of(id.child("label")).is_some() == (width == 712.0)
+                labels.push(move label)
+            }
+            assert labels == ["Read", "Listen", "Read Along"]
+            scene.close()
+        }
+    }
+}
+
+test "a focused mode survives resize and takes Space before the player" {
+    provide { std.sys.Host } {
+        let books = library()?
+        let b = books[0].clone()
+        let scene = ui.Scene.new<Msg>(712.0, 120.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_modes)
+        for _ in 0..3 {
+            scene.input_with(mut b, .Key { key: .Tab }, draw_modes, choose_mode)
+        }
+        let before = scene.focused()
+        assert !before.is_none()
+        scene.input_with(mut b, .Resize { width: 290.0, height: 120.0 }, draw_modes, choose_mode)
+        let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_modes)
+        assert scene.focused() == before
+        scene.input_with(mut b, .Key { key: .Space }, draw_modes, choose_mode)
+        assert b.resume == .Along
+        scene.input_with(mut b, .Key { key: .Tab }, draw_modes, choose_mode)
+        scene.input_with(mut b, .Key { key: .Enter }, draw_modes, choose_mode)
+        assert b.resume == .Read
+        scene.close()
+    }
+}
+
+priv fn draw_resume(b: Book, mut v: ui.View<Msg>) {
+    book_row(mut v, b, 0, palette(true), true)
+}
+
+test "resume announces the work, progress and mode even when only the icon fits" {
+    provide { std.sys.Host } {
+        let books = library()?
+        let b = books[0].clone()
+        b.resume = .Along
+        for width in [320.0f32, 712.0] {
+            let scene = ui.Scene.new<Msg>(width, 120.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_resume)
+            let (nodes, names) = controls(scene)
+            let found = false
+            for n in nodes {
+                if n.role != ui.engine.Role.Button.raw() { continue }
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                assert label == "${b.title}, ${timestamp(b.frames())} left, Read Along"
+                let action = ui.Id { bits: n.id }.child("continue")
+                assert scene.rect_of(action.child("icon")).is_some()
+                assert scene.rect_of(action.child("mode")).is_some() == (width == 712.0)
+                found = true
+            }
+            assert found
+            scene.close()
+        }
+    }
+}
+
+test "Both formats without timings shows just Read and Listen, both labelled" {
+    provide { std.sys.Host } {
+        let books = library()?
+        let b = books[0].clone()
+        b.cues.clear()
+        assert b.matches(.Both)
+        let scene = ui.Scene.new<Msg>(290.0, 120.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_modes)
+        let (nodes, names) = controls(scene)
+        let labels: Vec<str> = []
+        for n in nodes {
+            if n.role != ui.engine.Role.RadioButton.raw() { continue }
+            let id = ui.Id { bits: n.id }
+            assert scene.rect_of(id.child("label")).is_some()
+            let start = n.label_at.to_u64()
+            labels.push(names[start..start + n.label_len.to_u64()].to_str()?)
+        }
+        assert labels == ["Read", "Listen"]
+        scene.close()
+    }
+}
+
+priv fn draw_book_window(s: State, mut v: ui.View<Msg>) {
+    draw(0, s, mut v)
+}
+
+test "Library is a named button from the reader and settings" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        for from_book in [true, false] {
+            s.current = if from_book { .Some(0) } else { .None }
+            s.settings = if from_book { .Closed } else { .Appearance }
+            for width in [320.0f32, 632.0, 1080.0] {
+                let scene = ui.Scene.new<Msg>(width, 660.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let found = false
+                for n in nodes {
+                    let start = n.label_at.to_u64()
+                    let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    if label != "Library" { continue }
+                    assert n.role == ui.engine.Role.Button.raw()
+                    assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
+                    let id = ui.Id { bits: n.id }
+                    assert scene.rect_of(id.child("icon")).is_some()
+                    if width == 1080.0 { assert scene.rect_of(id.child("label")).is_some() }
+                    found = true
+                }
+                assert found
+                scene.close()
+            }
+        }
+    }
+}
+
+priv fn navigate_tab(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .Navigate || msg is .Filters
+    if msg is .Navigate { section } { s.browser.section = section }
+    if msg is .Filters { s.browser.filters = !s.browser.filters }
+    move cmds
+}
+
+test "library tabs keep accessible names and keyboard focus when the header reflows" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        let scene = ui.Scene.new<Msg>(1200.0, 750.0)
+        let shell = ui.FakeShell {}
+        let target = ui.Id.none()
+        for width in [1200.0f32, 860.0, 375.0, 320.0] {
+            scene.input_with(mut s, .Resize { width, height: 750.0 }, draw_book_window, navigate_tab)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let tabs: Vec<str> = []
+            for n in nodes {
+                if n.role != ui.engine.Role.RadioButton.raw() { continue }
+                let id = ui.Id { bits: n.id }
+                if scene.rect_of(id.child("icon")).is_none() { continue }
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                assert (n.flags & ui.CHECKED != 0) == (label == "Books")
+                assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
+                assert scene.rect_of(id.child("label")).is_some() == (width >= 860.0)
+                if label == "Collections" && target.is_none() { target = id }
+                tabs.push(move label)
+            }
+            assert tabs == ["Books", "Authors", "Series", "Genres", "Collections"]
+            if width == 1200.0 { scene.input_with(mut s, .Focus { id: target }, draw_book_window, navigate_tab) }
+            assert !target.is_none() && scene.focused() == target
+        }
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, navigate_tab)
+        assert s.browser.section == .Collections
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert scene.focused() == target
+        scene.close()
+    }
+}
+
+test "Filters stays focused when the toolbar moves above or below the icons" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        let scene = ui.Scene.new<Msg>(1200.0, 750.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let (nodes, names) = controls(scene)
+        let target = ui.Id.none()
+        for n in nodes {
+            let start = n.label_at.to_u64()
+            if names[start..start + n.label_len.to_u64()].to_str()? == "Filters" {
+                target = ui.Id { bits: n.id }
+            }
+        }
+        assert !target.is_none()
+        scene.input_with(mut s, .Focus { id: target }, draw_book_window, navigate_tab)
+        for width in [860.0f32, 320.0, 375.0] {
+            scene.input_with(mut s, .Resize { width, height: 750.0 }, draw_book_window, navigate_tab)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            assert scene.focused() == target
+        }
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, navigate_tab)
+        assert s.browser.filters
+        scene.close()
+    }
+}

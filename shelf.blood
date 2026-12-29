@@ -24,45 +24,63 @@ fn section_name(section: Section) -> str {
     }
 }
 
-fn sections(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let areas = [Section.Books, .Authors, .Series, .Genres, .Collections]
-    // The platform sans font varies. Wrap the group before any tab clips.
-    let compact = v.width() < 500.0
-    let font = ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: if compact { 14.0 } else { 15.0 } }
-    let needed: f32 = 8.0
-    for section in areas {
-        needed += v.measure_text(section_name(section), font) + (if compact { 12.0 } else { 28.0 })
-    }
-    let cols: u64 = if needed > width { 3 } else { 5 }
-    v.col("sections", segments(mut v, t)) { mut v =>
-        for r in 0..((areas.len() + cols - 1) / cols) {
-            v.row_ix(r, ui.Box { w: .Hug, align: .Center }) { mut v =>
-                for i in r * cols..std.num.min((r + 1) * cols, areas.len()) {
-                    let section = areas[i]
-                    choice(mut v, t, section_name(section), .Navigate { section }, s.browser.section == section)
-                }
-            }
-        }
+fn section_icon(section: Section) -> Glyph {
+    match section {
+        .Books => .Volume
+        .Authors => .Author
+        .Series => .Series
+        .Genres => .Genre
+        .Collections => .Collections
     }
 }
 
+priv fn shelf_title(mut v: ui.View<Msg>, style: ui.Style) {
+    v.text("heading", "Library", v.style(style))
+    v.describe_heading()
+}
+
 fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let inline = width >= 888.0
-    let compact = width < 500.0
+    let areas = [Section.Books, .Authors, .Series, .Genres, .Collections]
+    let title = type_style(t.ink, if width < 500.0 { 28.0 } else { 38.0 }, ui.FACE_USER)
+    let tabs: f32 = 8.0
+    for section in areas {
+        tabs += action_width(mut v, section_name(section), .Navigate { section })
+    }
+    // Reserve the full toolbar even in Collections so changing tabs never moves the group.
+    let tools = action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
+        action_width(mut v, "Covers", .ViewAs { rows: false }) + action_width(mut v, "List", .ViewAs { rows: true })
+    let room = width - 16.0
+    let inline = v.measure_text("Library", title.font) + tabs + tools + 3.0 * 16.0 <= room
     v.col("browse", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        if width < 700.0 { search_box(mut v, s, t, width - 16.0) }
-        v.row("heading", ui.Box { align: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
-            v.text("heading", "Library", v.style(type_style(t.ink, if compact { 28.0 } else { 38.0 }, ui.FACE_USER)))
-            v.describe_heading()
-            if inline { sections(mut v, s, t, width - 16.0) }
-            if width >= 332.0 {
+        if width < 700.0 { search_box(mut v, s, t, room) }
+        // Only the arrangement changes. Keep both groups under the same keys so
+        // Tab and Enter continue to work across any of the three layouts.
+        let group = if inline {
+            v.open_row("navigation", ui.Box { align: .Center, gap: 16.0 })
+        } else {
+            v.open_col("navigation", ui.Box { gap: 8.0 })
+        }
+        let beside_title = !inline && width >= 332.0
+        if beside_title {
+            v.row("commands", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                shelf_title(mut v, title)
                 v.space()
                 toolbar(mut v, s, t)
             }
+        } else { shelf_title(mut v, title) }
+        v.row("sections", segments(mut v, t)) { mut v =>
+            for section in areas {
+                choice(mut v, t, section_name(section), .Navigate { section }, s.browser.section == section, tabs <= room)
+            }
         }
-        if !inline { sections(mut v, s, t, width - 16.0) }
-        if width < 332.0 { toolbar(mut v, s, t) }
-        if !s.browser.filters { filter_summary(mut v, s, t, width - 16.0) }
+        if !beside_title {
+            v.row("commands", ui.Box { align: .Center }) { mut v =>
+                if inline { v.space() }
+                toolbar(mut v, s, t)
+            }
+        }
+        v.end(move group)
+        if !s.browser.filters { filter_summary(mut v, s, t, room) }
     }
 }
 
@@ -89,19 +107,27 @@ fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
         let msg: Msg = if resume { .Resume { index: i } } else { .Open { index: i } }
         v.on_click(msg.clone())
         v.on_key(.Space, ui.Mods {}, msg.clone())
+        let detail = if !resume { b.author.clone() }
+            else if b.resume == .Read { "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
+            else { "${timestamp(b.frames() - b.frame)} left" }
         v.describe_click_label(if resume { "Resume ${b.title}" } else { "Open ${b.title}" })
+        if resume { v.describe_label("${b.title}, $detail, ${mode_name(b.resume)}") }
         art(mut v, b.cover, 44.0, 66.0, 4.0)
         v.col("work", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
-            let detail = if !resume { b.author.clone() }
-                else if b.resume == .Read { "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
-                else { "${timestamp(b.frames() - b.frame)} left" }
             v.text_box("by", detail, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
             if !resume && v.width() <= 600.0 { book_status(mut v, b, t) }
         }
         if resume {
-            let label = if v.width() < 530.0 { "Resume" } else if b.resume == .Read { "Continue reading" } else if b.resume == .Along { "Read along" } else { "Continue listening" }
-            v.text("continue", label, v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+            let mark = mode_glyph(b.resume)
+            v.row("continue", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                glyph(mut v, "icon", mark, mark.side(), t.accent)
+                v.decorative()
+                if v.width() >= 480.0 {
+                    v.text("mode", mode_name(b.resume), v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+                    v.decorative()
+                }
+            }
         } else {
             if v.width() > 600.0 { book_status(mut v, b, t) }
             formats(mut v, b, t.tint(0.8))
@@ -147,13 +173,22 @@ fn book_grid(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, matches: Vec
 }
 
 fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    // Keep the tabs in place while scrolling through each section. The outer
+    // scroll lets the header move out of the way in very short windows.
+    v.scroll("shelf", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+        shelf_header(mut v, s, t, width)
+        shelf_results(mut v, s, t, width)
+    }
+}
+
+priv fn shelf_results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let section = s.browser.section
     let grouped = !s.browser.group.is_empty()
-    let groups = directory(s)
     let page = section_name(section)
-    v.scroll("shelf-$page-${s.browser.group}", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
-        shelf_header(mut v, s, t, width)
+    let key = if s.browser.filters { "filters" } else { "books-$page-${s.browser.group}" }
+    v.scroll(key, ui.Box { h: .Fill, min_h: 180.0, gap: 16.0 }) { mut v =>
         if s.browser.filters { filter_options(mut v, s, t, width); return }
+        let groups = directory(s)
         if grouped {
             v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 action(mut v, t, "All $page", .Group { id: "" })

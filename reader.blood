@@ -31,12 +31,28 @@ fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32) {
     }
 }
 
-fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode) {
+fn mode_name(mode: Mode) -> str {
+    match mode {
+        .Read => "Read"
+        .Listen => "Listen"
+        .Along => "Read Along"
+    }
+}
+
+fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode, width: f32) {
+    let choices = [Mode.Read, .Listen, .Along]
+    // Include the segmented control inset, each button's padding and its icon gap.
+    let needed: f32 = 8.0
+    for item in choices {
+        if b.supports(item) {
+            needed += action_width(mut v, mode_name(item), .Select { mode: item })
+        }
+    }
     v.row("modes", segments(mut v, t)) { mut v =>
-        choice(mut v, t, "Read", .Select { mode: .Read }, mode == .Read)
-        choice(mut v, t, "Listen", .Select { mode: .Listen }, mode == .Listen)
-        if b.supports(.Along) {
-            choice(mut v, t, "Read along", .Select { mode: .Along }, mode == .Along)
+        for item in choices {
+            if b.supports(item) {
+                choice(mut v, t, mode_name(item), .Select { mode: item }, mode == item, width >= needed)
+            }
         }
     }
 }
@@ -107,7 +123,7 @@ fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width
     let measure = std.num.min<f32>(width, 712.0)
     let both = b.supports(.Read) && b.supports(.Listen)
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-        if both { modes(mut v, t, b, mode) }
+        if both { modes(mut v, t, b, mode, width) }
         v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0 }) { mut v =>
             if !b.supports(mode) {
                 v.text("missing", "Book unavailable. Restore the sample files and reopen Pagehound.", v.style(type_style(t.ink, 18.0)))

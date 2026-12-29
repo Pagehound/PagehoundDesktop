@@ -2,7 +2,7 @@
 
 Last updated December 29, 2026
 
-This policy covers the offline prototype of Pagehound Desktop. You can read, listen and follow the narration in the sample library. The app has no ads, analytics or automatic crash reporting. It does not send your reading or listening history to the developers or anyone else.
+This policy covers the offline prototype of Pagehound Desktop. In the sample library you can read an ebook, listen to an audiobook or use Read Along to follow the text while you listen. The app has no ads, analytics or automatic crash reporting. It does not send your reading or listening history to the developers or anyone else.
 
 ## On your device
 

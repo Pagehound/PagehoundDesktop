@@ -23,12 +23,52 @@ fn type_style(color: ui.Color, pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style 
     ui.Style { color: .Some(color), font: ui.Font { size_pt: pt, face, explicit_face: true } }
 }
 
+priv fn symbol(msg: Msg) -> Option<Glyph> {
+    match msg {
+        .Select { mode } => .Some(mode_glyph(mode))
+        .Shelf => .Some(.Library)
+        .Settings { screen } => if screen == .Closed { .Some(.Library) } else { .None }
+        .Navigate { section } => .Some(section_icon(section))
+        _ => .None
+    }
+}
+
+// Use the same dimensions when deciding which labels fit and drawing them.
+@derive(Copy)
+struct ButtonSize {
+    font: ui.Font
+    pad: f32
+    side: f32
+}
+
+priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
+    let filter = msg is .FilterBy || msg is .Progress || msg is .Order
+    let compact = (width < 500.0 && (msg is .Navigate || filter)) ||
+        (width < 360.0 && (msg is .Show || msg is .Shelf || msg is .Settings))
+    let star = match msg { .Rate { stars } => stars > 0, _ => false }
+    let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
+    let pad: f32 = if star { 0.0 } else if compact { 6.0 }
+        else if small_bar || msg is .Navigate { 10.0 } else { 14.0 }
+    let size: f32 = if star { 28.0 } else if compact { 14.0 } else { 15.0 }
+    let side: f32 = match msg {
+        .Select { mode } => mode_glyph(mode).side()
+        .Navigate { section: _ } => 22.0
+        _ => 21.0
+    }
+    ButtonSize { pad, side, font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: size, align: .Center } }
+}
+
+fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
+    let dims = button_size(v.width(), msg)
+    let icon: f32 = if symbol(msg).is_some() { dims.side + 8.0 } else { 0.0 }
+    dims.pad * 2.0 + icon + v.measure_text(label, dims.font)
+}
+
 priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
-    selection: Option<bool> = .None) {
+    selection: Option<bool> = .None, words: bool = true) {
     let selected = selection ?? false
     let filter = msg is .FilterBy || msg is .Progress || msg is .Order
-    let compact = (v.width() < 500.0 && (msg is .Navigate || filter)) ||
-        (v.width() < 360.0 && (msg is .Show || msg is .Shelf || msg is .Settings))
+    let dims = button_size(v.width(), msg)
     let star = match msg { .Rate { stars } => stars > 0, _ => false }
     let raised = if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper }
     let bg = if primary { t.accent }
@@ -37,16 +77,18 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     let fg = if primary { t.paper } else if selected { t.ink }
         else if selection.is_some() { t.tint(0.8) } else { t.accent }
     let base = if primary || selected { bg } else { t.paper }
-    let small_bar = v.width() < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
-    let pad: f32 = if star { 0.0 } else if compact { 6.0 } else if small_bar { 10.0 } else { 14.0 }
-    let size: f32 = if star { 28.0 } else if compact { 14.0 } else { 15.0 }
     let style = v.style(ui.Style {
-        pad: ui.Insets.xy(pad, if star { 0.0 } else { 11.0 }), radius: 8.0, bg: .Some(bg),
+        pad: ui.Insets.xy(dims.pad, if star { 0.0 } else { 11.0 }), radius: 8.0, bg: .Some(bg),
         hover_bg: .Some(ui.Color.mix_srgb(base, fg, if selection.is_some() && !selected { 0.16 } else { 0.07 })),
         pressed_bg: .Some(ui.Color.mix_srgb(base, fg, if primary { 0.14 } else { 0.24 })),
-        color: .Some(fg), font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: size, align: .Center }
+        color: .Some(fg), font: dims.font
     })
     let key = match msg {
+        .Select { mode } => match mode {
+            .Read => "mode-read"
+            .Listen => "mode-listen"
+            .Along => "mode-along"
+        }
         .Play => "playback"
         .ToggleTheme => "appearance"
         .Rate { stars } => "rate-$stars"
@@ -55,14 +97,32 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
         .Marker => "marker"
         _ => label.clone()
     }
-    let w: ui.Sizing = if star { .Fixed { pt: 44.0 } } else if filter && compact { .Fill } else { .Hug }
+    if symbol(msg) is .Some(mark) {
+        // One focus target per action, even when its text disappears on resize.
+        v.row(key, ui.Box { w: .Hug, min_w: 44.0, h: .Fixed { pt: 44.0 },
+            pad: ui.Insets.xy(dims.pad, 0.0), gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
+            v.on_click(msg.clone())
+            v.on_key(.Space, ui.Mods {}, msg.clone())
+            v.on_key(.Enter, ui.Mods {}, msg.clone())
+            v.describe_label(label)
+            if selection.is_some() { v.describe_radio(selected) }
+            glyph(mut v, "icon", mark, dims.side, fg)
+            v.decorative()
+            if words {
+                v.text("label", label, v.style(type_style(fg, dims.font.size_pt, ui.FACE_SEMIBOLD)))
+                v.decorative()
+            }
+        }
+        return
+    }
+    let w: ui.Sizing = if star { .Fixed { pt: 44.0 } } else if filter && v.width() < 500.0 { .Fill } else { .Hug }
     v.button_box(key, label, w, .Fixed { pt: 44.0 }, style, msg.clone())
     v.on_key(.Space, ui.Mods {}, msg.clone())
     if selection.is_some() { v.describe_radio(selected) }
 }
 
-fn choice(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: bool) {
-    action(mut v, t, label, msg, false, .Some(selected))
+priv fn choice(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: bool, words: bool = true) {
+    action(mut v, t, label, msg, false, .Some(selected), words)
 }
 
 fn segments(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
@@ -84,27 +144,12 @@ fn art(mut v: ui.View<Msg>, id: ui.ImageId, width: f32, height: f32, radius: f32
 }
 
 fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
-    let st = ui.canvas.StrokeStyle { width: 1.4, ink: color, caps: ui.CAP_ROUND }
     if !b.ebook.is_empty() {
-        v.canvas_static("epub", ui.Size.new(17.0, 16.0)) { mut c =>
-            for x in [1.0f32, 8.5, 16.0] {
-                c.line(ui.canvas.Pt.new(x, 3.0), ui.canvas.Pt.new(x, 14.0), st)
-            }
-            for y in [3.0f32, 14.0] {
-                c.quad_bezier(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(5.0, y - 2.0), ui.canvas.Pt.new(8.5, y), st)
-                c.quad_bezier(ui.canvas.Pt.new(8.5, y), ui.canvas.Pt.new(12.0, y - 2.0), ui.canvas.Pt.new(16.0, y), st)
-            }
-        }
+        glyph(mut v, "epub", .Book, 17.0, color)
         v.describe_image("Ebook")
     }
     if !b.audio.is_empty() {
-        v.canvas_static("audio", ui.Size.new(16.0, 16.0)) { mut c =>
-            c.arc(ui.canvas.Pt.new(8.0, 8.0), 6.5, 3.14159, 6.28318, st)
-            for x in [2.3f32, 13.7] {
-                c.line(ui.canvas.Pt.new(x, 9.0), ui.canvas.Pt.new(x, 13.0),
-                    ui.canvas.StrokeStyle { width: 3.2, ..st })
-            }
-        }
+        glyph(mut v, "audio", .Headphones, 17.0, color)
         v.describe_image("Audiobook")
     }
 }
@@ -146,30 +191,41 @@ fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, back)
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
-        v.row("masthead", ui.Box { align: .Center, gap: if width < 340.0 { 8.0 } else { 12.0 },
+        let gap: f32 = if width < 340.0 { 8.0 } else { 12.0 }
+        v.row("masthead", ui.Box { align: .Center, gap,
             pad: ui.Insets.xy(8.0, 16.0) }) { mut v =>
             art(mut v, s.icon, 44.0, 44.0, 10.0)
+            let appearance = if s.dark { "Light mode" } else { "Dark mode" }
+            // Reserve the logo, outer insets and the gap before the flexible space.
+            let room = width - 44.0 - 16.0 - gap
+            if width >= 490.0 { room -= gap + action_width(mut v, appearance, .ToggleTheme) }
             if s.current.is_none() || width >= 736.0 {
                 let small = width < 400.0 || (s.current.is_some() && width < 840.0)
-                v.text("brand", "Pagehound", v.style(type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)))
+                let brand = type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)
+                room -= gap + v.measure_text("Pagehound", brand.font)
+                v.text("brand", "Pagehound", v.style(brand))
             }
+            let library_width = gap + action_width(mut v, "Library", .Shelf)
             if s.current is .Some(open) {
-                action(mut v, t, "Library", .Shelf)
-                v.space()
+                let links: Vec<(str, Panel)> = []
                 if s.panel == .None {
-                    action(mut v, t, "Book details", .Show { panel: .Details })
-                    if width >= 536.0 { action(mut v, t, "Bookmarks", .Show { panel: .Marks }) }
-                    if width >= 800.0 && s.books[open].supports(.Read) { action(mut v, t, "Reading", .Show { panel: .Reading }) }
-                } else { action(mut v, t, "Back to book", .Show { panel: .None }) }
+                    links.push(("Book details", .Details))
+                    if width >= 536.0 { links.push(("Bookmarks", .Marks)) }
+                    if width >= 800.0 && s.books[open].supports(.Read) { links.push(("Reading", .Reading)) }
+                } else { links.push(("Back to book", .None)) }
+                for (label, panel) in links { room -= gap + action_width(mut v, label, .Show { panel }) }
+                action(mut v, t, "Library", .Shelf, false, .None, room >= library_width)
+                v.space()
+                for (label, panel) in links { action(mut v, t, label, .Show { panel }) }
             } else {
                 v.space()
                 if s.settings == .Closed {
                     if width >= 700.0 { search_box(mut v, s, t, std.num.min<f32>(410.0, width - 515.0)) }
                     action(mut v, t, "Settings", .Settings { screen: .Appearance })
-                } else { action(mut v, t, "Library", .Settings { screen: .Closed }) }
+                } else { action(mut v, t, "Library", .Settings { screen: .Closed }, false, .None, room >= library_width) }
             }
             if width >= 490.0 {
-                action(mut v, t, if s.dark { "Light mode" } else { "Dark mode" }, .ToggleTheme)
+                action(mut v, t, appearance, .ToggleTheme)
             }
         }
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.tint(0.14)) }) })

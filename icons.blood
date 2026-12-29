@@ -1,0 +1,156 @@
+namespace pagehound_desktop
+
+// PagehoundMobile's template icons, drawn on their original SVG grids.
+// Keep volume (Books), books (Library) and read_book (Read) distinct.
+@derive(Copy, Eq)
+enum Glyph { Book, Headphones, Narration, Library, Collections, Volume, Author, Series, Genre }
+
+fn mode_glyph(mode: Mode) -> Glyph {
+    match mode {
+        .Read => .Book
+        .Listen => .Headphones
+        .Along => .Narration
+    }
+}
+
+fn Glyph.side(icon: Glyph) -> f32 { if icon == .Narration { 32.0 } else { 24.0 } }
+
+priv fn pt(s: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * s, y * s) }
+
+fn glyph(mut v: ui.View<Msg>, key: str, icon: Glyph, side: f32, ink: ui.Color) {
+    let s = side / icon.side()
+    let weight: f32 = if icon == .Narration { 2.0 } else { 1.8 }
+    let st = ui.canvas.StrokeStyle { width: weight * s, ink, caps: ui.CAP_ROUND }
+    v.canvas_static(key, ui.Size.new(side, side)) { mut c =>
+        match icon {
+            .Book => {
+                c.quad_bezier(pt(s, 12.0, 6.0), pt(s, 8.0, 3.0), pt(s, 2.0, 5.0), st)
+                c.line(pt(s, 2.0, 5.0), pt(s, 2.0, 19.0), st)
+                c.quad_bezier(pt(s, 2.0, 19.0), pt(s, 7.0, 17.0), pt(s, 12.0, 20.0), st)
+                c.quad_bezier(pt(s, 12.0, 20.0), pt(s, 17.0, 17.0), pt(s, 22.0, 19.0), st)
+                c.line(pt(s, 22.0, 19.0), pt(s, 22.0, 5.0), st)
+                c.quad_bezier(pt(s, 22.0, 5.0), pt(s, 16.0, 3.0), pt(s, 12.0, 6.0), st)
+                c.line(pt(s, 12.0, 6.0), pt(s, 12.0, 20.0), st)
+            }
+            .Headphones => {
+                c.line(pt(s, 3.0, 14.0), pt(s, 3.0, 12.0), st)
+                c.arc(pt(s, 12.0, 12.0), 9.0 * s, 3.1415927, 6.2831853, st)
+                c.line(pt(s, 21.0, 12.0), pt(s, 21.0, 14.0), st)
+                c.quad_bezier(pt(s, 3.0, 14.0), pt(s, 3.0, 12.0), pt(s, 5.0, 12.0), st)
+                c.line(pt(s, 5.0, 12.0), pt(s, 8.0, 12.0), st)
+                c.line(pt(s, 8.0, 12.0), pt(s, 8.0, 21.0), st)
+                c.line(pt(s, 8.0, 21.0), pt(s, 6.0, 21.0), st)
+                c.quad_bezier(pt(s, 6.0, 21.0), pt(s, 3.0, 21.0), pt(s, 3.0, 18.0), st)
+                c.line(pt(s, 3.0, 18.0), pt(s, 3.0, 14.0), st)
+                c.quad_bezier(pt(s, 21.0, 14.0), pt(s, 21.0, 12.0), pt(s, 19.0, 12.0), st)
+                c.line(pt(s, 19.0, 12.0), pt(s, 16.0, 12.0), st)
+                c.line(pt(s, 16.0, 12.0), pt(s, 16.0, 21.0), st)
+                c.line(pt(s, 16.0, 21.0), pt(s, 18.0, 21.0), st)
+                c.quad_bezier(pt(s, 18.0, 21.0), pt(s, 21.0, 21.0), pt(s, 21.0, 18.0), st)
+                c.line(pt(s, 21.0, 18.0), pt(s, 21.0, 14.0), st)
+            }
+            .Narration => {
+                c.line(pt(s, 2.0, 20.0), pt(s, 2.0, 16.0), st)
+                c.arc(pt(s, 16.0, 16.0), 14.0 * s, 3.1415927, 6.2831853, st)
+                c.line(pt(s, 30.0, 16.0), pt(s, 30.0, 20.0), st)
+                c.quad_bezier(pt(s, 2.0, 18.0), pt(s, 2.0, 16.0), pt(s, 4.0, 16.0), st)
+                c.line(pt(s, 4.0, 16.0), pt(s, 5.0, 16.0), st)
+                c.line(pt(s, 5.0, 16.0), pt(s, 5.0, 25.0), st)
+                c.line(pt(s, 5.0, 25.0), pt(s, 4.0, 25.0), st)
+                c.quad_bezier(pt(s, 4.0, 25.0), pt(s, 2.0, 25.0), pt(s, 2.0, 22.0), st)
+                c.line(pt(s, 2.0, 22.0), pt(s, 2.0, 18.0), st)
+                c.quad_bezier(pt(s, 30.0, 18.0), pt(s, 30.0, 16.0), pt(s, 28.0, 16.0), st)
+                c.line(pt(s, 28.0, 16.0), pt(s, 27.0, 16.0), st)
+                c.line(pt(s, 27.0, 16.0), pt(s, 27.0, 25.0), st)
+                c.line(pt(s, 27.0, 25.0), pt(s, 28.0, 25.0), st)
+                c.quad_bezier(pt(s, 28.0, 25.0), pt(s, 30.0, 25.0), pt(s, 30.0, 22.0), st)
+                c.line(pt(s, 30.0, 22.0), pt(s, 30.0, 18.0), st)
+                c.quad_bezier(pt(s, 16.0, 16.0), pt(s, 12.0, 13.0), pt(s, 8.5, 14.0), st)
+                c.line(pt(s, 8.5, 14.0), pt(s, 8.5, 26.0), st)
+                c.quad_bezier(pt(s, 8.5, 26.0), pt(s, 12.0, 25.0), pt(s, 16.0, 28.0), st)
+                c.quad_bezier(pt(s, 16.0, 28.0), pt(s, 20.0, 25.0), pt(s, 23.5, 26.0), st)
+                c.line(pt(s, 23.5, 26.0), pt(s, 23.5, 14.0), st)
+                c.quad_bezier(pt(s, 23.5, 14.0), pt(s, 20.0, 13.0), pt(s, 16.0, 16.0), st)
+                c.line(pt(s, 16.0, 16.0), pt(s, 16.0, 28.0), st)
+            }
+            .Library => {
+                c.line(pt(s, 3.0, 4.0), pt(s, 7.0, 4.0), st)
+                c.line(pt(s, 7.0, 4.0), pt(s, 7.0, 20.0), st)
+                c.line(pt(s, 7.0, 20.0), pt(s, 3.0, 20.0), st)
+                c.line(pt(s, 3.0, 20.0), pt(s, 3.0, 4.0), st)
+                c.line(pt(s, 7.0, 6.0), pt(s, 11.0, 6.0), st)
+                c.line(pt(s, 11.0, 6.0), pt(s, 11.0, 20.0), st)
+                c.line(pt(s, 11.0, 20.0), pt(s, 7.0, 20.0), st)
+                c.line(pt(s, 7.0, 20.0), pt(s, 7.0, 6.0), st)
+                c.line(pt(s, 13.0, 5.0), pt(s, 17.0, 4.0), st)
+                c.line(pt(s, 17.0, 4.0), pt(s, 21.0, 19.0), st)
+                c.line(pt(s, 21.0, 19.0), pt(s, 17.0, 20.0), st)
+                c.line(pt(s, 17.0, 20.0), pt(s, 13.0, 5.0), st)
+            }
+            .Collections => {
+                c.quad_bezier(pt(s, 3.0, 10.0), pt(s, 3.0, 8.0), pt(s, 5.0, 8.0), st)
+                c.line(pt(s, 5.0, 8.0), pt(s, 19.0, 8.0), st)
+                c.quad_bezier(pt(s, 19.0, 8.0), pt(s, 21.0, 8.0), pt(s, 21.0, 10.0), st)
+                c.line(pt(s, 21.0, 10.0), pt(s, 21.0, 19.0), st)
+                c.quad_bezier(pt(s, 21.0, 19.0), pt(s, 21.0, 21.0), pt(s, 19.0, 21.0), st)
+                c.line(pt(s, 19.0, 21.0), pt(s, 5.0, 21.0), st)
+                c.quad_bezier(pt(s, 5.0, 21.0), pt(s, 3.0, 21.0), pt(s, 3.0, 19.0), st)
+                c.line(pt(s, 3.0, 19.0), pt(s, 3.0, 10.0), st)
+                c.line(pt(s, 5.0, 5.0), pt(s, 19.0, 5.0), st)
+                c.line(pt(s, 8.0, 2.0), pt(s, 16.0, 2.0), st)
+            }
+            .Volume => {
+                c.line(pt(s, 19.0, 17.0), pt(s, 7.0, 17.0), st)
+                c.quad_bezier(pt(s, 7.0, 17.0), pt(s, 5.0, 17.0), pt(s, 5.0, 19.0), st)
+                c.quad_bezier(pt(s, 5.0, 19.0), pt(s, 5.0, 21.0), pt(s, 7.0, 21.0), st)
+                c.line(pt(s, 7.0, 21.0), pt(s, 19.0, 21.0), st)
+                c.line(pt(s, 5.0, 19.0), pt(s, 5.0, 5.0), st)
+                c.quad_bezier(pt(s, 5.0, 5.0), pt(s, 5.0, 3.0), pt(s, 7.0, 3.0), st)
+                c.line(pt(s, 7.0, 3.0), pt(s, 19.0, 3.0), st)
+                c.line(pt(s, 19.0, 3.0), pt(s, 19.0, 17.0), st)
+                c.line(pt(s, 17.0, 17.0), pt(s, 17.0, 21.0), st)
+                c.line(pt(s, 10.0, 3.0), pt(s, 10.0, 11.0), st)
+                c.line(pt(s, 10.0, 11.0), pt(s, 12.5, 9.0), st)
+                c.line(pt(s, 12.5, 9.0), pt(s, 15.0, 11.0), st)
+                c.line(pt(s, 15.0, 11.0), pt(s, 15.0, 3.0), st)
+            }
+            .Author => {
+                c.arc(pt(s, 12.0, 7.0), 4.0 * s, 0.0, 3.1415927, st)
+                c.arc(pt(s, 12.0, 7.0), 4.0 * s, 3.1415927, 6.2831853, st)
+                c.line(pt(s, 4.0, 21.0), pt(s, 4.0, 20.0), st)
+                c.quad_bezier(pt(s, 4.0, 20.0), pt(s, 4.0, 14.0), pt(s, 12.0, 14.0), st)
+                c.quad_bezier(pt(s, 12.0, 14.0), pt(s, 20.0, 14.0), pt(s, 20.0, 20.0), st)
+                c.line(pt(s, 20.0, 20.0), pt(s, 20.0, 21.0), st)
+            }
+            .Series => {
+                c.line(pt(s, 19.0, 3.0), pt(s, 5.0, 3.0), st)
+                c.quad_bezier(pt(s, 5.0, 3.0), pt(s, 2.0, 3.0), pt(s, 2.0, 6.0), st)
+                c.quad_bezier(pt(s, 2.0, 6.0), pt(s, 2.0, 9.0), pt(s, 5.0, 9.0), st)
+                c.line(pt(s, 5.0, 9.0), pt(s, 19.0, 9.0), st)
+                c.line(pt(s, 17.0, 3.0), pt(s, 17.0, 9.0), st)
+                c.line(pt(s, 5.0, 9.0), pt(s, 19.0, 9.0), st)
+                c.quad_bezier(pt(s, 19.0, 9.0), pt(s, 22.0, 9.0), pt(s, 22.0, 12.0), st)
+                c.quad_bezier(pt(s, 22.0, 12.0), pt(s, 22.0, 15.0), pt(s, 19.0, 15.0), st)
+                c.line(pt(s, 19.0, 15.0), pt(s, 5.0, 15.0), st)
+                c.line(pt(s, 7.0, 9.0), pt(s, 7.0, 15.0), st)
+                c.line(pt(s, 19.0, 15.0), pt(s, 5.0, 15.0), st)
+                c.quad_bezier(pt(s, 5.0, 15.0), pt(s, 2.0, 15.0), pt(s, 2.0, 18.0), st)
+                c.quad_bezier(pt(s, 2.0, 18.0), pt(s, 2.0, 21.0), pt(s, 5.0, 21.0), st)
+                c.line(pt(s, 5.0, 21.0), pt(s, 19.0, 21.0), st)
+                c.line(pt(s, 17.0, 15.0), pt(s, 17.0, 21.0), st)
+            }
+            .Genre => {
+                c.quad_bezier(pt(s, 3.0, 5.0), pt(s, 3.0, 3.0), pt(s, 5.0, 3.0), st)
+                c.line(pt(s, 5.0, 3.0), pt(s, 12.0, 3.0), st)
+                c.line(pt(s, 12.0, 3.0), pt(s, 21.0, 12.0), st)
+                c.quad_bezier(pt(s, 21.0, 12.0), pt(s, 22.0, 13.0), pt(s, 21.0, 14.0), st)
+                c.line(pt(s, 21.0, 14.0), pt(s, 14.0, 21.0), st)
+                c.quad_bezier(pt(s, 14.0, 21.0), pt(s, 13.0, 22.0), pt(s, 12.0, 21.0), st)
+                c.line(pt(s, 12.0, 21.0), pt(s, 3.0, 12.0), st)
+                c.line(pt(s, 3.0, 12.0), pt(s, 3.0, 5.0), st)
+                c.arc(pt(s, 7.5, 7.5), 1.5 * s, 0.0, 3.1415927, st)
+                c.arc(pt(s, 7.5, 7.5), 1.5 * s, 3.1415927, 6.2831853, st)
+            }
+        }
+    }
+}
