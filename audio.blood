@@ -1,0 +1,101 @@
+namespace pagehound_desktop
+
+extern service Audio {
+    fn open(rate: i32) -> u32 = "ph_audio_open"
+    fn dummy(rate: i32) -> u32 = "ph_audio_dummy"
+    fn close(device: u32) = "ph_audio_close"
+    fn pause(device: u32, paused: i32) = "SDL_PauseAudioDevice"
+    fn clear(device: u32) = "SDL_ClearQueuedAudio"
+    fn queue(device: u32, @ptr samples: [u8], size: u32) -> i32 = "SDL_QueueAudio"
+    fn remaining(device: u32) -> u32 = "SDL_GetQueuedAudioSize"
+}
+
+const RATE: u64 = 16000
+
+struct Player {
+    device: u32 = 0
+    playing: bool = false
+    failed: bool = false
+    drag: Option<Scrub> = .None
+}
+
+@derive(Copy)
+struct Scrub { origin: u64, resume: bool }
+
+// SDL copies the requested suffix. Its remaining queue estimates the head
+// of playback to within the device buffer, even after a backwards seek.
+fn Player.sample(mut p: Player, mut b: Book) needs { Audio } {
+    if !p.playing { return }
+    let left = Audio.remaining(p.device).to_u64() / 2
+    b.frame = b.frames() - std.num.min(left, b.frames())
+    if left == 0 {
+        Audio.pause(p.device, 1)
+        p.playing = false
+    }
+}
+
+fn Player.pause(mut p: Player, mut b: Book) needs { Audio } {
+    if p.playing {
+        Audio.pause(p.device, 1)
+        p.sample(mut b)
+        p.playing = false
+    }
+}
+
+fn Player.stop(mut p: Player, mut b: Book) needs { Audio } {
+    p.pause(mut b)
+    if p.drag is .Some(d) { b.frame = d.origin }
+    p.drag = .None
+    Audio.close(p.device)
+    p.device = 0
+    p.failed = false
+}
+
+fn Player.seek(mut p: Player, mut b: Book, target: u64) needs { Audio } {
+    p.drag = .None
+    b.frame = std.num.min(target, b.frames())
+    if p.device == 0 { return }
+    Audio.pause(p.device, 1)
+    Audio.clear(p.device)
+    if b.frame == b.frames() {
+        p.playing = false
+        return
+    }
+    let data = b.pcm.view_of()
+    let tail = data[b.frame * 2..data.len]
+    p.failed = Audio.queue(p.device, tail, tail.len.to_u32()) != 0
+    if p.failed { p.playing = false }
+    if p.playing { Audio.pause(p.device, 0) }
+}
+
+// Preview movements without copying the PCM suffix on every pointer event.
+// Crossing the end mid-gesture must not turn a playing seek into a paused one.
+fn Player.scrub(mut p: Player, mut b: Book, kind: ui.DragKind, frame: u64) needs { Audio } {
+    if kind is .Start {
+        let resume = p.playing
+        p.pause(mut b)
+        p.drag = .Some(Scrub { origin: b.frame, resume })
+    }
+    let .Some(d) = p.drag else { return }
+    match kind {
+        .Start | .Move => b.frame = std.num.min(frame, b.frames())
+        .End | .Cancel => {
+            p.playing = d.resume
+            p.seek(mut b, if kind is .End { frame } else { d.origin })
+        }
+    }
+}
+
+fn Player.toggle(mut p: Player, mut b: Book) needs { Audio } {
+    if p.playing {
+        p.pause(mut b)
+        return
+    }
+    if b.frames() == 0 { return }
+    if p.device == 0 { p.device = Audio.open(RATE.to_i32()) }
+    p.failed = p.device == 0
+    if p.failed { return }
+    let target = if b.frame == b.frames() { 0 } else { b.frame }
+    p.playing = true
+    p.seek(mut b, target)
+}

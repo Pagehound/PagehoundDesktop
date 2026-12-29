@@ -1,0 +1,23 @@
+#!/bin/sh
+# Exercise Blood code generation and Clang's object writer for six desktop ABIs.
+# This does not build the C hosts or link the native SDKs.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p .blood
+out=$(mktemp -d "$PWD/.blood/targets.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+              x86_64-apple-darwin aarch64-apple-darwin \
+              x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+do
+    echo "$target"
+    blood build --dev --target "$target" --emit ir -o "$out/$target"
+    (
+        cd "$out/$target"
+        grep -Fq "target triple = \"$target\"" 0000-*.ll
+        # Clang expands vendor OS versions in the triple.
+        printf '%s\0' ./*.ll | xargs -0 -P 4 -n 8 "${CC:-clang}" --target="$target" -Wno-override-module -c
+        for unit in ./*.ll; do test -s "${unit%.ll}.o"; done
+        file 0000-*.o
+    )
+done

@@ -1,0 +1,78 @@
+#!/bin/sh
+# Build both slices on Apple Silicon and package a local, ad hoc signed application.
+set -eu
+cd -P "$(dirname "$0")/.."
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Run on an Apple Silicon Mac." >&2; exit 1; }
+out="$PWD/.blood/macos"
+mkdir -p "$out"
+work=$(mktemp -d "$out/build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+sdk="$out/sdl"
+lib=libSDL2-2.0.0.dylib
+if [ ! -f "$sdk/SDL2-2.32.10-LICENSE.txt" ] || [ ! -f "$sdk/lib/$lib" ]; then
+    (
+        cd "$work"
+        curl -fsSL --retry 2 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz -o SDL2.tar.gz
+        echo '5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  SDL2.tar.gz' | shasum -a 256 -c -
+        tar -xzf SDL2.tar.gz
+        cmake -S SDL2-2.32.10 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_INSTALL_PREFIX="$sdk" \
+            -DCMAKE_INSTALL_NAME_DIR=@rpath -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF
+        cmake --build build --parallel 5
+        cmake --install build
+        cp SDL2-2.32.10/LICENSE.txt "$sdk/SDL2-2.32.10-LICENSE.txt"
+    )
+fi
+for arch in arm64 x86_64; do lipo "$sdk/lib/$lib" -verify_arch "$arch"; done
+export BLOOD_CC="$PWD/tools/macos-clang" MACOSX_DEPLOYMENT_TARGET=15.0
+blood check
+blood test
+blood lint
+blood build --release --target aarch64-apple-darwin -o "$work/arm64"
+blood build --release --target x86_64-apple-darwin -o "$work/x86_64"
+
+bundle="$work/Pagehound.app"
+contents="$bundle/Contents"
+exe="$contents/MacOS/Pagehound"
+resources="$contents/Resources"
+mkdir -p "$contents/MacOS" "$contents/Frameworks" "$resources" "$work/Pagehound.iconset"
+cp macos/Info.plist "$contents"
+cp macos/Pagehound.png "$work/Pagehound.iconset/icon_512x512@2x.png"
+for size in 16 32 128 256 512; do
+    icon="$work/Pagehound.iconset/icon_${size}x${size}"
+    sips -z "$size" "$size" macos/Pagehound.png --out "$icon.png" >/dev/null
+    if [ "$size" -lt 512 ]; then
+        sips -z "$((size*2))" "$((size*2))" macos/Pagehound.png --out "$icon@2x.png" >/dev/null
+    fi
+done
+iconutil -c icns "$work/Pagehound.iconset" -o "$resources/Pagehound.icns"
+cp -R assets fixtures "$resources"
+cp LICENSE NOTICE "$sdk/SDL2-2.32.10-LICENSE.txt" "$resources"
+cp "$sdk/lib/$lib" "$contents/Frameworks"
+lipo -create "$work/arm64" "$work/x86_64" -output "$exe"
+install_name_tool -rpath "$sdk/lib" @executable_path/../Frameworks "$exe"
+# Reject a host-only dependency or a search path into the build machine.
+for arch in arm64 x86_64; do
+    lipo "$exe" -verify_arch "$arch"
+    for binary in "$exe" "$contents/Frameworks/$lib"; do
+        vtool -arch "$arch" -show-build "$binary" | grep -Eq 'minos 15\.0$'
+        otool -arch "$arch" -L "$binary" | awk -v sdl="@rpath/$lib" '
+            NR == 1 || /^\t\/(System\/Library|usr\/lib)\// { next }
+            $1 == sdl { found = 1; next }
+            { print "Unexpected dependency", $0; exit 1 }
+            END { if (!found) exit 1 }'
+    done
+    paths=$(otool -arch "$arch" -l "$exe" "$contents/Frameworks/$lib" | awk '$1 == "path" { print $2 }')
+    test "$paths" = @executable_path/../Frameworks
+done
+codesign --force --sign - "$contents/Frameworks/$lib"
+codesign --force --sign - "$bundle"
+codesign --verify --deep --strict --all-architectures "$bundle"
+if [ -d "$out/Pagehound.app" ]; then mv "$out/Pagehound.app" "$work/previous.app"; fi
+if ! mv "$bundle" "$out/Pagehound.app"; then
+    trap - EXIT
+    echo "Bundle move failed. Build files retained in $work" >&2
+    exit 1
+fi
+echo "$out/Pagehound.app"

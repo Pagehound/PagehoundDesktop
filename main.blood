@@ -1,13 +1,140 @@
 namespace pagehound_desktop
 
-pub fn greet() -> str {
-    "hello from pagehound_desktop\n"
+@derive(Copy, Eq)
+enum Mode { Read, Listen, Along }
+
+@derive(Copy, Eq)
+enum Filter { All, Ebooks, Audio, Paired }
+
+@derive(Copy, Eq)
+enum Msg {
+    Open { index: u64 }
+    Shelf
+    Select { mode: Mode }
+    FilterBy { value: Filter }
+    Page { index: u64 }
+    ToggleTheme
+    Play
+    Seek { frame: u64 }
+    Scrub { kind: ui.DragKind, frame: u64 }
+    Tick
+    Quit
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+struct State {
+    books: Vec<Book>
+    icon: ui.ImageId = ui.ImageId.none()
+    dark: bool = false
+    filter: Filter = .All
+    current: Option<u64> = .None
+    mode: Mode = .Read
+    player: Player = Player {}
 }
 
-test "greets" {
-    assert greet() == "hello from pagehound_desktop\n"
+fn Book.supports(b: Book, mode: Mode) -> bool {
+    match mode {
+        .Read => !b.text.is_empty()
+        .Listen => !b.pcm.is_empty()
+        .Along => !b.cues.is_empty() && !b.text.is_empty() && !b.pcm.is_empty()
+    }
+}
+
+fn Book.matches(b: Book, filter: Filter) -> bool {
+    match filter {
+        .All => true
+        .Ebooks => !b.ebook.is_empty()
+        .Audio => !b.audio.is_empty()
+        .Paired => !b.ebook.is_empty() && !b.audio.is_empty()
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(1, "Pagehound", ui.app.WindowSpec {
+        theme: if s.dark { .Dark } else { .Light },
+        ..ui.app.WindowSpec.standard(1080.0, 660.0)
+    })
+    if s.player.playing { sh.every("playback", std.time.millis(100), .Tick) }
+}
+
+fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { Audio } {
+    match msg {
+        .Select { mode } => {
+            if !b.supports(mode) { return }
+            if mode == .Read { p.stop(mut b) }
+            active = mode
+        }
+        .Page { index } => {
+            if active == .Read && index < b.text.len() { b.page = index }
+        }
+        .Play => { if active != .Read { p.toggle(mut b) } }
+        .Seek { frame } => { if active != .Read { p.seek(mut b, frame) } }
+        .Scrub { kind, frame } => { if active != .Read { p.scrub(mut b, kind, frame) } }
+        .Tick => p.sample(mut b)
+        .Shelf => p.stop(mut b)
+        _ => {}
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
+    match msg {
+        .Quit => cmds.quit()
+        .ToggleTheme => s.dark = !s.dark
+        .FilterBy { value } => s.filter = value
+        .Open { index } => {
+            if s.current.is_some() || index >= s.books.len() { return }
+            s.current = .Some(index)
+            s.mode = if s.books[index].supports(.Listen) && (s.filter == .Audio || !s.books[index].supports(.Read)) {
+                .Listen
+            } else { .Read }
+        }
+        _ => {
+            let .Some(i) = s.current else { return }
+            update_book(mut s.player, mut s.books[i], mut s.mode, msg)
+            if msg is .Shelf { s.current = .None }
+        }
+    }
+}
+
+fn upload(mut w: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost }
+    fails { std.sys.IoError, image.Error } {
+    let raw = std.sys.Fs.read(path)?
+    let img = image.decode(raw, image.Caps.default())?
+    w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+}
+
+// Launch Services supplies the executable path, but no project working directory.
+fn bundle_prefix(executable: str) -> str {
+    let contents = std.text.strip_suffix(executable, "/MacOS/Pagehound") ?? ""
+    if contents.ends_with(".app/Contents") { "${contents}/Resources/" } else { "" }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.Error } {
+    provide { std.sys.Host, ui.WindowHost, Audio } {
+        let root = ""
+        if std.os.macos() {
+            if std.os.argv0_bytes() is .Some(path) { root = bundle_prefix(path.to_str()?) }
+        }
+        let state = State { books: library(root)? }
+        let app = ui.app.Runner.open<u8, Msg>()
+        defer app.close()
+        defer Audio.close(state.player.device)
+        shell(state, mut app.sh)
+        app.reconcile_windows()
+        let ok = app.with_window(1) { mut w =>
+            let _ = w.font(ui.FACE_USER, "${root}assets/fonts/source_serif.ttf", 2)
+            let _ = w.font(ui.FACE_USER + 1, "${root}assets/fonts/literata.ttf", 0)
+            state.icon = upload(mut w, "${root}assets/pagehound.png")?
+            for b in mut state.books {
+                b.cover = upload(mut w, "${root}fixtures/${b.id()}.png") ?? ui.ImageId.none()
+            }
+        }
+        if !ok {
+            std.sys.Stdio.eprintln("Pagehound could not open a native window. Check your display and graphics driver.")
+            return 2
+        }
+        while app.next(mut state, shell, draw, |mut s, move msg, mut cmds| {
+            on(mut s, move msg, mut cmds)
+        }) {}
+        0
+    }
 }

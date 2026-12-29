@@ -1,0 +1,10 @@
+#!/bin/sh
+# Expose the local SDK as system headers for Blood's native dependency checks.
+set -eu
+cd "$(dirname "$0")/.."
+sdk="$PWD/.blood/linux"
+test -e "$sdk/lib/libwgpu_native.so" || { echo "Run tools/setup-linux first." >&2; exit 1; }
+export BLOOD_CC="$PWD/tools/wgpu-clang"
+exec bwrap --bind / / --dev /dev \
+    --ro-bind "$sdk/include" /usr/local/include \
+    -- blood "$@"

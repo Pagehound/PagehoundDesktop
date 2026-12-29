@@ -1,5 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 Package {
     name: "pagehound_desktop"
     version: "0.1.0"
     entry: "pagehound_desktop.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["ph_audio_open", "ph_audio_close", "ph_audio_dummy", "SDL_PauseAudioDevice", "SDL_QueueAudio", "SDL_ClearQueuedAudio", "SDL_GetQueuedAudioSize"]
+        common: Link { c_sources: ["sdl.c"], libs: ["SDL2"] }
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

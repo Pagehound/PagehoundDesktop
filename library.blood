@@ -1,0 +1,136 @@
+namespace pagehound_desktop
+
+// Subset of one complete v1 catalog. Only the checked-in fixtures are accepted.
+@derive(std.Json)
+struct Edition {
+    id: str
+    kind: str
+    title: str
+    author: str
+    pair: Option<str>
+}
+
+@derive(std.Json)
+struct Catalog { items: Vec<Edition> }
+
+@derive(std.Json, Copy)
+struct Cue { start: u64, end: u64 }
+
+struct Book {
+    title: str
+    author: str
+    ebook: str
+    audio: str
+    cover: ui.ImageId = ui.ImageId.none()
+    text: Vec<str> = []
+    pcm: Vec<u8> = []
+    peaks: Vec<f32> = []
+    cues: Vec<Cue> = []
+    page: u64 = 0
+    frame: u64 = 0
+}
+
+fn Book.id(b: Book) -> str {
+    if b.ebook.is_empty() { b.audio.clone() } else { b.ebook.clone() }
+}
+
+fn companion(item: Edition, items: Vec<Edition>) -> str {
+    let .Some(id) = item.pair else { return "" }
+    for other in items {
+        if other.id == id && other.id != item.id && other.kind != item.kind &&
+            (other.kind == "audio" || other.kind == "epub") && other.pair == .Some(item.id.clone()) {
+            return id.clone()
+        }
+    }
+    ""
+}
+
+fn works(catalog: Catalog) -> Vec<Book> {
+    let books: Vec<Book> = []
+    for item in catalog.items {
+        let mate = companion(item, catalog.items)
+        if item.kind == "epub" {
+            books.push(Book { title: item.title.clone(), author: item.author.clone(),
+                ebook: item.id.clone(), audio: mate })
+        } else if item.kind == "audio" && mate.is_empty() {
+            books.push(Book { title: item.title.clone(), author: item.author.clone(),
+                ebook: "", audio: item.id.clone() })
+        }
+    }
+    move books
+}
+
+// The sample EPUBs have a single spine item at this path. Read only its
+// paragraphs, without loading styles, scripts, images or external resources.
+fn chapter(raw: [u8]) -> Vec<str> fails { zip.Error, xml.Error } {
+    let limits = zip.Options { max_entries: 16, max_archive_bytes: 65536, max_entry_bytes: 32768 }
+    let archive = zip.Archive.from_bytes_with(raw, limits)?
+    let body = archive.bytes("chapter.xhtml", limits)?
+    let scanner = xml.Scanner.new()
+    scanner.push(body)
+    scanner.finish()
+    let paragraphs: Vec<str> = []
+    let inside = false
+    let line = ""
+    loop {
+        match scanner.next()? {
+            .Token { token } => {
+                if token.kind is .StartTag && token.named(scanner.buffer(), "p") {
+                    inside = true
+                    line.clear()
+                } else if inside && token.kind is .Text {
+                    line.push(xml.decode(token.content(scanner.buffer())))
+                } else if inside && token.kind is .EndTag && token.named(scanner.buffer(), "p") {
+                    paragraphs.push(line.trim())
+                    inside = false
+                }
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+    move paragraphs
+}
+
+fn Book.frames(b: Book) -> u64 { b.pcm.len() / 2 }
+
+// Fixture cue index is the paragraph index. Do not estimate a cue in a gap.
+fn valid_cues(cues: Vec<Cue>, paragraphs: u64, frames: u64) -> bool {
+    if cues.is_empty() || cues.len() != paragraphs { return false }
+    let prev: u64 = 0
+    for cue in cues {
+        if cue.start < prev || cue.start >= cue.end || cue.end > frames { return false }
+        prev = cue.end
+    }
+    true
+}
+
+fn passage(cues: Vec<Cue>, frame: u64) -> Option<u64> {
+    for i in 0..cues.len() {
+        if frame >= cues[i].start && frame < cues[i].end { return .Some(i) }
+    }
+    .None
+}
+
+fn library(root: str = "") -> Vec<Book> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("${root}fixtures/catalog.json")?
+    let books = works(std.json.decode<Catalog>(raw)?)
+    for b in mut books {
+        if !b.ebook.is_empty() {
+            let data = std.sys.Fs.read("${root}fixtures/${b.ebook}.epub") ?? []
+            b.text = chapter(data) ?? []
+        }
+        if !b.audio.is_empty() {
+            let pcm = std.sys.Fs.read("${root}fixtures/${b.audio}.pcm") ?? []
+            if pcm.len() % 2 == 0 && pcm.len() <= std.u32.MAX.to_u64() {
+                b.peaks = peaks(pcm)
+                b.pcm = move pcm
+            }
+            if !b.text.is_empty() {
+                let json = std.sys.Fs.read_text("${root}fixtures/${b.audio}.json") ?? ""
+                let cues = std.json.decode<Vec<Cue>>(json) ?? []
+                if valid_cues(cues, b.text.len(), b.frames()) { b.cues = move cues }
+            }
+        }
+    }
+    move books
+}

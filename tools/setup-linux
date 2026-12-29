@@ -1,0 +1,34 @@
+#!/bin/sh
+# Local SDK for Ubuntu 24.04 and Mint 22. No system installation.
+set -eu
+cd "$(dirname "$0")/.."
+arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+case "$arch" in
+    x86_64-linux-gnu) sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+    aarch64-linux-gnu) sha=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+    *) echo "Unsupported Linux SDK architecture: $arch" >&2; exit 1 ;;
+esac
+mkdir -p .blood/linux
+cd .blood/linux
+download=$(mktemp -d)
+trap 'rm -rf "$download"' EXIT
+(
+    cd "$download"
+    apt-get download clang-19 lld-19 libllvm19 libclang-cpp19 libclang-common-19-dev \
+        llvm-19-linker-tools libxcb-randr0-dev libsdl2-dev
+)
+for pkg in "$download"/*.deb; do dpkg-deb -x "$pkg" .; done
+url="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-${arch%%-*}-release.zip"
+curl -fsSL --retry 2 "$url" -o "$download/wgpu.zip"
+echo "$sha  $download/wgpu.zip" | sha256sum -c -
+unzip -oq "$download/wgpu.zip" 'include/*' 'lib/libwgpu_native.so'
+mkdir -p include/clang
+cp -R usr/lib/llvm-19/lib/clang/19/include include/clang/
+cp -R usr/include/xcb usr/include/SDL2 include/
+cp usr/include/"$arch"/SDL2/_real_SDL_config.h include/SDL2/
+cp /usr/include/xcb/*.h include/xcb/
+for file in libSDL2-2.0.so.0 libxcb-randr.so.0; do
+    test -e "/usr/lib/$arch/$file" || { echo "Missing $file" >&2; exit 1; }
+done
+ln -sfn "/usr/lib/$arch/libSDL2-2.0.so.0" lib/libSDL2.so
+ln -sfn "/usr/lib/$arch/libxcb-randr.so.0" lib/libxcb-randr.so

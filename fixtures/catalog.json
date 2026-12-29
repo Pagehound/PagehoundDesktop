@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "id": "sound",
+      "kind": "epub",
+      "title": "The Sounding Line",
+      "author": "Mira Vale",
+      "pair": "sound-audio"
+    },
+    {
+      "id": "sound-audio",
+      "kind": "audio",
+      "title": "The Sounding Line",
+      "author": "Mira Vale",
+      "pair": "sound"
+    },
+    {
+      "id": "orchard",
+      "kind": "epub",
+      "title": "Orchard at Dusk",
+      "author": "Nell Rowan",
+      "pair": null
+    },
+    {
+      "id": "mail",
+      "kind": "epub",
+      "title": "Night Mail",
+      "author": "Ellis North",
+      "pair": "mail-audio"
+    },
+    {
+      "id": "mail-audio",
+      "kind": "audio",
+      "title": "Night Mail",
+      "author": "Ellis North",
+      "pair": "mail"
+    },
+    {
+      "id": "glass-audio",
+      "kind": "audio",
+      "title": "The Glass House",
+      "author": "Ada Bell",
+      "pair": null
+    }
+  ]
+}

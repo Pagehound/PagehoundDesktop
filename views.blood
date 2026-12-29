@@ -1,0 +1,167 @@
+namespace pagehound_desktop
+
+@derive(Copy)
+struct Palette {
+    paper: ui.Color
+    ink: ui.Color
+    accent: ui.Color
+}
+
+fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette { paper: ui.Color.from_rgb(0x211f1c, 1.0), ink: ui.Color.from_rgb(0xf6f2e9, 1.0),
+            accent: ui.Color.from_rgb(0xa8d9c4, 1.0) }
+    } else {
+        Palette { paper: ui.Color.from_rgb(0xfcfbf8, 1.0), ink: ui.Color.from_rgb(0x272722, 1.0),
+            accent: ui.Color.from_rgb(0x23594a, 1.0) }
+    }
+}
+
+fn Palette.tint(t: Palette, amount: f32) -> ui.Color { ui.Color.over_srgb(t.paper, t.ink, amount) }
+
+fn type_style(color: ui.Color, pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
+    ui.Style { color: .Some(color), font: ui.Font { size_pt: pt, face, explicit_face: true } }
+}
+
+priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: bool = false, primary: bool = false) {
+    let bg = if primary { t.accent } else if selected { t.paper } else { ui.Color.clear() }
+    let fg = if primary { t.paper } else if selected { t.ink } else { t.accent }
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 11.0), radius: 8.0, bg: .Some(bg),
+        hover_bg: .Some(if primary { ui.Color.over_srgb(bg, fg, 0.12) } else { t.tint(0.10) }),
+        pressed_bg: .Some(if primary { ui.Color.over_srgb(bg, fg, 0.22) } else { t.tint(0.18) }),
+        ..type_style(fg, 15.0, ui.FACE_SEMIBOLD)
+    })
+    let key = match msg {
+        .Play => "playback"
+        .ToggleTheme => "appearance"
+        _ => label.clone()
+    }
+    v.button_box(key, label, .Hug, .Fixed { pt: 44.0 }, style, msg)
+    v.on_key(.Space, ui.Mods {}, msg)
+}
+
+fn segments(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
+    ui.Box { w: .Hug, pad: ui.Insets.all(4.0),
+        style: v.style(ui.Style { bg: .Some(t.tint(0.06)), radius: 11.0 }) }
+}
+
+fn art(mut v: ui.View<Msg>, id: ui.ImageId, width: f32, height: f32, radius: f32) {
+    if id.is_none() {
+        v.rect("missing-cover", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height },
+            style: v.style(ui.Style { radius, bg: .Some(ui.Color.from_rgb(0x8ca79b, 0.32)) }) })
+        v.describe_image("Cover unavailable")
+        return
+    }
+    v.col("art", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height },
+        style: v.style(ui.Style { radius, clip_children: true }) }) { mut v =>
+        v.image("image", ui.Size.new(width, height), id)
+    }
+}
+
+fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink: color, caps: ui.CAP_ROUND }
+    if !b.ebook.is_empty() {
+        v.canvas_static("epub", ui.Size.new(17.0, 16.0)) { mut c =>
+            for x in [1.0f32, 8.5, 16.0] {
+                c.line(ui.canvas.Pt.new(x, 3.0), ui.canvas.Pt.new(x, 14.0), st)
+            }
+            for y in [3.0f32, 14.0] {
+                c.quad_bezier(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(5.0, y - 2.0), ui.canvas.Pt.new(8.5, y), st)
+                c.quad_bezier(ui.canvas.Pt.new(8.5, y), ui.canvas.Pt.new(12.0, y - 2.0), ui.canvas.Pt.new(16.0, y), st)
+            }
+        }
+        v.describe_image("Ebook")
+    }
+    if !b.audio.is_empty() {
+        v.canvas_static("audio", ui.Size.new(16.0, 16.0)) { mut c =>
+            c.arc(ui.canvas.Pt.new(8.0, 8.0), 6.5, 3.14159, 6.28318, st)
+            for x in [2.3f32, 13.7] {
+                c.line(ui.canvas.Pt.new(x, 9.0), ui.canvas.Pt.new(x, 13.0),
+                    ui.canvas.StrokeStyle { width: 3.2, ..st })
+            }
+        }
+        v.describe_image("Audiobook")
+    }
+}
+
+fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette) {
+    let muted = t.tint(0.74)
+    let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
+    v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 8.0, style: target }) { mut v =>
+        v.on_click(.Open { index: i })
+        v.describe_click_label("Open ${b.title}")
+        art(mut v, b.cover, width - 16.0, (width - 16.0) * 1.5, 6.0)
+        v.spacer("breath", .Hug, .Fixed { pt: 0.0 })
+        v.text("title", b.title, v.style(type_style(t.ink, if width < 192.0 { 16.0 } else { 18.0 }, ui.FACE_SEMIBOLD)))
+        v.row("author", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            formats(mut v, b, muted)
+            v.text("name", b.author, v.style(type_style(muted, 15.0)))
+        }
+    }
+}
+
+fn filters(mut v: ui.View<Msg>, t: Palette, selected: Filter) {
+    v.row("formats", segments(mut v, t)) { mut v =>
+        action(mut v, t, "All", .FilterBy { value: .All }, selected == .All)
+        action(mut v, t, "Ebooks", .FilterBy { value: .Ebooks }, selected == .Ebooks)
+        action(mut v, t, "Audio", .FilterBy { value: .Audio }, selected == .Audio)
+        action(mut v, t, "Paired", .FilterBy { value: .Paired }, selected == .Paired)
+    }
+}
+
+fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let narrow = width < 540.0
+    v.scroll("shelf", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
+        v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.text("heading", "Library", v.style(type_style(t.ink, 40.0, ui.FACE_USER)))
+            v.describe_heading()
+            if !narrow { filters(mut v, t, s.filter) }
+        }
+        if narrow { filters(mut v, t, s.filter) }
+        let matches: Vec<u64> = []
+        for i in 0..s.books.len() {
+            if s.books[i].matches(s.filter) { matches.push(i) }
+        }
+        if matches.is_empty() {
+            v.text("empty", "No books in this view.", v.style(type_style(t.ink, 18.0)))
+        }
+        let cols: u64 = if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
+        let gap: f32 = if narrow { 4.0 } else { 24.0 }
+        let cell = std.num.min<f32>(268.0, (width + gap) / cols.to_f32() - gap)
+        for row in 0..((matches.len() + cols - 1) / cols) {
+            v.row_ix(row, ui.Box { gap }) { mut v =>
+                for j in row * cols..std.num.min((row + 1) * cols, matches.len()) {
+                    let i = matches[j]
+                    jacket(mut v, s.books[i], i, cell, t)
+                }
+            }
+        }
+    }
+}
+
+fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
+    let t = palette(s.dark)
+    let margin = std.num.max<f32>(if v.width() < 620.0 { 12.0 } else { 48.0 }, (v.width() - 1144.0) / 2.0)
+    let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
+    v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
+    v.key(.Escape, ui.Mods {}, if s.current.is_some() { .Shelf } else { .Quit })
+    v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
+        style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        v.row("masthead", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 20.0) }) { mut v =>
+            art(mut v, s.icon, 44.0, 44.0, 10.0)
+            if s.current.is_none() || width >= 540.0 {
+                v.text("brand", "Pagehound", v.style(type_style(t.ink, if width < 400.0 { 23.0 } else { 29.0 }, ui.FACE_USER)))
+            }
+            if s.current.is_some() { action(mut v, t, "Library", .Shelf) }
+            v.space()
+            action(mut v, t, if s.dark { "Light mode" } else { "Dark mode" }, .ToggleTheme)
+        }
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.tint(0.14)) }) })
+        if s.current is .Some(i) {
+            opened(mut v, s.books[i], s.mode, s.player, t, width)
+        } else {
+            shelf(mut v, s, t, width)
+        }
+    }
+}

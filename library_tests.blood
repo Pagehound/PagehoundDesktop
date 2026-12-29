@@ -1,0 +1,71 @@
+namespace pagehound_desktop
+
+test "Finder launches use the app resources, command line builds keep the working directory" {
+    assert bundle_prefix("/tmp/Local Books.app/Contents/MacOS/Pagehound") == "/tmp/Local Books.app/Contents/Resources/"
+    assert bundle_prefix("./pagehound_desktop").is_empty()
+    assert bundle_prefix("/tmp/MacOS/Pagehound").is_empty()
+}
+
+fn edition(id: str, kind: str, mate: str) -> Edition {
+    Edition { id: id.clone(), kind: kind.clone(), pair: .Some(mate.clone()), title: id.clone(), author: "" }
+}
+
+test "only opposite reciprocal formats join, even with audio first" {
+    let joined = works(Catalog { items: [edition("a", "audio", "b"), edition("b", "epub", "a")] })
+    assert joined.len() == 1
+    assert joined[0].id() == "b" && joined[0].audio == "a"
+    let separate = works(Catalog { items: [
+        edition("a", "audio", "b"), edition("b", "epub", "missing"), edition("c", "epub", "c"),
+        edition("d", "audio", "e"), edition("e", "audio", "d")
+    ] })
+    assert separate.len() == 5
+    for b in separate { assert b.audio.is_empty() || b.ebook.is_empty() }
+}
+
+test "cues require ordered intervals in range and never bridge silence" {
+    let a = Cue { start: 5, end: 15 }
+    let b = Cue { start: 17, end: 20 }
+    assert valid_cues([a, b], 2, 20)
+    assert !valid_cues([a, b], 1, 20)
+    assert !valid_cues([a, b], 2, 19)
+    assert !valid_cues([b, a], 2, 20)
+    assert !valid_cues([a, a], 2, 20)
+    assert !valid_cues([Cue { start: 2, end: 2 }], 1, 20)
+    assert passage([a, b], 5) == .Some(0)
+    assert passage([a, b], 14) == .Some(0)
+    assert passage([a, b], 15).is_none()
+    assert passage([a, b], 16).is_none()
+    assert passage([a, b], 17) == .Some(1)
+    assert passage([a, b], 20).is_none()
+}
+
+test "the four bundled works load their actual chapter, PCM and cue files" {
+    provide { std.sys.Host } {
+        let books = library()?
+        assert books.len() == 4
+        assert books[0].text[0].contains("lighthouse")
+        assert books[0].cues.len() == 4 && books[0].frames() > 20 * RATE
+        assert books[1].text[1].contains("Reed & Sons") && books[1].pcm.is_empty()
+        assert books[2].cues.len() == 4
+        assert books[3].text.is_empty() && books[3].frames() > 0
+    }
+}
+
+test "unpaired and unmapped editions expose only available modes" {
+    provide { std.sys.Host } {
+        let books = library()?
+        assert books[0].supports(.Along) && books[0].matches(.Paired)
+        assert books[1].supports(.Read) && !books[1].supports(.Listen)
+        assert books[3].supports(.Listen) && !books[3].supports(.Read)
+        assert !books[1].supports(.Along) && !books[3].supports(.Along)
+        books[0].cues.clear()
+        assert !books[0].supports(.Along) && books[0].matches(.Paired)
+        assert books[0].supports(.Read) && books[0].supports(.Listen)
+    }
+}
+
+test "the envelope handles silence and signed full scale" {
+    assert peaks([]).is_empty()
+    let envelope = peaks([0, 0, 0, 128])
+    assert envelope.len() == 2 && envelope[0] == 0.0 && envelope[1] == 1.0
+}

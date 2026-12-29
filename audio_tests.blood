@@ -1,0 +1,102 @@
+namespace pagehound_desktop
+
+test "SDL dummy playback drains, holds, seeks both ways, ends and replays" {
+    provide { std.sys.Host, Audio } {
+        // Never open real speakers in a test.
+        let books = library()?
+        let b = books[0].clone()
+        let p = Player { device: Audio.dummy(RATE.to_i32()) }
+        assert p.device != 0
+        p.toggle(mut b)
+        assert p.playing
+        wait_for_queue(p.device, b.pcm.len().to_u32() - 1)
+        p.pause(mut b)
+        assert b.frame > 0 && b.frame < b.frames()
+        let held = Audio.remaining(p.device)
+        // Let at least two device periods pass before the second reading.
+        let timer = std.time.Timer.start()
+        while timer.elapsed_ms() < 80 { yield_device() }
+        assert held == Audio.remaining(p.device)
+        for target in [RATE * 10, RATE, 0] {
+            p.seek(mut b, target)
+            assert !p.playing && b.frame == target
+            assert Audio.remaining(p.device).to_u64() == (b.frames() - target) * 2
+        }
+        p.toggle(mut b)
+        assert p.playing
+        let near_end = b.frames() - 1024
+        p.seek(mut b, near_end)
+        assert p.playing
+        wait_for_queue(p.device, 0)
+        p.sample(mut b)
+        assert !p.playing && b.frame == b.frames()
+        p.toggle(mut b)
+        assert p.playing && b.frame == 0
+        p.seek(mut b, std.u64.MAX)
+        assert !p.playing && b.frame == b.frames()
+        p.stop(mut b)
+        assert p.device == 0
+    }
+}
+
+// SDL's dummy driver advances on a real thread, independent of Blood's test clock.
+priv fn yield_device() needs { std.sys.Clock } {
+    std.time.sleep(std.time.millis(10))
+}
+
+priv fn wait_for_queue(device: u32, max_bytes: u32) needs { std.sys.Clock, Audio } {
+    let timer = std.time.Timer.start()
+    while Audio.remaining(device) > max_bytes && timer.elapsed_ms() < 2500 { yield_device() }
+}
+
+test "switching keeps one playing queue, independent reading place and inert late ticks" {
+    provide { std.sys.Host, Audio } {
+        let books = library()?
+        let b = books[0].clone()
+        let mode = Mode.Read
+        let p = Player { device: Audio.dummy(RATE.to_i32()) }
+        assert p.device != 0
+        update_book(mut p, mut b, mut mode, .Page { index: 2 })
+        update_book(mut p, mut b, mut mode, .Select { mode: .Listen })
+        update_book(mut p, mut b, mut mode, .Seek { frame: RATE })
+        update_book(mut p, mut b, mut mode, .Play)
+        let id = p.device
+        update_book(mut p, mut b, mut mode, .Select { mode: .Along })
+        assert mode == .Along && p.device == id && p.playing
+        assert visible_page(b, mode) == 0 && b.page == 2
+        update_book(mut p, mut b, mut mode, .Select { mode: .Read })
+        let frame = b.frame
+        assert frame >= RATE && visible_page(b, mode) == 2
+        assert !p.playing && p.device == 0
+        update_book(mut p, mut b, mut mode, .Tick)
+        assert frame == b.frame
+    }
+}
+
+test "opening from Audio, scrubbing past the end and closing preserves the right edition" {
+    provide { std.sys.Host, Audio } {
+        let s = State { books: library()? }
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .FilterBy { value: .Audio }, mut cmds)
+        on(mut s, .Open { index: 0 }, mut cmds)
+        assert s.mode == .Listen
+        s.player.device = Audio.dummy(RATE.to_i32())
+        assert s.player.device != 0
+        on(mut s, .Play, mut cmds)
+        on(mut s, .Scrub { kind: .Start, frame: RATE }, mut cmds)
+        on(mut s, .Scrub { kind: .Move, frame: std.u64.MAX }, mut cmds)
+        assert !s.player.playing && s.books[0].frame == s.books[0].frames()
+        on(mut s, .Scrub { kind: .End, frame: RATE * 8 }, mut cmds)
+        assert s.player.playing && s.books[0].frame == RATE * 8
+        on(mut s, .Play, mut cmds)
+        let paused = s.books[0].frame
+        on(mut s, .Scrub { kind: .Start, frame: RATE }, mut cmds)
+        on(mut s, .Scrub { kind: .Cancel, frame: 0 }, mut cmds)
+        assert s.books[0].frame == paused && !s.player.playing
+        on(mut s, .Shelf, mut cmds)
+        assert s.player.device == 0 && s.current.is_none()
+        on(mut s, .Open { index: 2 }, mut cmds)
+        on(mut s, .Tick, mut cmds)
+        assert s.books[2].frame == 0 && s.books[0].frame == paused
+    }
+}

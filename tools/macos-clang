@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+prefix="$(cd "$(dirname "$0")"/../.blood/macos/sdl && pwd -P)"
+if [ "${1:-}" = "-v" ]; then exec /usr/bin/clang "$@"; fi
+exec /usr/bin/clang -Wno-unused-command-line-argument -isystem "$prefix/include" \
+    -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"

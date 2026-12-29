@@ -1,0 +1,115 @@
+namespace pagehound_desktop
+
+fn timestamp(frame: u64) -> str {
+    let secs = frame / RATE
+    let min = secs / 60
+    let rem = secs % 60
+    if rem < 10 { "${min}:0${rem}" } else { "${min}:${rem}" }
+}
+
+fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32) {
+    let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
+    v.key(.Space, ui.Mods {}, .Play)
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .Play)
+    v.col("player", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+        if p.failed {
+            v.text("error", "Audio unavailable. Check your output and press Play to retry.", times)
+        }
+        v.row("time", ui.Box { align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            v.text("elapsed", timestamp(b.frame), times)
+            waveform(mut v, b, t, std.num.max<f32>(60.0, width - 128.0))
+            v.text("total", timestamp(b.frames()), times)
+        }
+        v.row("transport", ui.Box { justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+            let jump = 5 * RATE
+            action(mut v, t, "−5 s", .Seek { frame: b.frame - std.num.min(jump, b.frame) })
+            v.describe_label("Back five seconds")
+            action(mut v, t, if p.playing { "Pause" } else { "Play" }, .Play, false, true)
+            action(mut v, t, "+5 s", .Seek { frame: b.frame + jump })
+            v.describe_label("Forward five seconds")
+        }
+    }
+}
+
+fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode) {
+    v.row("modes", segments(mut v, t)) { mut v =>
+        action(mut v, t, "Read", .Select { mode: .Read }, mode == .Read)
+        action(mut v, t, "Listen", .Select { mode: .Listen }, mode == .Listen)
+        if b.supports(.Along) {
+            action(mut v, t, "Read along", .Select { mode: .Along }, mode == .Along)
+        }
+    }
+}
+
+// The reading page changes only on an explicit page turn. During narration,
+// keep the previous page visible through silence but remove its marker.
+fn visible_page(b: Book, mode: Mode) -> u64 {
+    if mode == .Read { return b.page }
+    let result: u64 = 0
+    for i in 0..b.cues.len() {
+        if b.frame >= b.cues[i].start { result = i / 2 * 2 }
+    }
+    result
+}
+
+fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
+    let first = visible_page(b, mode)
+    let marked: Option<u64> = if mode == .Along { passage(b.cues, b.frame) } else { .None }
+    let narrow = width < 512.0
+    let body = v.style(ui.Style { color: .Some(t.ink), font: ui.Font {
+        face: ui.FACE_USER + 1, size_pt: if narrow { 18.0 } else { 20.0 },
+        line_height: if narrow { 29.0 } else { 34.0 }, explicit_face: true
+    } })
+    v.scroll("page-$first", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        v.col("title", ui.Box { gap: 4.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.text("title", b.title, v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+            v.describe_heading()
+            v.text("author", b.author, v.style(type_style(t.tint(0.72), 16.0)))
+        }
+        for i in first..std.num.min(first + 2, b.text.len()) {
+            v.row_ix(i, ui.Box { gap: 13.0 }) { mut v =>
+                let ink = if marked == .Some(i) { t.accent } else { ui.Color.clear() }
+                v.rect("marker", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
+                    style: v.style(ui.Style { bg: .Some(ink) }) })
+                v.text_box("text", b.text[i], .Fill, .Hug, body)
+            }
+        }
+    }
+    if mode == .Read {
+        v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+            if first >= 2 {
+                v.key(.Left, ui.Mods {}, .Page { index: first - 2 })
+                action(mut v, t, "Previous", .Page { index: first - 2 })
+            }
+            v.text("number", "Page ${first / 2 + 1} of ${(b.text.len() + 1) / 2}", v.style(type_style(t.tint(0.72), 15.0)))
+            if first + 2 < b.text.len() {
+                v.key(.Right, ui.Mods {}, .Page { index: first + 2 })
+                action(mut v, t, "Next", .Page { index: first + 2 })
+            }
+        }
+    }
+}
+
+fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32) {
+    let measure = std.num.min<f32>(width, 712.0)
+    let paired = b.supports(.Read) && b.supports(.Listen)
+    v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+        if paired { modes(mut v, t, b, mode) }
+        v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0 }) { mut v =>
+            if !b.supports(mode) {
+                v.text("missing", "Book unavailable. Restore the sample files and reopen Pagehound.", v.style(type_style(t.ink, 18.0)))
+            } else if mode == .Listen {
+                v.scroll("listening", ui.Box { h: .Fill }) { mut v =>
+                    v.col("recording", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+                        art(mut v, b.cover, 160.0, 240.0, 6.0)
+                        v.text("title", b.title, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+                        v.text("author", b.author, v.style(type_style(t.tint(0.72), 16.0)))
+                    }
+                }
+            } else {
+                prose(mut v, b, mode, t, measure)
+            }
+            if b.supports(mode) && mode != .Read { transport(mut v, b, p, t, measure) }
+        }
+    }
+}

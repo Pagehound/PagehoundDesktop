@@ -1,0 +1,16 @@
+Pagehound Desktop
+Copyright 2026 MelonSmasher
+
+Pagehound Desktop's original source code is licensed under the GNU Affero
+General Public License, version 3 only (AGPL-3.0-only). See LICENSE.
+
+The original dog and book artwork, including the macOS app icon, is shared
+with Sniff Reader and excluded from the source code license. Source Serif 4
+and Literata are distributed under the SIL Open Font License. See assets/NOTICE
+and the license files in assets/fonts.
+
+Third-party software retains its own licenses. See assets/licenses/blood
+for Blood's MIT license, Unicode license and third-party notices. The macOS
+and Windows samples include SDL2 under the zlib license. See
+SDL2-2.32.10-LICENSE.txt in those packages. The Windows ARM64 sample also
+includes the LLVM and MinGW-w64 notices in llvm-mingw-licenses.
