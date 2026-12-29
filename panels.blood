@@ -1,0 +1,161 @@
+namespace pagehound_desktop
+
+fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let deleting = s.edit is .Delete || s.edit is .RemoveMark
+    let label = match s.edit {
+        .Delete { .. } => "Delete this collection? The books will stay in your library."
+        .RemoveMark { .. } => "Delete this bookmark?"
+        .AddMark | .Note { .. } => "Bookmark label"
+        _ => "Collection name"
+    }
+    v.col("edit", ui.Box { gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+        if deleting {
+            v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
+        } else {
+            v.field("draft", label, s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
+        }
+        v.row("commands", ui.Box { gap: 8.0 }) { mut v =>
+            if deleting || !s.draft.trim().is_empty() {
+                action(mut v, t, if deleting { "Delete" } else { "Save" }, .Save, false, true)
+            }
+            action(mut v, t, "Cancel", .Cancel)
+        }
+    }
+}
+
+fn list_actions(mut v: ui.View<Msg>, s: State, t: Palette) {
+    if !(s.edit is .None) { editor(mut v, s, t); return }
+    let id = s.browser.group
+    if id.is_empty() {
+        action(mut v, t, "New collection", .Edit { task: .Create })
+    } else if s.personal(id).is_some() {
+        v.row("edit-list", ui.Box {}) { mut v =>
+            action(mut v, t, "Rename", .Edit { task: .Rename { id: id.clone() } })
+            action(mut v, t, "Delete", .Edit { task: .Delete { id: id.clone() } })
+        }
+    }
+}
+
+fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    let muted = v.style(type_style(t.tint(0.78), 16.0))
+    v.row("summary", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+        art(mut v, b.cover, 88.0, 132.0, 4.0)
+        v.col("metadata", ui.Box { gap: 6.0 }) { mut v =>
+            v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            let lines: Vec<str> = []
+            let seen = std.Set.new<str>()
+            for ed in b.editions {
+                for series in ed.seriesList {
+                    let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name} · ${series.number}" }
+                    if !lines.contains(name) { lines.push(move name) }
+                }
+                for name in ed.genres {
+                    let genre = name.trim()
+                    if !genre.is_empty() && seen.insert(std.text.lower(genre)) { lines.push(genre.clone()) }
+                }
+            }
+            v.text_box("subjects", std.text.join(lines, "   /   "), .Fill, .Hug, muted)
+            if b.frames() > 0 { v.text("runtime", "Audio   ${timestamp(b.frames())}", muted) }
+        }
+    }
+    let title = if b.rating == 0 { "Rate this book" } else { "Rating   ${b.rating} of 5" }
+    v.text("rating", title, v.style(type_style(t.ink, 20.0, ui.FACE_USER)))
+    v.row("stars", ui.Box { gap: 3.0 }) { mut v =>
+        for n in 1..=5 {
+            v.col_ix(n, ui.Box { w: .Hug }) { mut v =>
+                action(mut v, t, if n <= b.rating { "★" } else { "☆" }, .Rate { stars: n })
+                v.describe_label("Rate ${n} of 5")
+            }
+        }
+        if b.rating > 0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
+    }
+    v.row("lists", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.text("heading", "Collections", v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+        action(mut v, t, "New collection", .Edit { task: .Create })
+    }
+    for j in 0..s.lists.len() {
+        let c = s.lists[j]
+        let member = c.rank(b).is_some()
+        if c.shared && !member { continue }
+        v.row_ix(j, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text_box("name", c.name, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
+            if c.shared { v.text("shared", "Shared", muted) }
+            else { action(mut v, t, if member { "Remove" } else { "Add" }, .Membership { id: c.id.clone() }) }
+        }
+    }
+}
+
+fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
+    action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, false, true)
+    if b.marks.is_empty() {
+        v.text_box("empty", "Bookmark this passage or time to return to it while Pagehound is open.", .Fill, .Hug,
+            v.style(type_style(t.tint(0.76), 16.0)))
+    }
+    for j in 0..b.marks.len() {
+        let mark = b.marks[j]
+        let location = if mark.mode == .Read { "Page ${mark.paragraph / 2 + 1}" } else { timestamp(mark.frame) }
+        v.col_ix(j, ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("label", mark.label, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            v.row("change", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                action(mut v, t, "Go to $location", .Jump { index: j })
+                if width > 410.0 { v.space() }
+                action(mut v, t, "Edit", .Edit { task: .Note { index: j } })
+                action(mut v, t, "Delete", .Edit { task: .RemoveMark { index: j } })
+            }
+        }
+    }
+}
+
+fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    let st = v.style(type_style(t.ink, 17.0))
+    v.row("size", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("label", "Text size   ${s.options.size}", st)
+        v.space()
+        if s.options.size > 12 { action(mut v, t, "Smaller", .Resize { larger: false }) }
+        if s.options.size < 32 { action(mut v, t, "Larger", .Resize { larger: true }) }
+    }
+    v.row("typeface", segments(mut v, t)) { mut v =>
+        action(mut v, t, "Literata", .Typeface { serif: true }, s.options.serif)
+        action(mut v, t, "System", .Typeface { serif: false }, !s.options.serif)
+    }
+    action(mut v, t, if s.options.marker { "Hide paragraph marker" } else { "Show paragraph marker" }, .Marker)
+    v.field("find", "Find in this book", s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
+    let needle = std.text.lower(s.query.trim())
+    let matches: u64 = 0
+    for i in 0..b.text.len() {
+        if !needle.is_empty() && !std.text.lower(b.text[i]).contains(needle) { continue }
+        matches += 1
+        v.row_ix(i, row_target(mut v, t)) { mut v =>
+            v.on_click(.Passage { paragraph: i })
+            v.on_key(.Space, ui.Mods {}, .Passage { paragraph: i })
+            v.describe_click_label("Read paragraph ${i + 1}")
+            v.text("page", "${i / 2 + 1}", v.style(type_style(t.accent, 16.0)))
+            v.text_box("passage", b.text[i], .Fill, .Hug, v.style(type_style(t.ink, s.options.size.to_f32(),
+                if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+        }
+    }
+    if matches == 0 { v.text("none", "No matching passages.", st) }
+}
+
+fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    v.col("panel", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll("book-${b.id()}-${s.panel}", ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
+            h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            v.text_box("heading", b.title, .Fill, .Hug, v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+            v.describe_heading()
+            if !(s.edit is .None) { editor(mut v, s, t) }
+            else {
+                v.row("tabs", segments(mut v, t)) { mut v =>
+                    action(mut v, t, "Details", .Show { panel: .Details }, s.panel == .Details)
+                    action(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks)
+                    if b.supports(.Read) { action(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading) }
+                }
+                if s.panel == .Details { book_details(mut v, s, b, t) }
+                else if s.panel == .Marks { marks(mut v, b, t, width) }
+                else if b.supports(.Read) { reading_settings(mut v, s, b, t) }
+            }
+            v.text_box("session", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.72), 14.0)))
+        }
+    }
+}

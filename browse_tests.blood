@@ -1,0 +1,282 @@
+namespace pagehound_desktop
+
+test "catalog pages join reciprocal IDs once and reject mixed or incomplete snapshots" {
+    provide { std.sys.Host } {
+        let pages = std.json.decode<Vec<Catalog>>(std.sys.Fs.read_text("fixtures/catalog.json")?)?
+        assert snapshot([]).is_none()
+        assert snapshot([pages[0].clone()]).is_none()
+        let .Some(c) = snapshot(pages) else { assert false; return }
+        assert c.items.len() == 6 && c.cursor.is_none()
+        let books = works(c)
+        assert books.len() == 4 && books[2].audio == "mail-audio"
+        let .Some(lists) = c.collections else { assert false; return }
+        assert lists.len() == 2 && lists[0].rank(books[2]) == .Some(0)
+        pages[1].generation += 1
+        assert snapshot(pages).is_none()
+        pages[1].generation -= 1
+        pages[1].download = false
+        assert snapshot(pages).is_none()
+        pages[1].download = true
+        pages[1].snapshot = "stale"
+        assert snapshot(pages).is_none()
+        pages[1].snapshot = "samples"
+        pages[1].items[0].id = "sound"
+        assert snapshot(pages).is_none()
+    }
+}
+
+test "audio metadata, names, ordinals, filters and progress belong to the right work" {
+    let e = edition("text", "epub", "voice")
+    let a = edition("voice", "audio", "text")
+    e.seriesList = [Series { id: "one", name: "Coast", number: "10" }]
+    e.place = .Some(Place { finished: true })
+    a.place = .Some(Place { seconds: 12.0, updated: 22 })
+    a.genres = ["Tales", " tales "]
+    a.narrators = ["Elise Wood"]
+    a.seriesList = [Series { id: "two", name: "Coast", number: "3" }]
+    let b = edition("second", "epub", "")
+    b.seriesList = [Series { id: "one", name: "Coast", number: "2.5" }]
+    let d = edition("first", "epub", "")
+    d.seriesList = [Series { id: "one", name: "Coast", number: "2" }]
+    let s = State { books: works(Catalog { items: [a, e, b, d] }) }
+    assert s.books.len() == 3 && s.books[0].resume == .Listen
+    assert s.books[0].matches_status(.Active) && s.books[0].matches_status(.Finished)
+    s.browser.section = .Series
+    let groups = directory(s)
+    assert groups.len() == 2
+    for g in groups {
+        if g.id == "one" { assert sorted_books(s, g) == [2u64, 1u64, 0u64] }
+        else { assert g.members == [0u64] }
+    }
+    s.browser.section = .Genres
+    s.browser.query = " ELISE "
+    s.filter = .Ebooks
+    let genres = directory(s)
+    assert genres.len() == 1 && genres[0].members == [0u64]
+    s.browser.status = .New
+    assert directory(s).is_empty()
+}
+
+test "a filtered and sorted shelf opens the real book, rates it and preserves navigation" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        on(mut s, .Navigate { section: .Series }, mut c)
+        on(mut s, .Group { id: "coast" }, mut c)
+        on(mut s, .Query { text: "north" }, mut c)
+        let groups = directory(s)
+        assert groups.len() == 2
+        for g in groups {
+            if g.id != "coast" { continue }
+            let rows = sorted_books(s, g)
+            assert rows == [2u64, 0u64]
+            on(mut s, .Open { index: rows[0] }, mut c)
+        }
+        assert s.current == .Some(2)
+        on(mut s, .Rate { stars: 4 }, mut c)
+        on(mut s, .Rate { stars: 6 }, mut c)
+        on(mut s, .ReadAt { paragraph: 3 }, mut c)
+        on(mut s, .Shelf, mut c)
+        assert s.books[2].rating == 4 && s.books[0].rating == 0 && s.books[2].started
+        assert s.browser.group == "coast" && s.browser.query == "north"
+        on(mut s, .Resume { index: 2 }, mut c)
+        assert s.mode == .Read && page_start(s.books[2]) == 2
+        on(mut s, .Rate { stars: 0 }, mut c)
+        assert s.books[2].rating == 0
+    }
+}
+
+test "collection changes deduplicate editions and protect shared lists, including empty lists" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        on(mut s, .Navigate { section: .Collections }, mut c)
+        let groups = directory(s)
+        assert sorted_books(s, groups[0]) == [2u64, 0u64]
+        assert sorted_books(s, groups[1]) == [1u64, 0u64, 3u64]
+        on(mut s, .Open { index: 0 }, mut c)
+        s.lists[0].items.push("sound")
+        s.toggle_member("list1")
+        assert s.lists[0].items == ["mail-audio"]
+        s.toggle_member("list1")
+        assert s.lists[0].items == ["mail-audio", "sound"]
+        s.toggle_member("list2")
+        s.begin_edit(.Delete { id: "list2" })
+        s.save_edit()
+        s.begin_edit(.Rename { id: "list2" })
+        assert s.edit == .None && s.lists[1].items.len() == 4
+        s.begin_edit(.Create)
+        s.draft = "  Favorites  "
+        s.save_edit()
+        assert s.lists[2].name == "Favorites" && s.lists[2].items == ["sound"]
+        let id = s.lists[2].id.clone()
+        s.toggle_member(id)
+        assert s.lists[2].items.is_empty() && directory(s).len() == 3
+        on(mut s, .Shelf, mut c)
+        s.begin_edit(.Rename { id: id.clone() })
+        s.draft = "Next"
+        s.save_edit()
+        assert s.lists[2].name == "Next"
+        on(mut s, .Group { id: id.clone() }, mut c)
+        on(mut s, .Order { value: .Rating }, mut c)
+        s.begin_edit(.Delete { id: id.clone() })
+        s.cancel_edit()
+        assert s.lists.len() == 3 && s.browser.group == id && s.browser.order == .Rating
+        s.begin_edit(.Delete { id: id.clone() })
+        s.save_edit()
+        assert s.lists.len() == 2 && s.books.len() == 4
+        assert s.browser.group.is_empty() && s.browser.order == .Default
+    }
+}
+
+test "bookmark labels, passage search and a paused exact audio jump" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        on(mut s, .Open { index: 0 }, mut c)
+        on(mut s, .Select { mode: .Listen }, mut c)
+        let at = RATE * 10 + 317
+        on(mut s, .Seek { frame: at }, mut c)
+        on(mut s, .Show { panel: .Marks }, mut c)
+        s.begin_edit(.AddMark)
+        s.save_edit()
+        assert s.books[0].marks[0].frame == at
+        s.begin_edit(.Note { index: 0 })
+        s.draft = "The key"
+        s.save_edit()
+        assert s.books[0].marks[0].label == "The key"
+        on(mut s, .Show { panel: .Reading }, mut c)
+        on(mut s, .Passage { paragraph: 3 }, mut c)
+        assert s.mode == .Read && s.books[0].frame == s.books[0].cues[3].start
+        on(mut s, .Select { mode: .Along }, mut c)
+        s.player.device = Audio.dummy(RATE.to_i32())
+        assert s.player.device != 0
+        on(mut s, .Play, mut c)
+        on(mut s, .Jump { index: 0 }, mut c)
+        assert s.panel == .None && !s.player.playing && s.player.device == 0
+        assert s.books[0].frame == at && s.mode == .Listen && page_start(s.books[0]) == 0
+        s.begin_edit(.RemoveMark { index: 0 })
+        s.save_edit()
+        assert s.books[0].marks.is_empty()
+    }
+}
+
+test "the format filter includes both media on one work and can find missing companions" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Filters, mut cmds)
+        assert s.browser.filters
+        on(mut s, .FilterBy { value: .Both }, mut cmds)
+        assert format_name(s.filter) == "Read and listen" && directory(s)[0].members == [0u64, 2u64]
+        on(mut s, .FilterBy { value: .MissingAudio }, mut cmds)
+        assert directory(s)[0].members == [1u64]
+        on(mut s, .FilterBy { value: .MissingText }, mut cmds)
+        assert directory(s)[0].members == [3u64]
+        on(mut s, .Order { value: .Author }, mut cmds)
+        on(mut s, .Clear, mut cmds)
+        assert s.filter == .All && s.browser.order == .Default
+        on(mut s, .Filters, mut cmds)
+        assert !s.browser.filters && directory(s)[0].members.len() == 4
+    }
+}
+
+test "both sample themes decode, reject malformed colors and preserve reading options" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.themes = std.json.decode<Appearance>(std.sys.Fs.read_text("fixtures/appearance.json")?)?.themes.clone()
+        assert s.themes.len() == 2 && s.colors().paper == palette(false).paper
+        on(mut s, .ChooseTheme { index: 1 }, mut cmds)
+        on(mut s, .Light { dark: true }, mut cmds)
+        assert s.colors().accent == ui.Color.from_rgb(0xde9664, 1.0)
+        s.themes[1].dark.accent = "#oops!!"
+        assert s.colors().paper == palette(true).paper
+        on(mut s, .Open { index: 0 }, mut cmds)
+        on(mut s, .ReadAt { paragraph: 2 }, mut cmds)
+        on(mut s, .Show { panel: .Reading }, mut cmds)
+        on(mut s, .Marker, mut cmds)
+        on(mut s, .Typeface { serif: false }, mut cmds)
+        for _ in 0..15 { on(mut s, .Resize { larger: true }, mut cmds) }
+        assert !s.options.marker && s.options.size == 32 && !s.options.serif
+        assert page_start(s.books[0]) == 2 && s.books[0].frame == s.books[0].cues[2].start
+    }
+}
+
+test "series covers, personal titles and shared ranks match the opened shelf" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        assert sorted_books(s, directory(s)[0]) == [2u64, 1u64, 3u64, 0u64]
+        on(mut s, .Navigate { section: .Series }, mut c)
+        let found = false
+        for g in directory(s) {
+            if g.id != "coast" { continue }
+            let covers = sorted_books(s, g)
+            assert covers == [2u64, 0u64]
+            on(mut s, .Group { id: g.id.clone() }, mut c)
+            assert sorted_books(s, g) == covers
+            found = true
+        }
+        assert found
+        s.lists[0].items = ["sound", "mail-audio"]
+        on(mut s, .Navigate { section: .Collections }, mut c)
+        let groups = directory(s)
+        assert sorted_books(s, groups[0]) == [2u64, 0u64]
+        assert sorted_books(s, groups[1]) == [1u64, 0u64, 3u64]
+        on(mut s, .Order { value: .Title }, mut c)
+        assert sorted_books(s, groups[1]) == [1u64, 3u64, 0u64]
+    }
+}
+
+test "ebook search, resume and bookmarks retain the second paragraph on the same page" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        on(mut s, .Open { index: 1 }, mut c)
+        on(mut s, .Show { panel: .Reading }, mut c)
+        on(mut s, .Passage { paragraph: 1 }, mut c)
+        assert reading_paragraph(s.books[1]) == 1 && page_start(s.books[1]) == 0
+        on(mut s, .Show { panel: .Marks }, mut c)
+        s.begin_edit(.AddMark)
+        s.save_edit()
+        on(mut s, .Shelf, mut c)
+        assert s.books[1].started && s.books[1].marks[0].paragraph == 1
+        on(mut s, .Resume { index: 1 }, mut c)
+        assert s.current == .Some(1) && reading_paragraph(s.books[1]) == 1
+        on(mut s, .ReadAt { paragraph: 0 }, mut c)
+        assert reading_paragraph(s.books[1]) == 0
+        on(mut s, .Jump { index: 0 }, mut c)
+        assert reading_paragraph(s.books[1]) == 1 && s.books[1].frame == 0
+    }
+}
+
+test "catalog dates, mixed progress and audio metadata survive a local visit" {
+    provide { Audio } {
+        let book = edition("Z", "epub", "voice")
+        book.seriesList = [Series { id: "one", name: "Coast", number: "" }]
+        book.author = "Vale"
+        book.place = .Some(Place { finished: true, updated: 1769812484501 })
+        let audio = edition("voice", "audio", "Z")
+        audio.seriesList = [Series { id: "one", name: "Coast", number: "1.5" }]
+        audio.place = .Some(Place { seconds: 20.0, updated: 1769812484500 })
+        audio.rating = 3
+        let other = edition("A", "epub", "")
+        other.author = "VALE"
+        other.place = .Some(Place { finished: true, updated: 1769812484502 })
+        let s = library_state(Catalog { items: [book, audio, other] })
+        assert s.books[0].series_number("one") == 1.5 && s.books[0].rating == 3
+        assert s.books[0].recent == 1769812484500 && s.clock == 1769812484502
+        let c = ui.Cmds.new<Msg>()
+        for i in [1u64, 0u64] {
+            on(mut s, .Open { index: i }, mut c)
+            on(mut s, .Shelf, mut c)
+        }
+        assert s.books[0].finished && s.books[0].started && s.books[1].finished
+        assert s.books[0].recent > s.books[1].recent && s.books[1].recent > 1769812484502
+        s.browser.order = .Recent
+        assert sorted_books(s, directory(s)[0]) == [0u64, 1u64]
+        s.browser.order = .Author
+        assert sorted_books(s, directory(s)[0]) == [1u64, 0u64]
+    }
+}

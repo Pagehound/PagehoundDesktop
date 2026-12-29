@@ -1,0 +1,99 @@
+namespace pagehound_desktop
+
+fn format_name(value: Filter) -> str {
+    match value {
+        .All => "All formats"
+        .Ebooks => "Ebooks"
+        .Audio => "Audiobooks"
+        .Both => "Read and listen"
+        .MissingAudio => "Missing audiobook"
+        .MissingText => "Missing ebook"
+    }
+}
+
+fn progress_name(value: Status) -> str {
+    match value {
+        .Any => "Any progress"
+        .Active => "In progress"
+        .New => "Not started"
+        .Finished => "Finished"
+    }
+}
+
+fn sort_name(value: Sort) -> str {
+    match value {
+        .Default => "Default"
+        .Title => "Title"
+        .Author => "Author"
+        .Recent => "Last opened"
+        .Added => "Date added"
+        .Rating => "Rating"
+    }
+}
+
+fn showing_books(b: Browser) -> bool { b.section == .Books || !b.group.is_empty() }
+
+fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let labels: Vec<str> = []
+    if s.filter != .All { labels.push(format_name(s.filter)) }
+    if s.browser.status != .Any { labels.push(progress_name(s.browser.status)) }
+    if s.browser.order != .Default { labels.push("Sort by ${sort_name(s.browser.order)}") }
+    let summary = std.text.join(labels, "   ·   ")
+    let muted = v.style(type_style(t.tint(0.77), 15.0))
+    v.row("toolbar", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        if s.browser.filters {
+            action(mut v, t, "Done", .Filters, false, true)
+            action(mut v, t, "Clear filters", .Clear)
+        } else {
+            action(mut v, t, "Filters", .Filters)
+            if width >= 620.0 { v.text_box("filters", summary, .Fill, .Hug, muted) }
+            else { v.space() }
+            if showing_books(s.browser) {
+                v.row("layout", segments(mut v, t)) { mut v =>
+                    action(mut v, t, "Covers", .ViewAs { rows: false }, !s.browser.rows)
+                    action(mut v, t, "List", .ViewAs { rows: true }, s.browser.rows)
+                }
+            }
+        }
+    }
+    if !s.browser.filters && width < 620.0 && !summary.is_empty() {
+        v.text_box("filters", summary, .Fill, .Hug, muted)
+    }
+}
+
+fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current: Msg, width: f32) {
+    v.col(title, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", title, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+        let cols: u64 = if width >= 860.0 { 6 } else if width >= 485.0 { 3 } else if width >= 334.0 { 2 } else { 1 }
+        for r in 0..((items.len() + cols - 1) / cols) {
+            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
+                for j in r * cols..std.num.min((r + 1) * cols, items.len()) {
+                    let option = items[j]
+                    let label = match option {
+                        .FilterBy { value } => format_name(value)
+                        .Order { value } => sort_name(value)
+                        .Progress { value } => progress_name(value)
+                        _ => ""
+                    }
+                    action(mut v, t, label, option, false, option == current)
+                }
+            }
+        }
+    }
+}
+
+fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let formats: Vec<Msg> = []
+    for value in [Filter.All, .Ebooks, .Audio, .Both, .MissingAudio, .MissingText] {
+        formats.push(.FilterBy { value })
+    }
+    choices(mut v, t, "Format", formats, .FilterBy { value: s.filter }, width)
+    let states: Vec<Msg> = []
+    for value in [Status.Any, .Active, .New, .Finished] { states.push(.Progress { value }) }
+    choices(mut v, t, "Progress", states, .Progress { value: s.browser.status }, width)
+    if showing_books(s.browser) {
+        let orders: Vec<Msg> = []
+        for value in [Sort.Default, .Title, .Author, .Recent, .Added, .Rating] { orders.push(.Order { value }) }
+        choices(mut v, t, "Sort by", orders, .Order { value: s.browser.order }, width)
+    }
+}

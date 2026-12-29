@@ -42,28 +42,31 @@ fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode) {
 }
 
 // During silence keep the last page in view. Only an active cue gets a marker.
-fn page_start(b: Book) -> u64 {
-    if !b.supports(.Along) { return b.unmapped_page * 2 }
+fn reading_paragraph(b: Book) -> u64 {
+    if !b.supports(.Along) { return b.unmapped_paragraph }
     let result: u64 = 0
     for i in 0..b.cues.len() {
         if b.frame < b.cues[i].start { break }
-        result = i / 2 * 2
+        result = i
     }
     result
 }
 
-fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
+fn page_start(b: Book) -> u64 { reading_paragraph(b) / 2 * 2 }
+
+fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading) {
     let first = page_start(b)
     let matched = b.supports(.Along)
-    let marked: Option<u64> = if matched { passage(b.cues, b.frame) } else { .None }
-    let selectable = mode == .Read && matched
+    let marked: Option<u64> = if !options.marker { .None }
+        else if matched { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
+    let selectable = mode == .Read
     let row = if selectable {
         v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     } else { ui.StyleId.none() }
-    let narrow = width < 512.0
+    let size = options.size.to_f32()
     let body = v.style(ui.Style { color: .Some(t.ink), font: ui.Font {
-        face: ui.FACE_USER + 1, size_pt: if narrow { 18.0 } else { 20.0 },
-        line_height: if narrow { 29.0 } else { 34.0 }, explicit_face: true
+        face: if options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR }, size_pt: size,
+        line_height: size * 1.65, explicit_face: true
     } })
     v.scroll("page-$first", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
         v.col("title", ui.Box { gap: 4.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
@@ -100,11 +103,11 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, width: f32) {
     }
 }
 
-fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32) {
+fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading) {
     let measure = std.num.min<f32>(width, 712.0)
-    let paired = b.supports(.Read) && b.supports(.Listen)
+    let both = b.supports(.Read) && b.supports(.Listen)
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-        if paired { modes(mut v, t, b, mode) }
+        if both { modes(mut v, t, b, mode) }
         v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0 }) { mut v =>
             if !b.supports(mode) {
                 v.text("missing", "Book unavailable. Restore the sample files and reopen Pagehound.", v.style(type_style(t.ink, 18.0)))
@@ -117,7 +120,7 @@ fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width
                     }
                 }
             } else {
-                prose(mut v, b, mode, t, measure)
+                prose(mut v, b, mode, t, options)
             }
             if b.supports(mode) && mode != .Read { transport(mut v, b, p, t, measure) }
         }

@@ -28,7 +28,7 @@ tools/blood-linux build
 ./pagehound_desktop
 ```
 
-Launch `./pagehound_desktop` from the repository root so it can find `assets/` and `fixtures/`. Rebuild after moving the checkout because the binary stores the path to its local libraries.
+Launch `./pagehound_desktop` from the repository root so it can find `assets/`, `fixtures/` and `PRIVACY.md`. Rebuild after moving the checkout because the binary stores the path to its local libraries.
 
 ## macOS
 
@@ -43,7 +43,7 @@ open .blood/macos/Pagehound.app
 
 ## Windows
 
-If you have a sample ZIP, extract the entire folder and open `Pagehound.exe` from it. Keep `SDL2.dll`, `assets` and `fixtures` alongside the executable. The x64 build needs the Microsoft Visual C++ x64 runtime.
+If you have a sample ZIP, extract the entire folder and open `Pagehound.exe` from it. Keep `SDL2.dll`, `assets`, `fixtures` and `PRIVACY.md` alongside the executable. The x64 build needs the Microsoft Visual C++ x64 runtime.
 
 The Windows builds were cross-compiled on Linux. The x64 build used Clang 19, LLD, the Windows 10.0.26100 SDK and MSVC 14.44 libraries. The ARM64 build used Blood’s Windows MSVC target and LLVM-MinGW’s UCRT linker tools. Each build needs its own SDL2 2.32.10 runtime.
 

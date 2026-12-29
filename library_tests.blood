@@ -1,5 +1,10 @@
 namespace pagehound_desktop
 
+fn library() -> Vec<Book> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = samples()?
+    s.books.clone()
+}
+
 test "Finder launches use the app resources, command line builds keep the working directory" {
     assert bundle_prefix("/tmp/Local Books.app/Contents/MacOS/Pagehound") == "/tmp/Local Books.app/Contents/Resources/"
     assert bundle_prefix("./pagehound_desktop").is_empty()
@@ -70,12 +75,12 @@ test "the four bundled works load their actual chapter, PCM and cue files" {
 test "unpaired and unmapped editions expose only available modes" {
     provide { std.sys.Host } {
         let books = library()?
-        assert books[0].supports(.Along) && books[0].matches(.Paired)
+        assert books[0].supports(.Along) && books[0].matches(.Both)
         assert books[1].supports(.Read) && !books[1].supports(.Listen)
         assert books[3].supports(.Listen) && !books[3].supports(.Read)
         assert !books[1].supports(.Along) && !books[3].supports(.Along)
         books[0].cues.clear()
-        assert !books[0].supports(.Along) && books[0].matches(.Paired)
+        assert !books[0].supports(.Along) && books[0].matches(.Both)
         assert books[0].supports(.Read) && books[0].supports(.Listen)
     }
 }

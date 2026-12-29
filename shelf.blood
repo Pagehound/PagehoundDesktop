@@ -1,0 +1,180 @@
+namespace pagehound_desktop
+
+fn field_style(mut v: ui.View<Msg>, t: Palette) -> ui.FieldSpec {
+    ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(ui.Style {
+        radius: 9.0, bg: .Some(t.tint(0.065)), pad: ui.Insets.xy(14.0, 10.0),
+        ..type_style(t.ink, 16.0) }) }
+}
+
+fn search_box(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let spec = field_style(mut v, t)
+    v.row("search", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
+        v.field("library-search", "Search library", s.browser.query, spec, |move x| { .Query { text: move x } })
+        if !s.browser.query.is_empty() { action(mut v, t, "Clear", .ClearQuery) }
+    }
+}
+
+fn section_name(section: Section) -> str {
+    match section {
+        .Books => "Books"
+        .Authors => "Authors"
+        .Series => "Series"
+        .Genres => "Genres"
+        .Collections => "Collections"
+    }
+}
+
+fn sections(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let areas = [Section.Books, .Authors, .Series, .Genres, .Collections]
+    if width < 690.0 {
+        v.text("heading", "Library", v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+        v.describe_heading()
+    }
+    let cols: u64 = if width < 470.0 { 3 } else { 5 }
+    for r in 0..((areas.len() + cols - 1) / cols) {
+        v.row_ix(r, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            if width >= 690.0 {
+                v.text("heading", "Library", v.style(type_style(t.ink, 38.0, ui.FACE_USER)))
+                v.describe_heading()
+                v.space()
+            }
+            for i in r * cols..std.num.min((r + 1) * cols, areas.len()) {
+                let section = areas[i]
+                action(mut v, t, section_name(section), .Navigate { section }, false, s.browser.section == section)
+            }
+        }
+    }
+}
+
+fn row_target(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
+    ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style {
+        radius: 8.0, hover_bg: .Some(t.tint(0.05)), pressed_bg: .Some(t.tint(0.11)) }) }
+}
+
+fn status_text(b: Book) -> str {
+    let labels: Vec<str> = []
+    if b.started { labels.push("In progress") } else if b.finished { labels.push("Finished") }
+    if b.rating > 0 { labels.push("${b.rating} / 5") }
+    std.text.join(labels, "   ·   ")
+}
+
+fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
+    v.row_ix(i, row_target(mut v, t)) { mut v =>
+        let msg: Msg = if resume { .Resume { index: i } } else { .Open { index: i } }
+        v.on_click(msg.clone())
+        v.on_key(.Space, ui.Mods {}, msg.clone())
+        v.describe_click_label(if resume { "Resume ${b.title}" } else { "Open ${b.title}" })
+        art(mut v, b.cover, 44.0, 66.0, 4.0)
+        v.col("work", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            v.text_box("by", b.author, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
+        }
+        if resume {
+            let label = if v.width() < 530.0 { "Resume" } else if b.resume == .Read { "Continue reading" } else if b.resume == .Along { "Read along" } else { "Continue listening" }
+            v.text("continue", label, v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+        } else {
+            if v.width() > 600.0 { v.text("state", status_text(b), v.style(type_style(t.accent, 15.0))) }
+            formats(mut v, b, t.tint(0.8))
+        }
+    }
+}
+
+fn group_row(mut v: ui.View<Msg>, s: State, t: Palette, g: Group, i: u64, width: f32) {
+    v.row_ix(i, row_target(mut v, t)) { mut v =>
+        v.on_click(.Group { id: g.id.clone() })
+        v.on_key(.Space, ui.Mods {}, .Group { id: g.id.clone() })
+        v.describe_click_label("Open ${g.name}")
+        let n: u64 = if width > 600.0 { 3 } else { 1 }
+        let covers = sorted_books(s, g)
+        v.row("covers", ui.Box { gap: 4.0, w: .Fixed { pt: n.to_f32() * 44.0 }, h: .Fixed { pt: 60.0 } }) { mut v =>
+            for j in 0..std.num.min(n, covers.len()) {
+                v.col_ix(j, ui.Box { w: .Hug }) { mut v => art(mut v, s.books[covers[j]].cover, 40.0, 60.0, 3.0) }
+            }
+        }
+        v.text_box("group", g.name, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
+        if g.shared { v.text("shared", "Shared", v.style(type_style(t.accent, 14.0))) }
+        let count = if g.members.len() == 1 { "1 book" } else { "${g.members.len()} books" }
+        v.text("count", count, v.style(type_style(t.tint(0.76), 15.0)))
+    }
+}
+
+fn book_grid(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, matches: Vec<u64>) {
+    if s.browser.rows {
+        for i in matches { book_row(mut v, s.books[i], i, t, false) }
+        return
+    }
+    let cols: u64 = if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
+    let gap: f32 = if width < 540.0 { 4.0 } else { 24.0 }
+    let cell = std.num.min<f32>(268.0, (width + gap) / cols.to_f32() - gap)
+    for row in 0..((matches.len() + cols - 1) / cols) {
+        v.row_ix(row, ui.Box { gap }) { mut v =>
+            for j in row * cols..std.num.min((row + 1) * cols, matches.len()) {
+                let i = matches[j]
+                jacket(mut v, s.books[i], i, cell, t)
+            }
+        }
+    }
+}
+
+fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let wide = width >= 700.0
+    let section = s.browser.section
+    let grouped = !s.browser.group.is_empty()
+    let groups = directory(s)
+    let page = section_name(section)
+    v.scroll("shelf-$page-${s.browser.group}", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 18.0) }) { mut v =>
+        if !wide { search_box(mut v, s, t, width) }
+        v.col("sections", ui.Box {}) { mut v => sections(mut v, s, t, width) }
+        toolbar(mut v, s, t, width)
+        if s.browser.filters { filter_options(mut v, s, t, width); return }
+        if grouped {
+            v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                action(mut v, t, "All $page", .Group { id: "" })
+                for g in groups {
+                    if g.id == s.browser.group {
+                        v.text_box("name", g.name, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+                    }
+                }
+            }
+        }
+        if section == .Collections {
+            list_actions(mut v, s, t)
+            if !(s.edit is .None) { return }
+        }
+        let count: u64 = 0
+        v.col("results", ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0..groups.len() {
+                let g = groups[i]
+                if section != .Books && !grouped {
+                    if g.members.is_empty() && (s.filter != .All || s.browser.status != .Any ||
+                        !std.text.lower(g.name).contains(std.text.lower(s.browser.query.trim()))) { continue }
+                    group_row(mut v, s, t, g, i, width)
+                    count += 1
+                } else if g.id == s.browser.group {
+                    let matches = sorted_books(s, g)
+                    if section == .Books && s.browser.query.is_empty() {
+                        let recent: Option<u64> = .None
+                        let clock: u64 = 0
+                        for j in matches {
+                            if s.books[j].started && s.books[j].recent > clock && s.books[j].supports(s.books[j].resume) {
+                                clock = s.books[j].recent
+                                recent = .Some(j)
+                            }
+                        }
+                        if recent is .Some(j) {
+                            v.col("resume", ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(t.tint(0.045)) }) }) { mut v =>
+                                book_row(mut v, s.books[j], j, t, true)
+                            }
+                        }
+                    }
+                    count += matches.len()
+                    book_grid(mut v, s, t, width, matches)
+                }
+            }
+        }
+        if count == 0 {
+            v.text("empty", "No books in this view.", v.style(type_style(t.ink, 18.0)))
+            if s.filter != .All || s.browser.status != .Any || !s.browser.query.is_empty() { action(mut v, t, "Clear filters", .Clear) }
+        }
+    }
+}

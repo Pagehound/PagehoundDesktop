@@ -1,46 +1,208 @@
-{
-  "items": [
-    {
-      "id": "sound",
-      "kind": "epub",
-      "title": "The Sounding Line",
-      "author": "Mira Vale",
-      "pair": "sound-audio"
-    },
-    {
-      "id": "sound-audio",
-      "kind": "audio",
-      "title": "The Sounding Line",
-      "author": "Mira Vale",
-      "pair": "sound"
-    },
-    {
-      "id": "orchard",
-      "kind": "epub",
-      "title": "Orchard at Dusk",
-      "author": "Nell Rowan",
-      "pair": null
-    },
-    {
-      "id": "mail",
-      "kind": "epub",
-      "title": "Night Mail",
-      "author": "Ellis North",
-      "pair": "mail-audio"
-    },
-    {
-      "id": "mail-audio",
-      "kind": "audio",
-      "title": "Night Mail",
-      "author": "Ellis North",
-      "pair": "mail"
-    },
-    {
-      "id": "glass-audio",
-      "kind": "audio",
-      "title": "The Glass House",
-      "author": "Ada Bell",
-      "pair": null
-    }
-  ]
-}
+[
+  {
+    "product": "Pagehound",
+    "version": 1,
+    "instance": "sample",
+    "generation": 1,
+    "userId": "sample",
+    "download": true,
+    "snapshot": "samples",
+    "collections": [
+      {
+        "id": "list1",
+        "name": "Listen next",
+        "shared": false,
+        "revision": 1,
+        "items": [
+          "mail-audio",
+          "sound-audio"
+        ]
+      },
+      {
+        "id": "list2",
+        "name": "Staff picks",
+        "shared": true,
+        "revision": 1,
+        "items": [
+          "orchard",
+          "sound",
+          "sound-audio",
+          "glass-audio"
+        ]
+      }
+    ],
+    "items": [
+      {
+        "id": "sound",
+        "kind": "epub",
+        "title": "The Sounding Line",
+        "author": "Mira Vale",
+        "pair": "sound-audio",
+        "contributors": [
+          {
+            "id": "vale",
+            "name": "Mira Vale"
+          }
+        ],
+        "genres": [
+          "Mystery"
+        ],
+        "seriesList": [
+          {
+            "id": "coast",
+            "name": "The North Coast",
+            "number": "2"
+          }
+        ],
+        "added": 6000
+      },
+      {
+        "id": "sound-audio",
+        "kind": "audio",
+        "title": "The Sounding Line",
+        "author": "Mira Vale",
+        "pair": "sound",
+        "contributors": [
+          {
+            "id": "vale",
+            "name": "Mira Vale"
+          }
+        ],
+        "genres": [
+          "Mystery",
+          "Maritime"
+        ],
+        "seriesList": [
+          {
+            "id": "coast",
+            "name": "The North Coast",
+            "number": "2"
+          },
+          {
+            "id": "voices",
+            "name": "Short stories in audio",
+            "number": "1"
+          }
+        ],
+        "narrators": [
+          "Flite"
+        ],
+        "added": 5000
+      },
+      {
+        "id": "orchard",
+        "kind": "epub",
+        "title": "Orchard at Dusk",
+        "author": "Nell Rowan",
+        "pair": null,
+        "contributors": [
+          {
+            "id": "rowan",
+            "name": "Nell Rowan"
+          }
+        ],
+        "genres": [
+          "Fiction"
+        ],
+        "added": 4000
+      },
+      {
+        "id": "mail",
+        "kind": "epub",
+        "title": "Night Mail",
+        "author": "Ellis North",
+        "pair": "mail-audio",
+        "contributors": [
+          {
+            "id": "north",
+            "name": "Ellis North"
+          }
+        ],
+        "genres": [
+          "Adventure"
+        ],
+        "seriesList": [
+          {
+            "id": "coast",
+            "name": "The North Coast",
+            "number": "1"
+          }
+        ],
+        "added": 3000
+      }
+    ],
+    "cursor": "page-two"
+  },
+  {
+    "product": "Pagehound",
+    "version": 1,
+    "instance": "sample",
+    "generation": 1,
+    "userId": "sample",
+    "download": true,
+    "snapshot": "samples",
+    "items": [
+      {
+        "id": "mail-audio",
+        "kind": "audio",
+        "title": "Night Mail",
+        "author": "Ellis North",
+        "pair": "mail",
+        "contributors": [
+          {
+            "id": "north",
+            "name": "Ellis North"
+          }
+        ],
+        "genres": [
+          "Adventure",
+          "Mystery"
+        ],
+        "seriesList": [
+          {
+            "id": "coast",
+            "name": "The North Coast",
+            "number": "1"
+          },
+          {
+            "id": "voices",
+            "name": "Short stories in audio",
+            "number": "4"
+          }
+        ],
+        "narrators": [
+          "Flite"
+        ],
+        "added": 2000
+      },
+      {
+        "id": "glass-audio",
+        "kind": "audio",
+        "title": "The Glass House",
+        "author": "Ada Bell",
+        "pair": null,
+        "contributors": [
+          {
+            "id": "bell",
+            "name": "Ada Bell"
+          }
+        ],
+        "genres": [
+          "Fiction"
+        ],
+        "narrators": [
+          "Flite"
+        ],
+        "seriesList": [
+          {
+            "id": "voices",
+            "name": "Short stories in audio",
+            "number": "5"
+          }
+        ],
+        "added": 1000
+      }
+    ],
+    "cursor": null
+  }
+]

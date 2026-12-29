@@ -35,10 +35,14 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: 
     let key = match msg {
         .Play => "playback"
         .ToggleTheme => "appearance"
+        .Rate { stars } => "rate-$stars"
+        .Membership { id } => "member-$id"
+        .Filters => "toggle-filters"
+        .Marker => "marker"
         _ => label.clone()
     }
-    v.button_box(key, label, .Hug, .Fixed { pt: 44.0 }, style, msg)
-    v.on_key(.Space, ui.Mods {}, msg)
+    v.button_box(key, label, .Hug, .Fixed { pt: 44.0 }, style, msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
 }
 
 fn segments(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
@@ -90,76 +94,68 @@ fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette) {
     let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
     v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 8.0, style: target }) { mut v =>
         v.on_click(.Open { index: i })
+        v.on_key(.Space, ui.Mods {}, .Open { index: i })
         v.describe_click_label("Open ${b.title}")
         art(mut v, b.cover, width - 16.0, (width - 16.0) * 1.5, 6.0)
         v.spacer("breath", .Hug, .Fixed { pt: 0.0 })
         v.text("title", b.title, v.style(type_style(t.ink, if width < 192.0 { 16.0 } else { 18.0 }, ui.FACE_SEMIBOLD)))
         v.row("author", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             formats(mut v, b, muted)
-            v.text("name", b.author, v.style(type_style(muted, 15.0)))
+            v.text_box("name", b.author, .Fill, .Hug, v.style(type_style(muted, 15.0)))
         }
-    }
-}
-
-fn filters(mut v: ui.View<Msg>, t: Palette, selected: Filter) {
-    v.row("formats", segments(mut v, t)) { mut v =>
-        action(mut v, t, "All", .FilterBy { value: .All }, selected == .All)
-        action(mut v, t, "Ebooks", .FilterBy { value: .Ebooks }, selected == .Ebooks)
-        action(mut v, t, "Audio", .FilterBy { value: .Audio }, selected == .Audio)
-        action(mut v, t, "Paired", .FilterBy { value: .Paired }, selected == .Paired)
-    }
-}
-
-fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let narrow = width < 540.0
-    v.scroll("shelf", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
-        v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.text("heading", "Library", v.style(type_style(t.ink, 40.0, ui.FACE_USER)))
-            v.describe_heading()
-            if !narrow { filters(mut v, t, s.filter) }
-        }
-        if narrow { filters(mut v, t, s.filter) }
-        let matches: Vec<u64> = []
-        for i in 0..s.books.len() {
-            if s.books[i].matches(s.filter) { matches.push(i) }
-        }
-        if matches.is_empty() {
-            v.text("empty", "No books in this view.", v.style(type_style(t.ink, 18.0)))
-        }
-        let cols: u64 = if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
-        let gap: f32 = if narrow { 4.0 } else { 24.0 }
-        let cell = std.num.min<f32>(268.0, (width + gap) / cols.to_f32() - gap)
-        for row in 0..((matches.len() + cols - 1) / cols) {
-            v.row_ix(row, ui.Box { gap }) { mut v =>
-                for j in row * cols..std.num.min((row + 1) * cols, matches.len()) {
-                    let i = matches[j]
-                    jacket(mut v, s.books[i], i, cell, t)
-                }
-            }
-        }
+        let status = status_text(b)
+        if !status.is_empty() { v.text_box("status", status, .Fill, .Hug, v.style(type_style(t.accent, 15.0))) }
     }
 }
 
 fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
-    let t = palette(s.dark)
+    let t = s.colors()
     let margin = std.num.max<f32>(if v.width() < 620.0 { 12.0 } else { 48.0 }, (v.width() - 1144.0) / 2.0)
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
-    v.key(.Escape, ui.Mods {}, if s.current.is_some() { .Shelf } else { .Quit })
+    let back: Msg = if s.settings == .Privacy { .Settings { screen: .Appearance } }
+        else if s.settings != .Closed { .Settings { screen: .Closed } }
+        else if !(s.edit is .None) { .Cancel }
+        else if s.panel != .None { .Show { panel: .None } }
+        else if s.current.is_some() { .Shelf }
+        else if s.browser.filters { .Filters }
+        else if !s.browser.query.is_empty() { .ClearQuery }
+        else if !s.browser.group.is_empty() { .Group { id: "" } }
+        else if s.browser.section != .Books { .Navigate { section: .Books } }
+        else { .Quit }
+    v.key(.Escape, ui.Mods {}, back)
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
-        v.row("masthead", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 20.0) }) { mut v =>
+        v.row("masthead", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 16.0) }) { mut v =>
             art(mut v, s.icon, 44.0, 44.0, 10.0)
-            if s.current.is_none() || width >= 540.0 {
+            if s.current.is_none() || width >= 680.0 {
                 v.text("brand", "Pagehound", v.style(type_style(t.ink, if width < 400.0 { 23.0 } else { 29.0 }, ui.FACE_USER)))
             }
-            if s.current.is_some() { action(mut v, t, "Library", .Shelf) }
-            v.space()
-            action(mut v, t, if s.dark { "Light mode" } else { "Dark mode" }, .ToggleTheme)
+            if s.current is .Some(open) {
+                action(mut v, t, "Library", .Shelf)
+                v.space()
+                if s.panel == .None {
+                    action(mut v, t, if width >= 400.0 { "Book details" } else { "Details" }, .Show { panel: .Details })
+                    if width >= 536.0 { action(mut v, t, "Bookmarks", .Show { panel: .Marks }) }
+                    if width >= 800.0 && s.books[open].supports(.Read) { action(mut v, t, "Reading", .Show { panel: .Reading }) }
+                } else { action(mut v, t, "Back to book", .Show { panel: .None }) }
+            } else {
+                v.space()
+                if s.settings == .Closed {
+                    if width >= 700.0 { search_box(mut v, s, t, std.num.min<f32>(410.0, width - 515.0)) }
+                    action(mut v, t, "Settings", .Settings { screen: .Appearance })
+                } else { action(mut v, t, "Library", .Settings { screen: .Closed }) }
+            }
+            if width >= 490.0 {
+                action(mut v, t, if s.dark { "Light mode" } else { "Dark mode" }, .ToggleTheme)
+            }
         }
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.tint(0.14)) }) })
         if s.current is .Some(i) {
-            opened(mut v, s.books[i], s.mode, s.player, t, width)
+            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options) }
+            else { book_panel(mut v, s, s.books[i], t, width) }
+        } else if s.settings != .Closed {
+            preferences(mut v, s, t, width)
         } else {
             shelf(mut v, s, t, width)
         }

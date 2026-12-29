@@ -37,3 +37,8 @@ SDL_AudioDeviceID ph_audio_dummy(int rate) {
     if (!SDL_SetHintWithPriority("SDL_AUDIODRIVER", "dummy", SDL_HINT_OVERRIDE)) return 0;
     return open_device(rate, 1);
 }
+
+// The destination is fixed. Never pass book or account data to the browser.
+int ph_open_policy(void) {
+    return SDL_OpenURL("https://github.com/Pagehound/PagehoundDesktop/blob/main/PRIVACY.md");
+}

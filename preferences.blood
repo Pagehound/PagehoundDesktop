@@ -1,0 +1,89 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum Settings { Closed, Appearance, Privacy }
+
+@derive(std.Json)
+struct Swatch { background: str, text: str, accent: str }
+
+@derive(std.Json)
+struct Theme { id: str, name: str, light: Swatch, dark: Swatch }
+
+@derive(std.Json)
+struct Appearance { themes: Vec<Theme> }
+
+fn rgb(value: str) -> Option<ui.Color> {
+    if value.len() != 7 || !value.starts_with("#") { return .None }
+    let n: u32 = 0
+    for i in 1..7 {
+        let .Some(digit) = std.enc.hex_nibble(value.byte(i)) else { return .None }
+        n = n * 16 + digit.to_u32()
+    }
+    .Some(ui.Color.from_rgb(n, 1.0))
+}
+
+fn State.colors(s: State) -> Palette {
+    if s.theme >= s.themes.len() { return palette(s.dark) }
+    let theme = s.themes[s.theme]
+    let swatch = if s.dark { theme.dark.clone() } else { theme.light.clone() }
+    let .Some(paper) = rgb(swatch.background) else { return palette(s.dark) }
+    let .Some(ink) = rgb(swatch.text) else { return palette(s.dark) }
+    let .Some(accent) = rgb(swatch.accent) else { return palette(s.dark) }
+    Palette { paper, ink, accent }
+}
+
+fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let body = v.style(type_style(t.ink, 17.0))
+    let heading = v.style(type_style(t.ink, 31.0, ui.FACE_USER))
+    v.col("settings", ui.Box { align: .Center, h: .Fill }) { mut v =>
+        let privacy = s.settings == .Privacy
+        v.scroll(if privacy { "policy" } else { "appearance" }, ui.Box {
+            w: .Fixed { pt: std.num.min(width, 700.0) }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+            if privacy {
+                v.row("navigation", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Settings", .Settings { screen: .Appearance })
+                    action(mut v, t, "Open on GitHub", .OpenPolicy)
+                }
+                if s.link_failed { v.text_box("unavailable", "Couldn’t open your browser. The policy is in the Pagehound Desktop repository on GitHub.", .Fill, .Hug, body) }
+                if s.policy.is_empty() { v.text_box("missing", "The local privacy policy is missing.", .Fill, .Hug, body) }
+                let lines = s.policy.lines()
+                for i in 0..lines.len() {
+                    let line = lines[i]
+                    if line.trim().is_empty() { continue }
+                    v.col_ix(i, ui.Box {}) { mut v =>
+                        if line.starts_with("#") {
+                            v.text_box("title", line.replace("#", "").trim(), .Fill, .Hug, heading)
+                            v.describe_heading()
+                        } else {
+                            v.text_box("body", line.replace("[contact@noli.codes](mailto:contact@noli.codes)", "contact@noli.codes"), .Fill, .Hug, body)
+                        }
+                    }
+                }
+            } else {
+                v.text("heading", "Appearance", heading)
+                v.describe_heading()
+                v.row("modes", segments(mut v, t)) { mut v =>
+                    action(mut v, t, "Light", .Light { dark: false }, !s.dark)
+                    action(mut v, t, "Dark", .Light { dark: true }, s.dark)
+                }
+                for j in 0..s.themes.len() {
+                    let theme = s.themes[j]
+                    v.row_ix(j, row_target(mut v, t)) { mut v =>
+                        v.on_click(.ChooseTheme { index: j })
+                        v.on_key(.Space, ui.Mods {}, .ChooseTheme { index: j })
+                        v.describe_click_label("Use ${theme.name}")
+                        let preview = if s.dark { theme.dark.clone() } else { theme.light.clone() }
+                        v.col("sample", ui.Box { pad: ui.Insets.xy(16.0, 10.0), w: .Hug,
+                            style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(preview.background) ?? t.paper) }) }) { mut v =>
+                            v.text("type", "Aa", v.style(type_style(rgb(preview.accent) ?? t.accent, 25.0, ui.FACE_USER)))
+                        }
+                        v.text_box("label", theme.name, .Fill, .Hug, body)
+                        if s.theme == j { v.text("active", "Selected", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
+                    }
+                }
+                v.text_box("scope", "The sample library keeps your settings and changes until you quit.", .Fill, .Hug, body)
+                action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
+            }
+        }
+    }
+}

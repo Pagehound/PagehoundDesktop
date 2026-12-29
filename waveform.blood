@@ -37,7 +37,7 @@ fn waveform(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
         v.decorative()
         let next = Msg.Seek { frame: std.num.min(end, b.frame + RATE) }
         v.button_box("position", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()),
-            pressed_bg: .Some(t.accent.with_alpha(0.14)), radius: 6.0, pad: ui.Insets.zero() }), next)
+            pressed_bg: .Some(t.accent.with_alpha(0.14)), radius: 6.0, pad: ui.Insets.zero() }), next.clone())
         v.describe_label("Playback position")
         v.describe_range(pos / RATE.to_f32(), 0.0, end.to_f32() / RATE.to_f32(), true, true)
         v.on_drag { ev =>

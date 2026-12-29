@@ -10,7 +10,7 @@ Pagehound reads the catalog, books, recordings, artwork and fonts that come with
 
 The two books with matched narration include timings for each paragraph. Pagehound uses those timings to keep your place when you switch between reading and listening. It draws the waveform from the recording on your computer. It does not use your microphone or upload books or audio for analysis.
 
-Pagehound keeps your place in each book, your library filter and your choice of light or dark mode in memory until you quit. Returning to the shelf keeps your place.
+Pagehound keeps your place, searches, filters, ratings, bookmark labels, collection names and membership, and display and reading preferences in memory until you quit. Returning to the shelf keeps your place. Your changes leave the sample files untouched.
 
 Errors can appear in the app or in the terminal you started it from. Pagehound does not save a diagnostic log. Your operating system and graphics driver may keep their own logs, crash reports or cache files. Accessibility tools such as screen readers may read text displayed in the app.
 
@@ -20,11 +20,13 @@ This version does not connect to a Pagehound server. There is no sign-in and you
 
 ## Optional internet connections
 
-The app makes no internet requests. If you build it from source, the build tools may download software from GitHub and your system’s package repositories. Those services receive the download requests and your IP address.
+You can read this policy offline in Settings. If you choose Open on GitHub, Pagehound asks your browser to open the public policy page. It passes only the page address. GitHub receives the browser request, including your IP address. Pagehound makes no internet requests itself.
+
+If you build it from source, the build tools may download software from GitHub and your system’s package repositories. Those services receive the download requests and your IP address.
 
 ## Deleting data
 
-Quit Pagehound to clear your progress and preferences. To remove the sample books and recordings, delete the app bundle or the folder you extracted. If you built the app from source, the samples are in the `fixtures` folder of your source copy.
+Quit Pagehound to clear your changes, searches, progress and preferences. To remove the sample books and recordings, delete the app bundle or the folder you extracted. If you built the app from source, the samples are in the fixtures folder of your source copy.
 
 ## Children
 

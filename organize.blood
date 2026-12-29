@@ -1,0 +1,154 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq, std.Show)
+enum Panel { None, Details, Marks, Reading }
+
+@derive(Copy)
+struct Reading {
+    size: u64 = 20
+    serif: bool = true
+    marker: bool = true
+}
+
+@derive(Eq)
+enum Edit {
+    None
+    Create
+    Rename { id: str }
+    Delete { id: str }
+    AddMark
+    Note { index: u64 }
+    RemoveMark { index: u64 }
+}
+
+struct Bookmark {
+    label: str
+    mode: Mode
+    frame: u64
+    paragraph: u64
+}
+
+fn Book.remember(mut b: Book, mode: Mode, clock: u64) {
+    b.resume = mode
+    b.recent = clock
+    b.finished = b.frames() > 0 && b.frame == b.frames()
+    b.started = !b.finished && (b.frame > 0 || b.unmapped_paragraph > 0)
+    // Session navigation never clears a recorded place on either edition.
+    for ed in b.editions {
+        if ed.place is .Some(p) {
+            if p.finished { b.finished = true }
+            if p.active() { b.started = true }
+        }
+    }
+}
+
+fn State.list_index(s: State, id: str) -> Option<u64> {
+    for j in 0..s.lists.len() { if s.lists[j].id == id { return .Some(j) } }
+    .None
+}
+
+fn State.personal(s: State, id: str) -> Option<u64> {
+    let .Some(j) = s.list_index(id) else { return .None }
+    if s.lists[j].shared { .None } else { .Some(j) }
+}
+
+fn State.toggle_member(mut s: State, id: str) {
+    let .Some(j) = s.personal(id) else { return }
+    let .Some(i) = s.current else { return }
+    if s.lists[j].rank(s.books[i]).is_none() {
+        let key = s.books[i].id()
+        s.lists[j].items.push(move key)
+    } else {
+        let keep: Vec<str> = []
+        for member in s.lists[j].items {
+            if !s.books[i].is_member(member) { keep.push(member.clone()) }
+        }
+        s.lists[j].items = move keep
+    }
+}
+
+fn State.cancel_edit(mut s: State) {
+    s.edit = .None
+    s.draft = ""
+}
+
+fn State.begin_edit(mut s: State, task: Edit) {
+    s.cancel_edit()
+    match task {
+        .Rename { id } | .Delete { id } => {
+            let .Some(j) = s.personal(id) else { return }
+            s.draft = s.lists[j].name.clone()
+        }
+        .Note { index } | .RemoveMark { index } => {
+            let .Some(i) = s.current else { return }
+            if index >= s.books[i].marks.len() { return }
+            s.draft = s.books[i].marks[index].label.clone()
+        }
+        .AddMark => {
+            let .Some(i) = s.current else { return }
+            let b = s.books[i]
+            s.draft = if s.mode == .Read { "Page ${page_start(b) / 2 + 1}" } else { timestamp(b.frame) }
+        }
+        _ => {}
+    }
+    s.edit = task.clone()
+}
+
+fn State.save_edit(mut s: State) {
+    let task = s.edit.clone()
+    let text = s.draft.trim()
+    if text.is_empty() && !(task is .Delete || task is .RemoveMark) { return }
+    match task {
+        .Create => {
+            s.next_list += 1
+            let id = "local-${s.next_list}"
+            while s.list_index(id).is_some() {
+                s.next_list += 1
+                id = "local-${s.next_list}"
+            }
+            let list = Collection { id: id.clone(), name: text.clone() }
+            if s.current is .Some(i) { list.items.push(s.books[i].id()) }
+            s.lists.push(move list)
+        }
+        .Rename { id } => {
+            let .Some(j) = s.personal(id) else { return }
+            s.lists[j].name = text.clone()
+        }
+        .Delete { id } => {
+            let .Some(j) = s.personal(id) else { return }
+            let _ = s.lists.try_remove(j)
+            if s.browser.group == id {
+                s.browser.group = ""
+                s.browser.order = .Default
+            }
+        }
+        .AddMark => {
+            let .Some(i) = s.current else { return }
+            let mark = Bookmark { label: text.clone(), mode: s.mode, frame: s.books[i].frame, paragraph: reading_paragraph(s.books[i]) }
+            s.books[i].marks.push(move mark)
+        }
+        .Note { index } | .RemoveMark { index } => {
+            let .Some(i) = s.current else { return }
+            if index >= s.books[i].marks.len() { return }
+            if task is .Note { s.books[i].marks[index].label = text.clone() }
+            else { let _ = s.books[i].marks.try_remove(index) }
+        }
+        .None => {}
+    }
+    s.cancel_edit()
+}
+
+fn State.jump(mut s: State, i: u64, index: u64) needs { Audio } {
+    if index >= s.books[i].marks.len() { return }
+    let mark = s.books[i].marks[index].clone()
+    if !s.books[i].supports(mark.mode) { return }
+    s.player.stop(mut s.books[i])
+    if mark.mode == .Read && !s.books[i].supports(.Along) {
+        s.books[i].unmapped_paragraph = mark.paragraph
+    } else {
+        s.player.seek(mut s.books[i], mark.frame)
+    }
+    s.mode = mark.mode
+    s.panel = .None
+    s.cancel_edit()
+}

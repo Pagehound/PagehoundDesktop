@@ -1,0 +1,41 @@
+{
+  "defaultTheme": "paper",
+  "mode": "system",
+  "night": "same",
+  "revision": "sample",
+  "theme": "",
+  "themes": [
+    {
+      "dark": {
+        "accent": "#a8d9c4",
+        "background": "#211f1c",
+        "generated": false,
+        "text": "#f6f2e9"
+      },
+      "id": "paper",
+      "light": {
+        "accent": "#23594a",
+        "background": "#fcfbf8",
+        "generated": false,
+        "text": "#272722"
+      },
+      "name": "Paper & Ink"
+    },
+    {
+      "dark": {
+        "accent": "#de9664",
+        "background": "#352d1e",
+        "generated": true,
+        "text": "#eeceb7"
+      },
+      "id": "autumn",
+      "light": {
+        "accent": "#87460c",
+        "background": "#fdf2df",
+        "generated": false,
+        "text": "#351e0b"
+      },
+      "name": "Autumn"
+    }
+  ]
+}

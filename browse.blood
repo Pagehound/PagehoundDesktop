@@ -1,0 +1,209 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum Section { Books, Authors, Series, Genres, Collections }
+
+@derive(Copy, Eq)
+enum Status { Any, New, Active, Finished }
+
+@derive(Copy, Eq)
+enum Sort { Default, Title, Author, Rating, Added, Recent }
+
+struct Browser {
+    section: Section = .Books
+    group: str = ""
+    query: str = ""
+    status: Status = .Any
+    order: Sort = .Default
+    rows: bool = false
+    filters: bool = false
+}
+
+struct Group {
+    id: str
+    name: str
+    members: Vec<u64> = []
+    shared: bool = false
+}
+
+fn Book.is_member(b: Book, id: str) -> bool {
+    !id.is_empty() && (b.ebook == id || b.audio == id)
+}
+
+fn Collection.rank(c: Collection, b: Book) -> Option<u64> {
+    for i in 0..c.items.len() {
+        if b.is_member(c.items[i]) { return .Some(i) }
+    }
+    .None
+}
+
+fn Book.includes(b: Book, needle: str, lists: Vec<Collection>) -> bool {
+    if needle.is_empty() || b.search.contains(needle) { return true }
+    for c in lists {
+        if c.rank(b).is_some() && std.text.lower(c.name).contains(needle) { return true }
+    }
+    false
+}
+
+fn identity(id: str, name: str) -> str {
+    if id.is_empty() { "name:${std.text.lower(name.trim())}" } else { id.clone() }
+}
+
+fn Place.active(p: Place) -> bool {
+    !p.finished && (p.seconds > 0.0 || p.paragraph > 0 || (p.spine ?? 0) > 0)
+}
+
+// Index once. Keep linked audio-only metadata and both edition IDs on a pair.
+fn Book.index_metadata(mut b: Book) {
+    let fields: Vec<str> = []
+    for ed in mut b.editions {
+        if ed.contributors.is_empty() && !ed.author.is_empty() {
+            ed.contributors.push(Person { id: "", name: ed.author.clone() })
+        }
+        if ed.seriesList.is_empty() && !ed.series.is_empty() {
+            ed.seriesList.push(Series { id: "", name: ed.series.clone(), number: ed.number.clone() })
+        }
+    }
+    let added: u64 = 0
+    let recent: u64 = 0
+    let resume = Mode.Read
+    let finished = false
+    let started = false
+    for ed in b.editions {
+        for name in [ed.title.clone(), ed.subtitle.clone(), ed.author.clone(), ed.publisher.clone(), ed.isbn.clone(), ed.asin.clone()] {
+            fields.push(name.clone())
+        }
+        for a in ed.contributors { fields.push(a.name.clone()) }
+        for s in ed.seriesList { fields.push(s.name.clone()) }
+        for name in ed.genres { fields.push(name.clone()) }
+        for name in ed.narrators { fields.push(name.clone()) }
+        for name in ed.tags { fields.push(name.clone()) }
+        added = std.num.max(added, ed.added)
+        if ed.place is .Some(p) {
+            if p.finished { finished = true }
+            else if p.active() {
+                if !started || p.updated > recent {
+                    recent = p.updated
+                    resume = if ed.kind == "audio" { .Listen } else { .Read }
+                }
+                started = true
+            }
+            if !started { recent = std.num.max(recent, p.updated) }
+        }
+    }
+    b.added = added
+    b.recent = recent
+    b.resume = resume
+    b.finished = finished
+    b.started = started
+    b.search = std.text.lower(std.text.join(fields, "\n"))
+}
+
+fn Book.matches_status(b: Book, status: Status) -> bool {
+    match status {
+        .Any => true
+        .Active => b.started
+        .Finished => b.finished
+        .New => !b.started && !b.finished
+    }
+}
+
+fn Book.series_number(b: Book, id: str) -> f64 {
+    for ed in b.editions {
+        for s in ed.seriesList {
+            if identity(s.id, s.name) == id {
+                if (try std.num.parse_f64(s.number.trim())) is .Ok(n) {
+                    if std.f64.is_finite(n) { return n }
+                }
+            }
+        }
+    }
+    std.f64.MAX
+}
+
+fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, index: u64) {
+    if name.trim().is_empty() { return }
+    if ids.lookup(id).is_none() {
+        ids.insert(id.clone(), groups.len())
+        groups.push(Group { id: id.clone(), name: name.trim() })
+    }
+    let .Some(i) = ids.lookup(id) else { return }
+    let n = groups[i].members.len()
+    if n == 0 || groups[i].members[n - 1] != index { groups[i].members.push(index) }
+}
+
+// Indices always address the original shelf, never the order on screen.
+fn directory(s: State) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    let ids = Map.new<str, u64>()
+    let section = s.browser.section
+    let needle = std.text.lower(s.browser.query.trim())
+    if section == .Books { groups.push(Group { id: "", name: "Books" }) }
+    if section == .Collections {
+        for c in s.lists {
+            groups.push(Group { id: c.id.clone(), name: c.name.clone(), shared: c.shared })
+        }
+    }
+    for i in 0..s.books.len() {
+        let b = s.books[i]
+        if !b.matches(s.filter) || !b.matches_status(s.browser.status) || !b.includes(needle, s.lists) { continue }
+        if section == .Books { groups[0].members.push(i) }
+        else if section == .Collections {
+            for j in 0..s.lists.len() {
+                if s.lists[j].rank(b).is_some() { groups[j].members.push(i) }
+            }
+        } else {
+            for ed in b.editions {
+                if section == .Authors {
+                    for a in ed.contributors { include(mut groups, mut ids, identity(a.id, a.name), a.name, i) }
+                } else if section == .Series {
+                    for series in ed.seriesList { include(mut groups, mut ids, identity(series.id, series.name), series.name, i) }
+                } else {
+                    for name in ed.genres { include(mut groups, mut ids, std.text.lower(name.trim()), name, i) }
+                }
+            }
+        }
+    }
+    if section == .Collections {
+        for j in 0..groups.len() {
+            if !groups[j].shared { continue }
+            groups[j].members.sort_by { a, b =>
+                let x = s.lists[j].rank(s.books[a]) ?? std.u64.MAX
+                let y = s.lists[j].rank(s.books[b]) ?? std.u64.MAX
+                if x < y { .Less } else if x > y { .Greater } else { .Equal }
+            }
+        }
+    }
+    if section != .Books {
+        groups.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    }
+    move groups
+}
+
+fn sorted_books(s: State, g: Group) -> Vec<u64> {
+    let result = g.members.clone()
+    let order = s.browser.order
+    if order == .Default && g.shared { return move result }
+    result.sort_by { a, b =>
+        let x = s.books[a]
+        let y = s.books[b]
+        if order == .Default && s.browser.section == .Series {
+            let left = x.series_number(g.id)
+            let right = y.series_number(g.id)
+            if left < right { return .Less }
+            if left > right { return .Greater }
+        }
+        if order == .Author {
+            let left = std.text.lower(x.author)
+            let right = std.text.lower(y.author)
+            if left != right { return std.text.cmp(left, right) }
+        }
+        if order == .Recent && x.recent != y.recent { return if x.recent > y.recent { .Less } else { .Greater } }
+        if order == .Rating && x.rating != y.rating { return if x.rating > y.rating { .Less } else { .Greater } }
+        if order == .Added && x.added != y.added { return if x.added > y.added { .Less } else { .Greater } }
+        let left = std.text.lower(x.title)
+        let right = std.text.lower(y.title)
+        if left == right { std.text.cmp(x.id(), y.id()) } else { std.text.cmp(left, right) }
+    }
+    move result
+}

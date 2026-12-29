@@ -1,0 +1,118 @@
+namespace pagehound_desktop
+
+@derive(std.Json, Eq)
+struct Person { id: str, name: str }
+
+@derive(std.Json)
+struct Series { id: str, name: str, number: str }
+
+@derive(std.Json, Copy)
+struct Place {
+    updated: u64 = 0
+    spine: Option<u64> = .None
+    paragraph: u64 = 0
+    seconds: f64 = 0.0
+    finished: bool = false
+    revision: u64 = 0
+}
+
+// Read only the catalog fields needed to browse. A work retains both originals.
+@derive(std.Json)
+struct Edition {
+    id: str
+    kind: str
+    title: str
+    author: str
+    pair: Option<str>
+    contributors: Vec<Person> = []
+    seriesList: Vec<Series> = []
+    series: str = ""
+    number: str = ""
+    genres: Vec<str> = []
+    narrators: Vec<str> = []
+    tags: Vec<str> = []
+    subtitle: str = ""
+    publisher: str = ""
+    isbn: str = ""
+    asin: str = ""
+    rating: u64 = 0
+    ratingRevision: u64 = 0
+    added: u64 = 0
+    place: Option<Place> = .None
+}
+
+@derive(std.Json)
+struct Collection {
+    id: str
+    name: str
+    shared: bool = false
+    revision: u64 = 0
+    items: Vec<str> = []
+}
+
+@derive(std.Json)
+struct Catalog {
+    product: str = ""
+    version: u64 = 0
+    instance: str = ""
+    generation: u64 = 0
+    userId: str = ""
+    libraries: Vec<Person> = []
+    download: bool = false
+    admin: bool = false
+    analyze: bool = false
+    manage: bool = false
+    metadata: bool = false
+    upload: bool = false
+    invite: bool = false
+    install: bool = false
+    convert: bool = false
+    nativeManage: bool = false
+    removed: Vec<str> = []
+    snapshot: str = ""
+    cursor: Option<str> = .None
+    collections: Option<Vec<Collection>> = .None
+    items: Vec<Edition>
+}
+
+// Accept a complete, ordered set of v1 responses. No partial updates or deltas.
+fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
+    if pages.is_empty() { return .None }
+    let first = pages[0]
+    if first.product != "Pagehound" || first.version != 1 || first.instance.is_empty() ||
+        first.generation == 0 || first.userId.is_empty() || first.snapshot.is_empty() ||
+        first.collections.is_none() { return .None }
+    let result = first.clone()
+    result.items.clear()
+    result.cursor = .None
+    let ids = std.Set.new<str>()
+    let cursors = std.Set.new<str>()
+    let lists = std.Set.new<str>()
+    if first.collections is .Some(rows) {
+        for list in rows {
+            if list.id.is_empty() || !lists.insert(list.id.clone()) { return .None }
+        }
+    }
+    for i in 0..pages.len() {
+        let page = pages[i]
+        if page.product != first.product || page.version != first.version ||
+            page.instance != first.instance || page.generation != first.generation ||
+            page.userId != first.userId || page.snapshot != first.snapshot ||
+            page.admin != first.admin || page.analyze != first.analyze ||
+            page.manage != first.manage || page.metadata != first.metadata ||
+            page.upload != first.upload || page.invite != first.invite ||
+            page.install != first.install || page.convert != first.convert ||
+            page.nativeManage != first.nativeManage || !page.removed.is_empty() ||
+            page.download != first.download || page.libraries != first.libraries ||
+            (i > 0 && page.collections.is_some()) ||
+            page.cursor.is_some() != (i + 1 < pages.len()) { return .None }
+        if page.cursor is .Some(next) {
+            if next.is_empty() || !cursors.insert(next.clone()) { return .None }
+        }
+        for item in page.items {
+            if item.id.is_empty() || !ids.insert(item.id.clone()) { return .None }
+            result.items.push(item.clone())
+        }
+    }
+    .Some(move result)
+}
