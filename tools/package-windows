@@ -25,7 +25,7 @@ cp "$1" "$work/Pagehound/Pagehound.exe"
 cp "$2" "$work/Pagehound/SDL2.dll"
 cp "$3" "$work/Pagehound/SDL2-2.32.10-LICENSE.txt"
 cd "$root"
-cp -R assets fixtures LICENSE NOTICE "$work/Pagehound"
+cp -R assets fixtures LICENSE NOTICE PRIVACY.md "$work/Pagehound"
 if [ "$arch" = arm64 ]; then cp -R windows/licenses "$work/Pagehound/llvm-mingw-licenses"; fi
 cd "$work"
 archive="Pagehound-Windows-$arch.zip"

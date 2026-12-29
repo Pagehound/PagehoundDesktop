@@ -48,7 +48,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/Pagehound.iconset" -o "$resources/Pagehound.icns"
 cp -R assets fixtures "$resources"
-cp LICENSE NOTICE "$sdk/SDL2-2.32.10-LICENSE.txt" "$resources"
+cp LICENSE NOTICE PRIVACY.md "$sdk/SDL2-2.32.10-LICENSE.txt" "$resources"
 cp "$sdk/lib/$lib" "$contents/Frameworks"
 lipo -create "$work/arm64" "$work/x86_64" -output "$exe"
 install_name_tool -rpath "$sdk/lib" @executable_path/../Frameworks "$exe"

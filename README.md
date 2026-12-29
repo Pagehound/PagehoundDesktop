@@ -11,6 +11,8 @@ Pagehound keeps an ebook and its audiobook together under one cover. Switch from
 
 This native desktop prototype runs offline with four sample books. Two have narration matched to the text, paragraph by paragraph. Pagehound remembers your place until you quit. You can’t import your own books or connect to [Pagehound Server](https://github.com/Pagehound/PagehoundServer) yet.
 
+[Privacy policy](PRIVACY.md)
+
 ## Try it
 
 Build from source on [Linux](docs/Build.md#linux) or [macOS](docs/Build.md#macos). [Windows](docs/Build.md#windows) is experimental.
