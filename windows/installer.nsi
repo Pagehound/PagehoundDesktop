@@ -33,14 +33,26 @@ FunctionEnd
 Section
   SetShellVarContext current
   SetRegView 64
+  IfFileExists "$INSTDIR\Pagehound.exe" 0 ready
+  ClearErrors
+  FileOpen $0 "$INSTDIR\Pagehound.exe" a
+  IfErrors busy
+  FileClose $0
+  Goto ready
+  busy:
+    MessageBox MB_OK|MB_ICONSTOP "Close Pagehound and try again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ready:
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD}\*"
+  File "/oname=Pagehound.ico" "${APPICON}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Pagehound.lnk" "$INSTDIR\Pagehound.exe"
+  CreateShortcut "$SMPROGRAMS\Pagehound.lnk" "$INSTDIR\Pagehound.exe" "" "$INSTDIR\Pagehound.ico"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Pagehound"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "Publisher" "Pagehound"
-  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Pagehound.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Pagehound.ico"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -58,6 +70,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Pagehound.lnk"
   DeleteRegKey HKCU "${KEY}"
   Delete "$INSTDIR\SDL2.dll"
+  Delete "$INSTDIR\Pagehound.ico"
   Delete "$INSTDIR\VCRUNTIME140.dll"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"

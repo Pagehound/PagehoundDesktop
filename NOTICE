@@ -10,10 +10,12 @@ and Literata are distributed under the SIL Open Font License. See assets/NOTICE
 and the license files in assets/fonts.
 
 Third-party software retains its own licenses. See assets/licenses/blood
-for Blood's MIT license, Unicode license and third-party notices. The macOS
-and Windows samples include SDL2 under the zlib license. See
-SDL2-2.32.10-LICENSE.txt in those packages. The Windows ARM64 sample also
-includes the LLVM and MinGW-w64 notices in llvm-mingw-licenses.
+for Blood's MIT license, Unicode license and third-party notices. The
+desktop packages include SDL2 under the zlib license. See
+SDL2-2.32.10-LICENSE.txt. Linux includes the AppImage runtime and wgpu-native
+under the MIT license (AppImage-LICENSE and wgpu-native-LICENSE).
+Windows ARM64 includes LLVM and MinGW-w64 notices in llvm-mingw-licenses.
+Windows x64 includes the Microsoft Visual C++ runtime.
 
 The time zone coordinates in fixtures/zones.json come from Pagehound Web's
 copy of public-domain IANA zone.tab data and its aliases.

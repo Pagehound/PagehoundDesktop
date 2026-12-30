@@ -1,4 +1,22 @@
-# Building Pagehound Desktop
+# Installing and building Pagehound Desktop
+
+## Downloads
+
+Choose a file from [GitHub Releases](https://github.com/Pagehound/PagehoundDesktop/releases). The first preview has an ad hoc Mac signature without Apple notarization. The Windows installers are unsigned.
+
+| System | Intel or AMD | ARM |
+| --- | --- | --- |
+| macOS 15 or later | `Pagehound-macOS-x86_64.dmg` | `Pagehound-macOS-arm64.dmg` (Apple silicon) |
+| Windows | `Pagehound-Windows-x64-Setup.exe` | `Pagehound-Windows-arm64-Setup.exe` |
+| Linux | `Pagehound-Linux-x86_64.AppImage` | `Pagehound-Linux-aarch64.AppImage` |
+
+- On macOS, open the disk image and drag Pagehound to Applications.
+- On Windows, run Setup. Find Pagehound in Start. To remove it, use Settings → Apps → Installed apps. Uninstalling leaves your application data in place.
+- On Linux, make the file executable with `chmod +x Pagehound-Linux-*.AppImage` and open it. The build targets Ubuntu 24.04 or a compatible desktop with glibc 2.38 or newer, Vulkan, X11 or Wayland, libxcb-randr, libxkbcommon, libcurl, Fontconfig, FreeType and HarfBuzz. GTK 3 provides the file chooser. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
+
+The release includes `SHA256SUMS.txt`. Compare your file’s digest with the matching line using `shasum -a 256` on macOS, `Get-FileHash` in PowerShell or `sha256sum` on Linux.
+
+## Build from source
 
 Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and put `blood` on your `PATH`. Run the commands for your platform from the repository root.
 
@@ -9,7 +27,7 @@ cd PagehoundDesktop
 
 ## Server audio
 
-For streaming, install libmpv with client API version 2 for your processor. Linux loads `libmpv.so.2`. On macOS install mpv through Homebrew or bundle `libmpv.2.dylib` and its dependencies in the app’s Frameworks directory before signing. On Windows place `libmpv-2.dll` with its dependencies beside Pagehound.exe. The local builds do not bundle libmpv. The sample player uses SDL2.
+For streaming, install libmpv with client API version 2 for your processor. Linux loads `libmpv.so.2` (`sudo apt install libmpv2` on Ubuntu 24.04). On macOS install mpv through Homebrew. On Windows place `libmpv-2.dll` with its dependencies beside Pagehound.exe in `%LOCALAPPDATA%\Programs\Pagehound`. Restart Pagehound after installing the library. The sample player uses the included SDL2 library.
 
 ## Linux
 
@@ -47,17 +65,13 @@ open .blood/macos/Pagehound.app
 
 ## Windows
 
-If you have a sample ZIP, extract the entire folder and open `Pagehound.exe` from it. Keep `SDL2.dll`, `assets`, `fixtures` and `PRIVACY.md` alongside the executable. The x64 build needs the Microsoft Visual C++ x64 runtime.
+The [x64 build](../tools/release/windows-x64.ps1) uses Windows, the Visual Studio C++ workload, LLVM, 7-Zip, ImageMagick and NSIS. The [ARM64 build](../tools/release/windows) runs on Ubuntu x86-64 with LLVM-MinGW, SDL2 built from source and NSIS. Both use the [same installer](../windows/installer.nsi). The setup program runs as a 32-bit process and checks the native Windows architecture before installing the 64-bit app.
 
-The Windows builds were cross-compiled on Linux. The x64 build used Clang 19, LLD, the Windows 10.0.26100 SDK and MSVC 14.44 libraries. The ARM64 build used Blood’s Windows MSVC target and LLVM-MinGW’s UCRT linker tools. Each build needs its own SDL2 2.32.10 runtime.
+## Release builds
 
-[The packaging script](../tools/package-windows) takes an existing GUI executable, the matching DLL and SDL2’s license. Run it on Linux with `file`, `zip` and `unzip` installed.
+The [Desktop workflow](../.github/workflows/desktop.yml) builds on pushes to main, pull requests, version tags and manual runs. [Actions](https://github.com/Pagehound/PagehoundDesktop/actions/workflows/desktop.yml) keeps build artifacts for 14 days. The packaging scripts write to `.blood/release/dist/`.
 
-```sh
-tools/package-windows path/to/Pagehound.exe path/to/SDL2.dll path/to/LICENSE.txt
-```
-
-The script checks the architecture of both binaries and writes a ZIP to `.blood/windows/`.
+Only a pushed version tag publishes a release. Match the version in [package.blood](../package.blood), for example `v0.1.0-preview.1` or `v0.1.0`. A suffix of `alpha.N`, `beta.N`, `rc.N` or `preview.N` marks a prerelease. The workflow checks all six packages and their checksums before publishing. A failed upload leaves the release unpublished.
 
 ## Platform checks
 

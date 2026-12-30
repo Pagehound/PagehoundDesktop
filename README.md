@@ -13,7 +13,7 @@ Pagehound keeps an ebook and its audiobook together under one cover. Sign in to 
 
 ## Try it
 
-Build from source on [Linux](docs/Build.md#linux) or [macOS](docs/Build.md#macos). [Windows](docs/Build.md#windows) is experimental.
+[Download Pagehound Desktop](https://github.com/Pagehound/PagehoundDesktop/releases) for Linux, macOS or Windows. Choose the [installer for your processor](docs/Build.md#downloads). Server audiobooks require [libmpv 2](docs/Build.md#server-audio). The sample library works without it.
 
 ### Connect to your library
 

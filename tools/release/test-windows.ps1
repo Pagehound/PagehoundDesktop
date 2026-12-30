@@ -30,9 +30,15 @@ foreach ($file in @('Pagehound.exe', 'SDL2.dll')) {
 $process = Start-Process "$app\Pagehound.exe" -WorkingDirectory $env:TEMP -PassThru
 try {
     if ($process.WaitForExit(6000)) { throw "Launch failed with $($process.ExitCode)" }
+    $process.Refresh()
     if (!$process.MainWindowHandle.ToInt64()) { throw 'No Pagehound window' }
+    $retry = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+    if ($retry.ExitCode -eq 0 -or !(Test-Path "$app\Pagehound.exe")) { throw 'Expected locked app protection' }
 } finally {
     if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
 }
 Test-Installer "$app\Uninstall.exe"
+for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $shortcut) -or (Test-Path $key)); $i++) {
+    Start-Sleep -Milliseconds 500
+}
 if ((Test-Path $app) -or (Test-Path $shortcut) -or (Test-Path $key)) { throw 'Uninstall incomplete' }

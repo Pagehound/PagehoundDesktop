@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/downloads" "$work/packages"
+printf test > "$work/downloads/input"
+if artifact=$(fetch https://invalid.invalid/input "$(printf '%064d' 0)" 2>/dev/null); then
+    echo 'Accepted a download with a bad checksum' >&2
+    exit 1
+fi
+artifact=$(fetch https://invalid.invalid/input 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08)
+[[ $(cat "$artifact") == test ]]
+export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$version-preview.1"
+for name in Linux-{aarch64,x86_64}.AppImage Windows-{arm64,x64}-Setup.exe macOS-{arm64,x86_64}.dmg; do
+    echo test > "$work/packages/Pagehound-$name"
+done
+if GITHUB_REF_NAME="v$version.0" tools/release/verify "$work/packages"; then exit 1; fi
+tools/release/verify "$work/packages"
+rm "$work/packages/SHA256SUMS.txt" "$work/packages/Pagehound-Linux-aarch64.AppImage"
+if tools/release/verify "$work/packages"; then exit 1; fi
+echo 'Release gates passed'

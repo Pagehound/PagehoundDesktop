@@ -13,6 +13,11 @@ archive=$(fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1
 mkdir -p "$build"
 unzip -oq "$archive" 'include/*' 'lib/libwgpu_native.so' -d "$build"
 build_sdl "$build" -DSDL_ALSA_SHARED=ON -DSDL_PULSEAUDIO_SHARED=ON
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    for driver in ALSA PULSEAUDIO; do
+        grep -q "^#define SDL_AUDIO_DRIVER_${driver}_DYNAMIC " "$build/sdl/include/SDL2/SDL_config.h"
+    done
+fi
 cp -R "$build/sdl/include/SDL2" "$build/include/"
 mkdir -p "$build/include/clang"
 cp -R "$(clang-19 -print-resource-dir)/include" "$build/include/clang/"

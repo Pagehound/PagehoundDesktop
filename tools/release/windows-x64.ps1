@@ -36,7 +36,14 @@ blood --frozen build --release -o "$app\Pagehound.exe"
 Copy-Item assets, fixtures, LICENSE, NOTICE, PRIVACY.md -Destination $app -Recurse -Force
 Copy-Item "$sdl\lib\x64\SDL2.dll" $app
 Copy-Item "$sdl\LICENSE.txt" "$app\SDL2-2.32.10-LICENSE.txt"
-Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\vcruntime140.dll" $app
+$runtime = @(Get-Item "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\vcruntime140.dll")
+if ($runtime.Count -ne 1) { throw 'Expected one x64 VC runtime' }
+Copy-Item $runtime[0].FullName $app
+foreach ($dep in (dumpbin /dependents "$app\Pagehound.exe" "$app\SDL2.dll")) {
+    if ($dep -match '^\s*((?:vcruntime|msvcp).*\.dll)\s*$' -and !(Test-Path "$app\$($Matches[1])")) {
+        throw "Missing redistributable $dep"
+    }
+}
 magick assets/pagehound.png -define icon:auto-resize=128,64,48,32,16 "$build\Pagehound.ico"
 $version = (Select-String -Path package.blood -Pattern '^    version: "([0-9.]+)"').Matches[0].Groups[1].Value
 $out = "$dist\Pagehound-Windows-x64-Setup.exe"

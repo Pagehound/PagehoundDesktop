@@ -11,10 +11,11 @@ export BLOOD_CPU=generic
 fetch() {
     local url=$1 digest=$2 file="$work/downloads/${1##*/}"
     if [[ ! -f $file ]]; then
-        curl --fail --location --silent --show-error --retry 3 "$url" -o "$file.partial"
-        mv "$file.partial" "$file"
+        curl --fail --location --silent --show-error --retry 3 "$url" -o "$file.partial" || return 1
+        mv "$file.partial" "$file" || return 1
     fi
-    (cd "$work/downloads" && echo "$digest  ${file##*/}" | shasum -a 256 -c - >&2)
+    # Callers use command substitution, which clears errexit in Bash.
+    (cd "$work/downloads" && echo "$digest  ${file##*/}" | shasum -a 256 -c - >&2) || return 1
     echo "$file"
 }
 
