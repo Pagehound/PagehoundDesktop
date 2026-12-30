@@ -61,6 +61,10 @@ tools/blood-linux build
 
 Launch `./pagehound_desktop` from the repository root so it can find `assets/` and `PRIVACY.md`. Rebuild after moving the checkout because the binary stores the path to its local libraries.
 
+### Audiobook checks
+
+After building on Linux, run `tools/test-audio-tempo` to measure pitch, duration and the playback clock. Run `tools/test-audio-seek` to check the number of reads for late MP3 seeks. Both checks use Python 3 and the FFmpeg command-line tool to generate temporary fixtures. They use SDL's disk and dummy drivers so playback stays silent.
+
 ## macOS
 
 Build on an Apple Silicon Mac with Xcode, CMake and Ninja. The Universal app targets macOS 15 or later on Apple Silicon and Intel.

@@ -32,6 +32,7 @@ struct Stream {
     retry_at: u64 = 0
     resent: bool = false
     interrupted: bool = false
+    draining: bool = false
     silent: bool = false
     through: u64 = 0
     checkpoint: u64 = 0
@@ -386,6 +387,17 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
     s.player.buffering = false
     let until = std.num.min(s.books[i].duration, to_frame(track.offset + track.seconds))
     s.books[i].frame = std.num.min(until, to_frame(track.offset + clock))
+    // An estimated duration can run out before the last samples. Reopening
+    // at this position would skip the tail or start the book over.
+    let next = s.stream.track + 1
+    let tracks = s.books[i].editions[j].tracks
+    s.stream.draining = s.books[i].frame >= until ||
+        (next < tracks.len() && s.books[i].frame >= to_frame(tracks[next].offset))
+    // While playing, reserve completion for decoder EOF. The saved place
+    // uses the final frame as the completion marker, including on reopen.
+    if s.books[i].source.is_some() && s.books[i].frame == s.books[i].duration && s.books[i].frame > 0 {
+        s.books[i].frame -= 1
+    }
     if s.audio_mode() == .Along { s.books[i].follow_clock() }
 }
 
@@ -444,9 +456,12 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         if s.player.speed_menu is .Some(id) { cmds.focus(speed_button(id)) }
         s.player.speed_menu = .None
         if speeds().contains(quarters) && quarters != s.player.quarters {
-            if s.player.playing { s.sample_audio(true) }
+            let track = s.stream.track
             s.player.quarters = quarters
-            if s.player.playing { s.play_stream() }
+            if s.player.playing { s.sample_audio(true) }
+            // Sampling at EOF already opened the next track at the new rate.
+            // Otherwise keep an underestimated track playing until actual EOF.
+            if s.player.playing && s.stream.track == track && !s.stream.draining { s.play_stream() }
         }
         return true
     }

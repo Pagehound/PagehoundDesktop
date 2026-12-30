@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Measure the shipped Linux decoder's pitch, tempo and source positions off-device."""
+import array
+import ctypes as c
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+RATE = 48000
+AUDIO = 0x10  # SDL_INIT_AUDIO
+SPEEDS = (0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3)
+
+
+def load_decoder(output):
+    # Select and pin the disk backend on the very same SDL dependency that
+    # ph_stream_open uses. Its silent flag would force the dummy driver.
+    os.environ.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=str(output),
+                      SDL_DISKAUDIODELAY="2")
+    binary = ROOT / ".blood/linux/lib/libPagehoundAudio.so"
+    inputs = ("stream.c", "tools/build-audio", "tools/audio-library")
+    if not binary.is_file() or any((ROOT / src).stat().st_mtime_ns > binary.stat().st_mtime_ns for src in inputs):
+        raise RuntimeError("Rebuild the decoder with tools/blood-linux build")
+    lib = c.CDLL(str(binary))
+    integer, size, real = c.c_uint64, c.c_size_t, c.c_double
+    for name, result, args in (
+        ("SDL_SetHintWithPriority", c.c_int, [c.c_char_p, c.c_char_p, c.c_int]),
+        ("SDL_InitSubSystem", c.c_int, [c.c_uint32]),
+        ("SDL_GetCurrentAudioDriver", c.c_char_p, []),
+        ("SDL_QuitSubSystem", None, [c.c_uint32]),
+        ("ph_stream_open", integer, [integer, c.c_int, real, real, real, c.c_int, c.c_void_p, size]),
+        ("ph_stream_wanted", c.c_int64, [integer]),
+        ("ph_stream_feed", None, [integer, integer, c.c_char_p, size]),
+        ("ph_stream_clock", real, [integer]),
+        ("ph_stream_close", None, [integer, c.c_void_p, size]),
+    ):
+        fn = getattr(lib, name)
+        fn.argtypes, fn.restype = args, result
+    if (not lib.SDL_SetHintWithPriority(b"SDL_AUDIODRIVER", b"disk", 2)
+            or lib.SDL_InitSubSystem(AUDIO) or lib.SDL_GetCurrentAudioDriver() != b"disk"):
+        raise RuntimeError("The SDL disk driver is required")
+    return lib
+
+
+def fixture(path, codec, seconds, lead=0):
+    # Each second has its own calibration frequency. A late seek into the
+    # silent lead-in or a repeated second is audible in the measured samples.
+    rate = 22050 if codec == 0 else 44100
+    expr = fr"if(lt(t\,{lead})\,0\,0.2*sin(2*PI*(211+53*mod(floor(t)\,11))*t))"
+    flags = (["-ac", "1", "-b:a", "48k", "-f", "mp3"] if codec == 0 else
+             ["-ac", "2", "-c:a", "aac", "-b:a", "96k", "-f", "mp4"])
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    f"aevalsrc={expr}:s={rate}:d={seconds}", *flags, str(path)], check=True)
+    return path.read_bytes()
+
+
+def capture(lib, output, data, codec, start, end, speed):
+    output.unlink(missing_ok=True)
+    if lib.SDL_GetCurrentAudioDriver() != b"disk":
+        raise RuntimeError("Refusing playback outside the SDL disk driver")
+    handle = lib.ph_stream_open(len(data), codec, start, end, speed, 0, None, 0)
+    if not handle:
+        raise RuntimeError("Decoder did not open")
+    deadline = time.monotonic() + 10 + (end - start) / speed
+    samples = []
+    first = last = None
+    try:
+        while time.monotonic() < deadline:
+            at = lib.ph_stream_wanted(handle)
+            if at >= 0:
+                block = data[at:at + 262144]
+                assert block
+                lib.ph_stream_feed(handle, at, block, len(block))
+            now = lib.ph_stream_clock(handle)
+            if now == -3:
+                break
+            if now != -1:
+                assert start <= now <= end + 0.25, (start, now, end)
+                if first is None:
+                    first = now
+                assert last is None or now >= last, (last, now)
+                last = now
+                if not samples or now >= samples[-1][0] + 0.5:
+                    samples.append((now, output.stat().st_size // 4))
+            time.sleep(0.001)
+        else:
+            raise TimeoutError("Playback stalled")
+    finally:
+        lib.ph_stream_close(handle, None, 0)
+    assert first is not None and first < start + 0.25 and abs(last - end) < 0.25, (first, last)
+    return output.read_bytes(), samples
+
+
+def measure(recording, start, end, speed):
+    raw, samples = recording
+    # The disk driver pads both ends with silence. Use the signal itself
+    # for duration and pitch, independently of the decoder's playback clock.
+    assert len(raw) % 4 == 0
+    pcm = array.array("h", raw)[::2]
+    first = next(i for i, v in enumerate(pcm) if abs(v) > 500)
+    stop = len(pcm) - next(i for i, v in enumerate(reversed(pcm)) if abs(v) > 500)
+    seconds = (stop - first) / RATE
+    assert abs(seconds - (end - start) / speed) < 0.15, seconds
+    assert bytes(2 * 480) not in pcm[first:stop].tobytes(), "Silence inside calibration signal"
+    # SDL writes in 512-frame callbacks. Allow for one callback, stdio
+    # buffering and encoder padding while comparing the clock to disk.
+    for now, written in samples:
+        expected = start + (written - first) * speed / RATE
+        assert abs(now - expected) < 0.2, (now, expected)
+    worst = 0
+    for t in range(start, end):
+        left = first + round((t - start + 0.25) * RATE / speed)
+        right = first + round((t - start + 0.75) * RATE / speed)
+        window = pcm[left:right]
+        assert right <= stop and max(window) > 1000 and min(window) < -1000
+        crossings = [i for i, (a, b) in enumerate(zip(window, window[1:])) if a <= 0 < b]
+        assert len(crossings) > 2
+        hz = (len(crossings) - 1) * RATE / (crossings[-1] - crossings[0])
+        expected = 211 + 53 * (t % 11)
+        worst = max(worst, abs(hz / expected - 1))
+        assert abs(hz / expected - 1) < 0.01, (t, hz, expected)
+    print(f"{start}–{end}s at {speed}×: {seconds:.3f}s, peak pitch error {worst:.2%}", flush=True)
+
+
+def run(folder):
+    output = folder / "output.raw"
+    lib = load_decoder(output)
+    try:
+        for codec, ext in enumerate(("mp3", "m4b")):
+            print(ext, flush=True)
+            data = fixture(folder / f"short.{ext}", codec, 12)
+            for speed in SPEEDS:
+                measure(capture(lib, output, data, codec, 4, 12, speed), 4, 12, speed)
+        long = fixture(folder / "continuous.m4b", 1, 180)
+        measure(capture(lib, output, long, 1, 0, 180, 3), 0, 180, 3)
+        for codec, ext in enumerate(("mp3", "m4b")):
+            print(ext, flush=True)
+            late = fixture(folder / f"late.{ext}", codec, 7208, 7200)
+            measure(capture(lib, output, late, codec, 7200, 7208, 1.5), 7200, 7208, 1.5)
+    finally:
+        lib.SDL_QuitSubSystem(AUDIO)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with Python assertions enabled")
+    with tempfile.TemporaryDirectory() as tmp:
+        run(Path(tmp))

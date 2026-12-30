@@ -91,14 +91,36 @@ fn server_audio(mut s: State, download: bool) needs { Media, HTTPS, std.sys.Cloc
         assert !s.net.usage.pending
         assert s.stream_event(.Play, mut c)
         assert s.player.playing
+        if multi {
+            // Change tempo while track one is audible. The automatic transition
+            // must carry both the chosen rate and the absolute source clock.
+            advance_stream(mut s, first + RATE / 4)
+            let before = s.books[i].frame
+            assert s.stream_event(.Speed { quarters: 10 }, mut c)
+            assert s.player.playing && s.stream.track == 0 && s.books[i].frame >= before
+            assert s.books[i].frame < before + RATE / 4
+        }
         advance_stream(mut s, first + 2 * RATE)
         assert (s.net.usage.credited == s.net.usage.latest) == !download
         s.net.usage.flush(wall_ms())
         exchange(mut s)
         assert s.net.usage.credited == s.net.usage.latest
         if multi {
-            assert s.stream.track == 1
-            assert s.books[i].editions[0].saved().seconds >= 19.9
+            let boundary = to_frame(s.books[i].editions[0].tracks[1].offset)
+            assert to_frame(s.books[i].editions[0].saved().seconds) == boundary
+            assert s.player.playing && s.stream.track == 1 && s.player.quarters == 10
+            // Measure four seconds of the second track after the network
+            // exchange, leaving room for scheduling on SDL's dummy device.
+            advance_stream(mut s, s.books[i].frame + RATE / 2)
+            let timer = std.time.Timer.start()
+            advance_stream(mut s, s.books[i].frame + 4 * RATE)
+            let elapsed = timer.elapsed_ms()
+            assert elapsed > 900 && elapsed < 2800
+            let before = s.books[i].frame
+            assert s.stream_event(.Speed { quarters: 4 }, mut c)
+            assert s.books[i].frame >= before && s.books[i].frame < before + RATE / 4
+            advance_stream(mut s, before + RATE)
+            assert s.stream.track == 1 && s.player.playing && s.player.quarters == 4
         } else if download {
             // Wait for an actual server revision while the decoder continues
             // playing one uninterrupted track. Reopen at a new speed midway.
@@ -160,7 +182,12 @@ fn server_audio(mut s: State, download: bool) needs { Media, HTTPS, std.sys.Cloc
         assert s.books[i].editions[0].revision() == revision + 1
         assert to_frame(s.books[i].editions[0].saved().seconds) == end - RATE
         assert s.stream_event(.Play, mut c)
+        advance_stream(mut s, end - 3 * RATE / 4)
+        assert s.stream_event(.Speed { quarters: 3 }, mut c)
+        assert s.player.playing && s.books[i].frame >= end - 3 * RATE / 4
         advance_stream(mut s, end)
+        assert s.stream_event(.Speed { quarters: 4 }, mut c)
+        assert s.books[i].frame == end && !s.player.playing
         exchange(mut s)
         assert s.books[i].finished && !s.player.failed && !s.player.playing
         assert s.stream_event(.Play, mut c)

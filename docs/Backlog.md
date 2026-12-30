@@ -24,7 +24,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 
 ## Read, listen and organize
 
-- [ ] AUDIO-02 · Change speed without changing pitch over long recordings and track boundaries.
+- [x] AUDIO-02 · [Linux decoder checks](../tools/test-audio-tempo) measure pitch, duration and source time at all eight speeds, during continuous playback and on two-hour seeks. [Server checks](../stream_tests.blood) verify 2.5× playback through a track change, the exact boundary save and a speed change near the end.
 - [x] AUDIO-03 · Keep listening while browsing. Return from the compact player and stop it on account change.
 - [x] AUDIO-04 · [Timeline checks](../chapter_tests.blood) cover chapter dots, a 41-hour recording, pointer and keyboard seeking and the current chapter in the accessibility tree. Verified elapsed and remaining times at 320 and 1080 points on Linux and macOS. Assistive technology testing on each OS is still pending.
 - [x] READ-03 · [Reader tests](../typography_tests.blood) cover Web sizing, spacing, page width, per-section typefaces, retained position and separate marker preferences. Linux checks covered a restart, dark and light settings and a 320-point window.
