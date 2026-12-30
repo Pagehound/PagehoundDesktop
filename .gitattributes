@@ -3,3 +3,4 @@
 *.png binary
 *.ttf binary
 *.epub binary
+search_tables.blood -diff linguist-generated=true

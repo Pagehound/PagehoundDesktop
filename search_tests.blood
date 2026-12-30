@@ -1,0 +1,240 @@
+namespace pagehound_desktop
+
+test "library search normalizes canonical equivalents and uses full case folding" {
+    assert search_fold("  Straße　") == "strasse"
+    assert search_fold("Σίσυφος") == search_fold("ΣΊΣΥΦΟΣ")
+    assert search_fold("İ") == "i̇"
+    assert search_fold("É") == search_fold("É")
+    assert search_fold("ẹ́") == search_fold("ẹ́")
+    assert search_fold("한글") == search_fold("한글")
+    assert search_fold("क़") == search_fold("क़")
+    assert search_fold("ﬃ • 中文 • 𐐀") == "ffi • 中文 • 𐐨"
+    assert search_fold("café") != search_fold("CAFE")
+    assert search_fold("D’Água") != search_fold("D'Água")
+    assert search_fold("  978-0  18  ") == "978-0  18"
+}
+
+test "a linked book matches either edition and its collections without changing IDs" {
+    let e = edition("Eß", "epub", "voice")
+    let a = edition("voice", "audio", "Eß")
+    e.title = "L'Étranger"
+    e.contributors = [Person { id: "first", name: "Weiß" }]
+    a.contributors = [Person { id: "second", name: "WEISS" }]
+    e.genres = ["Mémoire"]
+    e.seriesList = [Series { id: "", name: "Ελλάς", number: "2" }]
+    a.narrators = ["Weiß"]
+    a.genres = ["MÉMOIRE"]
+    a.tags = ["日本語"]
+    a.seriesList = [Series { id: "", name: "ΕΛΛΆΣ", number: "2" }]
+    let s = State { books: works(Catalog { items: [a, e] }),
+        lists: [Collection { id: "L", name: "Straße", items: ["voice"] }] }
+    assert s.books.len() == 1 && s.books[0].id() == "Eß" && s.books[0].title == "L'Étranger"
+    let credits = s.books[0].credits(.Authors)
+    assert credits.len() == 1 && credits[0].id == "first" && credits[0].aliases == ["second"]
+    for q in [" WEISS ", "l'étranger", "strasse", "日本語", " 　", "ΕΛΛΆΣ"] {
+        s.browser.query = q.clone()
+        assert directory(s)[0].members == [0u64]
+    }
+    for q in ["l’etranger", "l'etranger", "STRASSE!", "WEIẞx"] {
+        s.browser.query = q.clone()
+        assert directory(s)[0].members.is_empty()
+    }
+    s.browser.query = ""
+    s.browser.section = .Genres
+    assert directory(s).len() == 1 && directory(s)[0].id == "mémoire"
+    assert s.books[0].credits(.Genres)[0].id == directory(s)[0].id
+    s.browser.section = .Series
+    assert directory(s).len() == 1 && directory(s)[0].id == "name:ελλάσ"
+    assert identity("É", "irrelevant") == "É"
+    s.lists[0].items.clear()
+    s.browser.section = .Collections
+    s.browser.query = "STRASSE"
+    assert s.rows_for(directory(s)) == [0u64]
+}
+
+test "search never folds the excluded half of a scoped work into its results" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page.replace("Elise", "Weiß"))
+    s.browser.section = .Books
+    s.browser.query = "WEISS"
+    assert directory(s)[0].members.len() == 1
+    s.set_scope("shared")
+    assert directory(s)[0].members.is_empty()
+    s.set_scope("private")
+    assert directory(s)[0].members.len() == 1
+}
+
+priv fn search_shelf(count: u64) -> State {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let items: Vec<Edition> = []
+    for i in 0..count {
+        let ed = edition("volume$i", "epub", "")
+        ed.title = "Straße ${100 + i}"
+        ed.pair = .None
+        ed.generation = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ed.genres = ["Travel"]
+        ed.place = .Some(Place { updated: 100 - i, paragraph: 1 })
+        items.push(move ed)
+    }
+    s.books = works(Catalog { items })
+    s.browser = Browser { query: "STRASSE", order: .Recent }
+    s.queue_covers()
+    move s
+}
+
+test "search summaries count visible books or groups before paging" {
+    for n in [0u64, 1, 24, 25] {
+        let s = search_shelf(n)
+        let groups = directory(s)
+        let count = s.result_count(groups, s.rows_for(groups))
+        assert count == n
+        let line = s.filter_description(count)
+        if count == 0 { assert !line.contains("result") }
+        else if count == 1 { assert line.ends_with("1 result") }
+        else { assert line.ends_with("$n results") }
+        if count == 25 {
+            s.browser.offset = 24
+            assert s.result_count(groups, s.rows_for(groups)) == 25
+            assert s.page_bounds(count) == (24u64, 25u64)
+            s.browser.section = .Genres
+            let genres = directory(s)
+            assert s.result_count(genres, s.rows_for(genres)) == 1
+            s.browser.group = "travel"
+            assert s.result_count(genres, s.rows_for(genres)) == 25
+        }
+        s.browser = Browser {}
+        assert s.filter_description(count).is_empty()
+    }
+}
+
+priv fn late_save(mut s: State, i: u64) {
+    let b = s.books[i]
+    let change = PlaceChange { item: b.id(), generation: b.editions[0].generation.clone(), base: 0,
+        paragraph: 3, pairRevision: 0 }
+    s.net.progress.pending = .Some(Pending { request: change })
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"spine\":0,\"paragraph\":3,\"updated\":200},\"tied\":false}")
+    assert s.net.progress.pending.is_none() && s.books[i].recent == 200
+}
+
+priv fn visit_result(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert s.account_event(msg, mut cmds)
+    s.focus_return(mut cmds)
+    move cmds
+}
+
+test "Back tracks a book across grid widths and pages when a place arrives late" {
+    provide { std.sys.Host } {
+        for rows in [false, true] {
+            let s = search_shelf(48)
+            s.browser.rows = rows
+            s.browser.offset = 24
+            s.browser.status = .Active
+            s.filter = .Ebooks
+            s.window_width = 1080.0
+            s.queue_covers()
+            let scene = ui.Scene.new<Msg>(s.window_width, 750.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let key = s.book_key(26, 2)
+            assert scene.rect_of(key).is_some()
+            scene.input_with(mut s, .Focus { id: key }, draw_book_window, visit_result)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, visit_result)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            assert s.current == .Some(26)
+            s.window_width = 380.0
+            scene.input_with(mut s, .Resize { width: 380.0, height: 750.0 }, draw_book_window, visit_result)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, visit_result)
+            assert !s.reveal_return(mut scene) && s.shelf_focus.reveal
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            assert s.current.is_none() && s.browser.query == "STRASSE" && s.browser.offset == 24
+            assert s.browser.rows == rows && s.browser.status == .Active && s.filter == .Ebooks
+            assert scene.focused() == s.book_key(26, 2)
+            let _ = s.reveal_return(mut scene)
+            assert s.shelf_focus.item == "volume26"
+            late_save(mut s, 26)
+            assert s.browser.offset == 0 && s.net.visible[0] == 26
+            assert s.shelf_focus.pending && s.shelf_focus.target == s.book_key(26, 0)
+            scene.close()
+        }
+    }
+}
+
+test "a book leaving In progress falls back to a remaining page then the search field" {
+    let s = search_shelf(25)
+    s.browser.offset = 24
+    s.browser.status = .Active
+    s.shelf_focus = ShelfFocus { item: "volume24", position: 24 }
+    s.books[24].finished = true
+    s.queue_covers()
+    assert s.browser.offset == 0 && s.shelf_focus.target == s.book_key(23, 23)
+    for b in mut s.books { b.finished = true }
+    s.queue_covers()
+    assert s.browser.offset == 0 && s.shelf_focus.item.is_empty()
+    assert s.shelf_focus.target == ui.key("window").child("page").child("masthead").child("search").child("library-search")
+}
+
+test "Back retains the visible list offset and a later save respects new keyboard focus" {
+    provide { std.sys.Host } {
+        let s = search_shelf(48)
+        s.browser.rows = true
+        s.browser.offset = 24
+        s.queue_covers()
+        let scene = ui.Scene.new<Msg>(s.window_width, 750.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let scroll = s.browser.scroller()
+        let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+        scene.input_with(mut s, .Wheel { x: view.x + 42.0, y: view.y + 64.0, dy: 450.0 }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let offset = scene.scroll_of(scroll)
+        assert offset > 0.0
+        let key = s.book_key(30, 6)
+        let .Some(tile) = scene.rect_of(key) else { assert false; return }
+        assert tile.y >= view.y && tile.y + tile.h <= view.y + view.h
+        scene.input_with(mut s, .Focus { id: key }, draw_book_window, visit_result)
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.current == .Some(30)
+        scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert scene.focused() == key
+        let _ = s.reveal_return(mut scene)
+        assert scene.scroll_of(scroll) == offset
+        let next = s.book_key(31, 7)
+        scene.input_with(mut s, .Focus { id: next }, draw_book_window, visit_result)
+        let _ = s.reveal_return(mut scene)
+        late_save(mut s, 30)
+        assert s.browser.offset == 24 && !s.shelf_focus.pending && scene.focused() == next
+        scene.close()
+    }
+}
+
+test "late rating and manual finish refresh visible art and keyboard targets together" {
+    for status in [Status.Active, .Continuing] {
+        let s = search_shelf(26)
+        s.browser.offset = 24
+        s.browser.order = .Rating
+        s.browser.status = status
+        s.shelf_focus = ShelfFocus { item: "volume25", position: 25 }
+        s.queue_covers()
+        assert s.net.visible == [24u64, 25]
+        let .Some(op) = s.books[25].change("rating", 0) else { assert false; return }
+        let ed = s.books[25].editions[0].clone()
+        ed.rating = 5
+        ed.ratingRevision = 1
+        s.net.edits.pending = .Some(op.clone())
+        s.edit_result(.RefreshEdit, 200, std.json.encode(ed))
+        assert s.browser.offset == 0 && s.net.visible[0] == 25
+        assert s.shelf_focus.target == s.book_key(25, 0)
+        s.net.decisions.checking = ed.id.clone()
+        ed.place = .Some(Place { revision: 1, finished: true, updated: 200 })
+        s.receive_decisions(200, std.json.encode(ed))
+        assert !s.net.decisions.failed
+        assert s.net.visible[0] == 0 && !s.net.visible.contains(25)
+        assert s.shelf_focus.target == s.book_key(0, 0)
+    }
+}

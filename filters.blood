@@ -56,22 +56,35 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
     }
 }
 
-fn filter_summary(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+// Count the actual rows before slicing a page. A series result is one
+// series, while opening it switches the denominator to matching works.
+fn State.result_count(s: State, groups: Vec<Group>, rows: Vec<u64>) -> u64 {
+    if s.browser.directory_view() { return rows.len() }
+    if rows.is_empty() { return 0 }
+    groups[rows[0]].members.len()
+}
+
+fn State.filter_description(s: State, count: u64) -> str {
+    let parts: Vec<str> = []
     if !s.browser.scope.is_empty() && s.net.account is .Some(a) {
-        account_text(mut v, t, "audience", scope_label(a, s.browser.scope))
+        parts.push(scope_label(a, s.browser.scope))
     }
-    let filtered = s.filter != .All || s.browser.status != .Any
-    let sorted = s.browser.order != .Default
-    if !filtered && !sorted { return }
-    let muted = v.style(type_style(t.tint(0.77), 15.0))
-    let wrap = width < 480.0 && filtered && sorted
-    let order = "Sort by ${sort_name(s.browser.order)}"
-    v.row("filters", ui.Box { gap: 20.0 }) { mut v =>
-        if s.filter != .All { v.text("format", format_name(s.filter), muted) }
-        if s.browser.status != .Any { v.text("state", progress_name(s.browser.status), muted) }
-        if sorted && !wrap { v.text("order", order, muted) }
+    if s.browser.section != .Home {
+        if s.filter != .All { parts.push(format_name(s.filter)) }
+        if s.browser.status != .Any { parts.push(progress_name(s.browser.status)) }
+        if s.browser.order != .Default { parts.push("Sort by ${sort_name(s.browser.order)}") }
+        if count > 0 && (!parts.is_empty() || !search_fold(s.browser.query).is_empty()) {
+            parts.push(if count == 1 { "1 result" } else { "$count results" })
+        }
     }
-    if wrap { v.text("order", order, muted) }
+    std.text.join(parts, "  ·  ")
+}
+
+fn filter_summary(mut v: ui.View<Msg>, s: State, t: Palette, count: u64) {
+    let description = s.filter_description(count)
+    if !description.is_empty() {
+        v.text_box("summary", description, .Fill, .Hug, v.style(type_style(t.tint(0.77), 15.0)))
+    }
 }
 
 fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current: Msg, width: f32) {

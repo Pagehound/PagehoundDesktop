@@ -117,7 +117,7 @@ fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, extra: Com
 
 priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool) {
     let author = type_style(t.tint(0.76), if wide { 23.0 } else { 17.0 })
-    let names = std.Set.new<str>()
+    let authors = b.credits(.Authors)
     let voices: Vec<str> = []
     v.col("credits", ui.Box { gap: 4.0 }) { mut v =>
         for ed in b.editions {
@@ -126,25 +126,23 @@ priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool)
                 break
             }
         }
-        for ed in b.editions {
-            for person in ed.contributors {
-                let name = person.name.trim()
-                let id = identity(person.id, name)
-                if name.is_empty() || !names.insert(std.text.lower(name)) { continue }
-                let label = "$name  ›"
-                let w = std.num.min(width, v.measure_text(label, author.font) + 2.0)
-                v.row_ix(names.len(), ui.Box { w: .Fixed { pt: w }, min_h: 44.0, align: .Center,
-                    style: detail_target(mut v, t) }) { mut v =>
-                    activate(mut v, .BrowseCredit { section: .Authors, id: id.clone() }, "Books by $name")
-                    v.text_box("author", label, .Fill, .Hug, v.style(author))
-                    v.decorative()
-                }
+        for i in 0..authors.len() {
+            let person = authors[i]
+            let label = "${person.name}  ›"
+            let w = std.num.min(width, v.measure_text(label, author.font) + 2.0)
+            v.row_ix(i + 1, ui.Box { w: .Fixed { pt: w }, min_h: 44.0, align: .Center,
+                style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .BrowseCredit { section: .Authors, id: person.id.clone() }, "Books by ${person.name}")
+                v.text_box("author", label, .Fill, .Hug, v.style(author))
+                v.decorative()
             }
+        }
+        for ed in b.editions {
             if ed.kind == "audio" {
                 for n in ed.narrators { if !n.trim().is_empty() && !voices.contains(n) { voices.push(n.clone()) } }
             }
         }
-        if names.is_empty() && !b.author.is_empty() { v.text_box("author", b.author, .Fill, .Hug, v.style(author)) }
+        if authors.is_empty() && !b.author.is_empty() { v.text_box("author", b.author, .Fill, .Hug, v.style(author)) }
         if !voices.is_empty() {
             v.text_box("narrators", "Narrated by ${std.text.join(voices, " & ")}", .Fill, .Hug,
                 v.style(type_style(t.tint(0.74), if wide { 17.0 } else { 15.0 })))

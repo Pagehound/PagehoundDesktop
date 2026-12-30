@@ -239,6 +239,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.history.clear()
     s.return_point = .None
     s.book_trigger = ui.Id.none()
+    s.shelf_focus = ShelfFocus {}
     s.inspecting = false
     s.expanded = false
     s.panel = .None

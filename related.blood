@@ -9,7 +9,7 @@ priv fn credit(mut rows: Vec<ShelfRow>, section: Section, id: str, name: str) {
         if row.id == id { return }
         // Author IDs are relative to the edition's library. Only associate
         // IDs credited on this same work, never namesakes elsewhere.
-        if section == .Authors && std.text.lower(row.name) == std.text.lower(name.trim()) {
+        if section == .Authors && search_fold(row.name) == search_fold(name) {
             if !row.aliases.contains(id) { row.aliases.push(id.clone()) }
             return
         }
@@ -30,7 +30,7 @@ fn Book.credits(b: Book, section: Section, numbered: bool = false) -> Vec<ShelfR
         } else if section == .Authors {
             for a in ed.contributors { credit(mut rows, section, identity(a.id, a.name), a.name) }
         } else if section == .Genres {
-            for name in ed.genres { credit(mut rows, section, std.text.lower(name.trim()), name) }
+            for name in ed.genres { credit(mut rows, section, search_fold(name), name) }
         }
     }
     move rows

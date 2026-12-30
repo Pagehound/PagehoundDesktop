@@ -19,6 +19,9 @@ struct Book {
     marks: Vec<Bookmark> = []
     added: u64 = 0
     search: str = ""
+    sort_title: str = ""
+    sort_author: str = ""
+    indexed_genres: Vec<GenreKey> = []
     started: bool = false
     finished: bool = false
     recent: u64 = 0

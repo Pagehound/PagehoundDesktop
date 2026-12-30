@@ -397,6 +397,14 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount ||
+        msg is .PollWork || msg is .ClearNotice) { s.shelf_focus = ShelfFocus {} }
+    if msg is .Inspect { index, .. } && showing_books(s.browser) && s.current.is_none() {
+        s.browser.opened_position = s.browser.offset
+        for j in 0..s.net.visible.len() {
+            if s.net.visible[j] == index { s.browser.opened_position += j; break }
+        }
+    }
     if msg is .LaterRating { item, focus } {
         if s.current is .Some(i) && i < s.books.len() && s.panel == .Details && s.offer_visible(s.books[i]) &&
             s.books[i].id() == item {
@@ -414,6 +422,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.return_point = .None
     }
     s.dispatch(move msg, mut cmds)
+    s.focus_return(mut cmds)
 }
 
 fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {

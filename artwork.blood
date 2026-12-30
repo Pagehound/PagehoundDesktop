@@ -85,10 +85,16 @@ priv fn cover_rank_for(books: Vec<Book>, browser: Browser, index: u64) -> Option
             if book.active_time() > at { rank += 2 }
             else if book.active_time() == at { rank += 1 }
         }
+        // See all can sort continuing works by stars. Keep the activity
+        // rank too, since that decides which copy of a work is visible.
+        if browser.section != .Home && browser.order == .Rating {
+            return .Some(rank * 6 + std.num.min<u64>(b.rating, 5))
+        }
         return .Some(rank)
     }
     if !b.matches_status(browser.status) { return .None }
     let rank: u64 = 0
+    if browser.order == .Rating { return .Some(b.rating) }
     if browser.order == .Recent {
         // Twice the rank gives ties a midpoint without sorting the library.
         for book in books {
@@ -172,10 +178,11 @@ priv fn State.request_covers(mut s: State) {
             }
         } else if !rows.is_empty() {
             let matches = sorted_books(s, groups[rows[0]])
+            s.locate_return(matches)
             let (first, last) = s.page_bounds(matches.len())
             s.browser.offset = first
             for j in first..last { s.queue_jacket(matches[j]) }
-        }
+        } else { s.locate_return([]) }
     }
     if s.mini.is_some() && !s.projecting() && s.audio_index() is .Some(owner) { s.queue_jacket(owner) }
     s.net.covers.reverse()

@@ -44,7 +44,7 @@ priv fn shelf_title(mut v: ui.View<Msg>, style: ui.Style) {
     v.describe_heading()
 }
 
-fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, count: u64) {
     let areas = [Section.Home, .Books, .Authors, .Series, .Genres, .Collections]
     let title = type_style(t.ink, if width < 500.0 { 28.0 } else { 38.0 }, ui.FACE_USER)
     if s.browser.filters {
@@ -98,7 +98,7 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         }
         v.end(move group)
-        if !s.browser.filters { filter_summary(mut v, s, t, room) }
+        if !s.browser.filters { filter_summary(mut v, s, t, count) }
     }
 }
 
@@ -265,7 +265,7 @@ fn book_grid(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width:
         for i in matches { book_row(mut v, books[i], i, t, false, s.browser.status == .Continuing) }
         return
     }
-    let cols: u64 = if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
+    let cols = book_columns(width)
     let gap: f32 = if width < 540.0 { 4.0 } else { 24.0 }
     let cell = std.num.min<f32>(268.0, (width + gap) / cols.to_f32() - gap)
     for row in 0..((matches.len() + cols - 1) / cols) {
@@ -307,7 +307,6 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 return
             }
         }
-        shelf_header(mut v, s, t, width)
         if s.projecting() { shelf_results(mut v, s, s.net.shelf, t, width) }
         else { shelf_results(mut v, s, s.books, t, width) }
     }
@@ -316,17 +315,19 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
 priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32) {
     let section = s.browser.section
     let grouped = !s.browser.group.is_empty()
-    let page = section_name(section)
-    let key = if s.browser.filters { "filters" } else { "books-$page-${s.browser.group}-${s.browser.offset}" }
+    let groups: Vec<Group> = if s.browser.filters { [] } else { directory(s) }
+    if grouped && !s.browser.filters && s.rows_for(groups).is_empty() {
+        if s.group_heading(s.browser.group) is .Some(heading) { groups.push(heading.clone()) }
+    }
+    let rows = s.rows_for(groups)
+    let total = s.result_count(groups, rows)
+    shelf_header(mut v, s, t, width, total)
+    let key = s.browser.results_key()
     v.scroll(key, ui.Box { h: .Fill, min_h: 180.0, gap: 16.0 }) { mut v =>
         if s.browser.filters { filter_options(mut v, s, t, width); return }
         if section == .Home && (!s.home.active.is_empty() || !s.home.recent.is_empty()) {
             home_view(mut v, s, books, t, width)
             return
-        }
-        let groups = directory(s)
-        if grouped && s.rows_for(groups).is_empty() {
-            if s.group_heading(s.browser.group) is .Some(heading) { groups.push(heading.clone()) }
         }
         let inline_actions = section == .Collections && grouped && width >= 680.0 && s.edit is .None && s.personal(s.browser.group).is_some()
         if s.return_point.is_some() && !grouped { action(mut v, t, "Back", .PreviousBook) }
@@ -345,7 +346,7 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
             let msg = Msg.ShareSeries { series: s.browser.group.clone() }
             v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 if s.return_point.is_some() { action(mut v, t, "Back", .PreviousBook) }
-                else { action(mut v, t, "All $page", .Group { id: "" }) }
+                else { action(mut v, t, "All ${section_name(section)}", .Group { id: "" }) }
                 if section != .Authors {
                     for g in groups {
                         if g.id == s.browser.group {
@@ -373,18 +374,15 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
             list_actions(mut v, s, t)
             if !(s.edit is .None) { return }
         }
-        let count: u64 = 0
         v.col("results", ui.Box { gap: 12.0 }) { mut v =>
-            let rows = s.rows_for(groups)
             let (first, last) = s.page_bounds(rows.len())
             if s.browser.directory_view() {
-                count = last - first
                 if section == .Authors {
                     for pos in first..last {
                         let i = rows[pos]
                         author_row(mut v, s, t, groups[i], i, width)
                     }
-                } else if count > 0 {
+                } else if total > 0 {
                     group_tiles(mut v, s, books, t, groups, rows.slice(first, last), width)
                 }
                 paging(mut v, t, first, last, rows.len())
@@ -392,14 +390,13 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                 for pos in first..last {
                     let g = groups[rows[pos]]
                     let matches = sorted_books(s, g)
-                    count += matches.len()
                     let (start, end) = s.page_bounds(matches.len())
                     book_grid(mut v, s, books, t, width, matches.slice(start, end))
                     paging(mut v, t, start, end, matches.len())
                 }
             }
         }
-        if count == 0 {
+        if total == 0 {
             let filtered = s.filter != .All || s.browser.status != .Any
             let hint = if s.online() && !s.net.catalog_ready {
                     if s.net.loading() { "Refreshing your library…" } else { "Your library couldn’t load. Select Refresh to try again." }

@@ -35,7 +35,11 @@ fn State.leave_book(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for row in credits { if row.id == id { s.browser.author_ids = row.aliases.clone(); break } }
         }
         s.filter = .All
-    } else if !s.book_trigger.is_none() { cmds.focus(s.book_trigger) }
+    } else if !s.book_trigger.is_none() {
+        if (s.online() || s.local.loaded) && showing_books(s.browser) && s.current is .Some(i) && i < s.books.len() {
+            s.shelf_focus = ShelfFocus { item: s.books[i].id(), position: s.browser.opened_position }
+        } else { cmds.focus(s.book_trigger) }
+    }
     s.recommendations.clear()
     s.history.clear()
     s.net.drop_companion()

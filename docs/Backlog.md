@@ -36,7 +36,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] BROWSE-02 · [Library filters](../scope_tests.blood) keep valid choices on refresh and drop revoked views. The disposable account saw 57 books across libraries with 56, 1 and 0 books. Native checks covered keyboard selection and counts at 320 and 1080 points.
 - [x] BROWSE-03 · [Author tests](../author_tests.blood) cover scoped profiles, portrait changes, keyboard expansion and series order with fractional, equal and missing numbers. The [HTTPS test](../server_tests.blood) retrieves a biography and portrait from a disposable server. Linux window checks covered Authors, the book byline and returning from a book at 320–1380 points.
 - [ ] BROWSE-04 · Preserve jacket proportions in every view. Use a legible fallback for missing artwork.
-- [ ] BROWSE-05 · Match search folding and counts. Preserve filters, scroll and focus on Back and autosave.
+- [x] BROWSE-05 · [Search and return tests](../search_tests.blood) cover Unicode matching, scoped results, counts before paging, scroll and keyboard focus after Back and delayed saves.
 - [ ] CAT-02 · Refresh individual records and apply paginated changes atomically, including removals and expired snapshots.
 - [ ] CAT-03 · Verify smooth scrolling and memory bounds beyond the current page and catalog limits.
 

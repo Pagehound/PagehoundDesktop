@@ -1,0 +1,134 @@
+namespace pagehound_desktop
+
+// Catalog search follows mobile's TrimSpace, NFC, full default case fold.
+// Never use this for server IDs, display text or narration word indices.
+priv fn hex_digits(data: str, at: u64, width: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..(at + width) {
+        let digit = data.byte(i).to_u64()
+        n = n * 16 + (if digit <= 57 { digit - 48 } else { digit - 87 })
+    }
+    n
+}
+
+priv fn unicode_record(data: str, code: u64, key: u64, values: u64) -> u64 {
+    let width = key + values
+    let lo: u64 = 0
+    let hi = data.len() / width
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let actual = hex_digits(data, mid * width, key)
+        if actual == code { return mid * width + key }
+        if actual < code { lo = mid + 1 } else { hi = mid }
+    }
+    data.len()
+}
+
+fn unicode_value(data: str, code: u64, key: u64, width: u64) -> u32 {
+    let at = unicode_record(data, code, key, width)
+    if at == data.len() { 0 } else { hex_digits(data, at, width).to_u32() }
+}
+
+fn unicode_expand(data: str, code: u64, size: u64, mut out: Vec<u32>) {
+    let at = unicode_record(data, code, 6, size * 6)
+    if at == data.len() { out.push(code.to_u32()); return }
+    for i in 0..size {
+        let value = hex_digits(data, at + i * 6, 6)
+        if value == 0 { break }
+        out.push(value.to_u32())
+    }
+}
+
+// Korean syllables use the Unicode Hangul L + V (+ T) algorithm.
+priv fn decompose_scalar(c: u32, mut out: Vec<u32>) {
+    if c < 192 { out.push(c) }
+    else if c >= 44032 && c < 55204 {
+        let syllable = c - 44032
+        out.push(4352 + syllable / 588)
+        out.push(4449 + (syllable % 588) / 28)
+        if syllable % 28 != 0 { out.push(4519 + syllable % 28) }
+    } else { unicode_decompose(c.to_u64(), mut out) }
+}
+
+priv fn compose_pair(a: u32, b: u32) -> u32 {
+    if b < 768 { return 0 }
+    if a >= 4352 && a < 4371 && b >= 4449 && b < 4470 {
+        return 44032 + (a - 4352) * 588 + (b - 4449) * 28
+    }
+    if a >= 44032 && a < 55204 && (a - 44032) % 28 == 0 && b > 4519 && b < 4547 {
+        return a + (b - 4519)
+    }
+    unicode_pair(a.to_u64() * 16777216 + b.to_u64())
+}
+
+@derive(Copy)
+struct SearchMark { value: u32, rank: u32, at: u64 }
+
+// Order each run of combining marks. Equal classes retain source order.
+priv fn append_marks(mut text: Vec<u32>, mut marks: Vec<SearchMark>) {
+    if marks.is_empty() { return }
+    if marks.len() > 1 {
+        marks.sort_by { a, b =>
+            if a.rank < b.rank || (a.rank == b.rank && a.at < b.at) { .Less }
+            else if a.at == b.at { .Equal } else { .Greater }
+        }
+    }
+    let last: u32 = 0
+    let starter = text.len()
+    for mark in marks {
+        if starter > 0 && mark.rank != last {
+            let value = compose_pair(text[starter - 1], mark.value)
+            if value != 0 { text[starter - 1] = value; continue }
+        }
+        text.push(mark.value)
+        last = mark.rank
+    }
+    marks.clear()
+}
+
+priv fn normalized_search(value: str) -> Vec<u32> {
+    let text: Vec<u32> = []
+    let marks: Vec<SearchMark> = []
+    let scalars: Vec<u32> = []
+    for ch in value.chars() { decompose_scalar(ch, mut scalars) }
+    for c in scalars {
+        let rank = if c < 768 { 0u32 } else { unicode_class(c.to_u64()) }
+        if rank != 0 {
+            let at = marks.len()
+            marks.push(SearchMark { value: c, rank, at })
+            continue
+        }
+        append_marks(mut text, mut marks)
+        if c >= 768 && !text.is_empty() {
+            let end = text.len() - 1
+            let pair = compose_pair(text[end], c)
+            if pair != 0 { text[end] = pair; continue }
+        }
+        text.push(c)
+    }
+    append_marks(mut text, mut marks)
+    move text
+}
+
+fn search_fold(value: str) -> str {
+    let ascii = for i in 0..value.len() { if value.byte(i) >= 128 { break false } } else { true }
+    if ascii { return std.text.ascii_lower_str(value.trim()) }
+    let text = normalized_search(value)
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && std.text.is_whitespace(std.text.Char(text[start])) { start += 1 }
+    while end > start && std.text.is_whitespace(std.text.Char(text[end - 1])) { end -= 1 }
+    let result = ""
+    let folded: Vec<u32> = []
+    for i in start..end {
+        let c = text[i]
+        if c < 128 {
+            std.text.push_char(mut result, std.text.Char(if c >= 65 && c <= 90 { c + 32 } else { c }))
+        } else {
+            folded.clear()
+            unicode_fold(c.to_u64(), mut folded)
+            for token in folded { std.text.push_char(mut result, std.text.Char(token)) }
+        }
+    }
+    move result
+}

@@ -1,0 +1,123 @@
+namespace pagehound_desktop
+
+// The view key includes the page and grid row. Resolve them again by book
+// ID on return, including a later reorder when the server confirms a save.
+struct ShelfFocus {
+    item: str = ""
+    target: ui.Id = ui.Id.none()
+    position: u64 = 0
+    scroll: f32 = 0.0
+    pending: bool = false
+    reveal: bool = false
+}
+
+fn book_columns(width: f32) -> u64 {
+    if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
+}
+
+fn Browser.results_key(b: Browser) -> str {
+    if b.filters { "filters" } else { "books-${section_name(b.section)}-${b.group}-${b.offset}" }
+}
+
+fn Browser.scroller(b: Browser) -> ui.Id {
+    ui.key("window").child("page").child("shelf").child(b.results_key())
+}
+
+fn State.book_key(s: State, i: u64, position: u64) -> ui.Id {
+    let grid = s.browser.scroller().child("results")
+    if s.browser.rows { return grid.index(i) }
+    let cols = book_columns(s.window_width - 2.0 * page_margin(s.window_width))
+    grid.index(position / cols).index(i)
+}
+
+fn State.locate_return(mut s: State, matches: Vec<u64>) {
+    if s.shelf_focus.item.is_empty() { return }
+    let key = ui.Id.none()
+    if matches.is_empty() {
+        s.browser.offset = 0
+        key = search_field(s.window_width)
+        s.shelf_focus.item = ""
+    } else {
+        // If the work left the filter, stay at the nearest surviving slot.
+        let pos = for j in 0..matches.len() {
+            if s.books[matches[j]].is_member(s.shelf_focus.item) { break j }
+        } else { std.num.min(s.shelf_focus.position, matches.len() - 1) }
+        s.browser.offset = pos / PAGE_SIZE * PAGE_SIZE
+        if s.shelf_focus.position != pos { s.shelf_focus.reveal = true }
+        s.shelf_focus.position = pos
+        s.shelf_focus.item = s.books[matches[pos]].id()
+        key = s.book_key(matches[pos], pos - s.browser.offset)
+    }
+    if s.shelf_focus.target != key {
+        s.shelf_focus.target = key
+        s.shelf_focus.pending = true
+    }
+}
+
+fn State.focus_return(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.shelf_focus.pending { return }
+    s.shelf_focus.pending = false
+    s.shelf_focus.reveal = true
+    cmds.focus(s.shelf_focus.target)
+}
+
+fn State.reveal_return(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    let target = s.shelf_focus.target
+    if target.is_none() || s.shelf_focus.pending { return false }
+    // A command can arrive before the replacement view has been presented.
+    if s.shelf_focus.reveal && scene.rect_of(target).is_none() { return false }
+    if scene.focused() != target {
+        s.shelf_focus = ShelfFocus {}
+        return false
+    }
+    let id = s.browser.scroller()
+    if !s.shelf_focus.reveal {
+        // A reader who has scrolled away has chosen another spot.
+        if scene.scroll_of(id) != s.shelf_focus.scroll { s.shelf_focus = ShelfFocus {} }
+        return false
+    }
+    if s.shelf_focus.item.is_empty() { s.shelf_focus = ShelfFocus {}; return false }
+    let .Some(view) = scene.rect_of(id) else { return false }
+    let .Some(tile) = scene.rect_of(target) else { return false }
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    s.shelf_focus.reveal = false
+    let dy = if tile.y < view.y || tile.h >= view.h { tile.y - view.y }
+        else if tile.y + tile.h > view.y + view.h { tile.y + tile.h - view.y - view.h }
+        else { 0.0 }
+    let changed = dy != 0.0 && scene.eph.scroll_by(id, dy, range.most, scene.now_ns)
+    s.shelf_focus.scroll = scene.scroll_of(id)
+    changed
+}
+
+fn search_field(width: f32) -> ui.Id {
+    let page = ui.key("window").child("page")
+    let header = if width - 2.0 * page_margin(width) < 700.0 {
+        page.child("shelf").child("browse")
+    } else { page.child("masthead") }
+    header.child("search").child("library-search")
+}
+
+// Search moves between the masthead and library on narrow windows.
+fn State.measure_shelf(mut s: State, mut app: ui.app.Runner<u8, Msg>, width: f32) needs { ui.WindowHost } {
+    let prior = s.window_width
+    s.window_width = width
+    if s.current.is_some() || s.settings != .Closed || s.browser.filters || s.net.transfer.stage != .Closed ||
+        s.preview.is_some() || !(s.edit is .None) {
+        s.editing_search = false
+        return
+    }
+    let .Some(ix) = app.find_slot(1) else { return }
+    let .Some(slot) = app.take_slot(ix) else { return }
+    let focus = slot.session.scene.focused()
+    if s.reveal_return(mut slot.session.scene) { slot.session.invalidate() }
+    app.restore_slot(ix, move slot)
+    let old = search_field(prior)
+    let next = search_field(width)
+    let moved = s.editing_search && old != next && (focus.is_none() || focus == old)
+    s.editing_search = focus == next || moved
+    if moved {
+        let _ = app.send(mut s, 1, .SearchFocus { id: next }, |mut _state, move msg, mut cmds| {
+            if msg is .SearchFocus { id } { cmds.focus(id) }
+        })
+    }
+}

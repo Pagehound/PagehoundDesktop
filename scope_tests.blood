@@ -13,7 +13,7 @@ priv fn scope_count(s: State, expected: u64, library: str) {
 }
 
 test "disposable Pagehound library filters" {
-    provide { std.sys.Host, std.os.Libc, HTTPS } {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Audio, Desktop } {
         let s = State { books: [], settings: .Account }
         assert !s.net.allows_scope("id:unavailable") && !s.net.allows_scope("private")
         let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
@@ -55,6 +55,16 @@ test "disposable Pagehound library filters" {
                 assert s.browser.offset == 48 && s.browser.rows && s.browser.order == .Added
                 assert s.browser.query == "Night Mail" && s.filter == .Ebooks && s.browser.status == .New
                 scope_count(s, 54, lib.id)
+                let index = s.net.visible[0]
+                let target = s.book_key(index, 0)
+                s.update_client(.Inspect { index, trigger: target }, mut c)
+                s.update_client(.Shelf, mut c)
+                assert s.shelf_focus.target == target
+                for timer in [Msg.RefreshLook, .RefreshAccount, .PollWork, .ClearNotice { token: 1 }] {
+                    s.update_client(timer.clone(), mut c)
+                    assert s.shelf_focus.target == target
+                }
+                exchange(mut s)
                 s.browser.query = ""
                 s.filter = .All
                 s.browser.status = .Any

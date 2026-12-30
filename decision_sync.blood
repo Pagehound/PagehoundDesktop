@@ -147,6 +147,7 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
     for i in 0..s.books.len() {
         let .Some(j) = s.books[i].edition_index(first) else { continue }
         let .Some(k) = s.books[i].edition_index(ed.id) else { return false }
+        let before = s.cover_rank(i)
         let fresh_finish = d.finishing && !s.books[i].editions[j].saved().finished && d.minimum > s.books[i].editions[j].revision()
         let old = s.books[i].editions[k]
         if ed.progressActionsV1 != old.progressActionsV1 || ed.generation != old.generation || ed.kind != old.kind || ed.pair != old.pair ||
@@ -167,8 +168,9 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
         s.books[i].check_places = false
         s.books[i].forget_position()
         s.books[i].index_metadata()
-        s.refresh_projection(i)
         s.books[i].rating = s.books[i].editions[0].rating
+        s.refresh_projection(i)
+        if before != s.cover_rank(i) { s.queue_covers() }
         s.books[i].check_rating(j, fresh_finish && s.books[i].editions[j].revision() == d.minimum)
         s.net.decisions.finishing = false
         if s.current == .Some(i) {

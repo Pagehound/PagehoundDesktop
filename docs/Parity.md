@@ -31,6 +31,14 @@ Book details shows the jacket for each edition. Listen prefers the audiobook cov
 
 When you finish a book, [the rating prompt](../rating_offer.blood) uses the stars on Book details. A server finish waits for confirmation. **Maybe later** dismisses the prompt for both editions in this session. Dismissal never submits a rating. Reopening the app or recovering a pending save does not create a prompt. [Device tests](../device_tests.blood) cover playback ending while browsing. [Server tests](../server_tests.blood) cover late replies, refresh and dismissal.
 
+## Library search
+
+Search checks both formats of a book, including contributors, narrators, series, genres, tags, identifiers, publisher and collection names. A library selection limits which editions can match. A linked book contributes one result. When browsing authors, series, genres or collections, the count refers to the groups on that screen.
+
+As on Mobile, search ignores case and surrounding spaces. “Straße” matches “STRASSE”. Accents and punctuation still matter. Desktop uses Unicode 17 data built into the app. [The generator](../tools/search-tables) runs only when updating the tables. Search leaves display names, server IDs and Read Along word positions unchanged.
+
+Returning from Book details keeps the search and filters. When a save moves a book in **Last opened**, Desktop finds its new page. If it no longer matches, focus goes to another result or to Search when the list is empty.
+
 ## What the catalog test proves
 
 The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Read Along** filter tests format availability. Synchronized playback also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.

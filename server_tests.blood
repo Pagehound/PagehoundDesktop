@@ -141,7 +141,9 @@ test "returning to page one of 96 titles preserves all 24 visible covers" {
     s.browser.section = .Books
     for i in 0..96 {
         let cover = if i < 72 { ui.ImageId { raw: 1 } } else { ui.ImageId.none() }
-        s.books.push(Book { title: "Title ${i + 100}", author: "A", ebook: "item$i", audio: "", cover })
+        let book = Book { title: "Title ${i + 100}", author: "A", ebook: "item$i", audio: "", cover }
+        book.index_metadata()
+        s.books.push(move book)
     }
     for offset in [72u64, 0] {
         s.browser.offset = offset

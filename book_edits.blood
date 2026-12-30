@@ -217,6 +217,7 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
     } else if ed.bookmarksRevision < old.bookmarksRevision || ed.bookmarksRevision < min { return false }
     let same_mark = s.net.edits.preflight && unchanged_mark(old, ed, op.bookmark)
     if pair && !second { s.net.edits.first = .Some(ed.clone()); return true }
+    let before = s.cover_rank(i)
     if s.net.edits.first is .Some(first) {
         if op.kind == "rating" && first.rating != ed.rating { return false }
         if op.kind == "follow" && (first.follow != ed.follow || first.followRevision != ed.followRevision) { return false }
@@ -239,6 +240,7 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         s.refresh_projection(i)
         if s.current == .Some(i) { s.net.handoff = Handoff {} }
     }
+    if before != s.cover_rank(i) { s.queue_covers() }
     s.net.edits.first = .None
     if same_mark || (s.net.edits.retry_create && ed.bookmarksRevision > op.base && !has_bookmark(ed, op.id)) {
         // Cleanup after an expired undo can advance the revision even on

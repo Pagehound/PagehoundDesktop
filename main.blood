@@ -193,6 +193,9 @@ struct State {
     history: Vec<VisitedBook> = []
     return_point: Option<ReturnPoint> = .None
     book_trigger: ui.Id = ui.Id.none()
+    shelf_focus: ShelfFocus = ShelfFocus {}
+    window_width: f32 = 1080.0
+    editing_search: bool = false
     expanded: bool = false
     mode: Mode = .Read
     player: Player = Player {}
@@ -536,6 +539,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 app.invalidate(1)
             }
             if app.window(1) is .Some(info) {
+                state.measure_shelf(mut app, info.w)
                 if !state.online() { state.net.foreground = info.focused }
                 else if state.net.foreground != info.focused {
                     state.focus_changed(info.focused, wall_ms())
