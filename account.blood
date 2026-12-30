@@ -116,6 +116,7 @@ struct Connection {
     covers: Vec<Picture> = []
     lookup: Vec<Picture> = []
     portraits: Vec<Face> = []
+    stale: std.Set<str> = std.Set.new<str>()
     absent: std.Set<str> = std.Set.new<str>()
     remove_art: Vec<str> = []
     visible: Vec<u64> = []
@@ -204,12 +205,13 @@ fn cover_path(b: Book) -> str {
     ""
 }
 
-fn State.clear_remote(mut s: State) {
+fn State.clear_remote(mut s: State, purge: bool = true) {
     s.flow = ReadingFlow {}
     if !s.online() { return }
     for b in s.books { if !b.cover.is_none() { s.net.release.push(b.cover) } }
     s.drop_shelf()
     s.net.clear_faces()
+    s.net.stale = std.Set.new<str>()
     s.net.absent = std.Set.new<str>()
     s.net.lookup.clear()
     s.net.target = .None
@@ -232,7 +234,7 @@ fn State.clear_remote(mut s: State) {
     s.net.confirm_clear = false
     s.net.check_media = ""
     s.net.catalog_ready = false
-    s.artwork.purge = true
+    if purge { s.artwork.purge = true }
     s.net.personal = PersonalSettings {}
     s.net.marker_save = .None
     s.net.reading = .None
@@ -293,7 +295,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     }
     let settings = std.mem.replace(mut s.net.personal, PersonalSettings {})
     let known = std.mem.take(mut s.net.known_follow)
-    s.clear_remote()
+    s.clear_remote(false)
     s.net.known_follow = move known
     if back == .Profile || back == .Defaults { s.net.personal = move settings }
     if first { s.options = Reading { marker: false } }

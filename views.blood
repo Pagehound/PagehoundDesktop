@@ -74,7 +74,7 @@ priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
     let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
     let pad: f32 = if msg is .ManageAccess || msg is .ChangeDestination || msg is .ShareAction || msg is .BackTransfer { 0.0 }
         else if compact { 6.0 }
-        else if msg is .Pick || msg is .Settings || msg is .Show || msg is .Shelf { 10.0 }
+        else if msg is .Reload || msg is .Pick || msg is .Settings || msg is .Show || msg is .Shelf { 10.0 }
         else if small_bar || msg is .Navigate { 10.0 } else { 14.0 }
     let size: f32 = if compact { 14.0 } else { 15.0 }
     let side: f32 = match msg {
@@ -356,7 +356,16 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     let show_settings = width >= 400.0 && remaining >= needed + icons + reserve
                     let buttons = (if words { labeled } else { icons }) + (if show_settings { needed } else { gap + 44.0 })
                     if search { search_box(mut v, s, t, std.num.min<f32>(410.0, remaining - buttons - gap)) }
-                    if refresh { action(mut v, t, "Refresh", .Reload, false, .None, words) }
+                    if refresh {
+                        if s.net.loading() || s.net.reload || !s.can_refresh_library() {
+                            let busy = s.net.loading() || s.net.reload
+                            v.row("refresh-state", ui.Box { w: .Hug, min_w: 44.0, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                                glyph(mut v, "icon", .Refresh, 21.0, t.tint(0.5))
+                                if words { v.text("refresh", if busy { "Refreshing…" } else { "Refresh" }, v.style(type_style(t.tint(0.6), 15.0))) }
+                                if busy { v.describe_label("Refreshing library"); v.describe_live_polite() }
+                            }
+                        } else { action(mut v, t, "Refresh", .Reload, false, .None, words) }
+                    }
                     action(mut v, t, "Theme", theme, false, .None, words)
                     action(mut v, t, "Style", style, false, .None, words)
                     action(mut v, t, "Settings", settings, false, .None, show_settings)

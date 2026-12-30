@@ -616,3 +616,22 @@ test "portrait thumbnail crops before scaling and rejects junk" {
     assert square.w == 1 && square.h == 1 && square.pixels[1] == 255 && square.pixels[0] == 0
     assert thumbnail([1u8, 2, 3], true).is_none()
 }
+
+test "stale preview survives navigation but never suppresses a new request" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let ed = Edition { id: "fresh", title: "T", author: "A", kind: "epub", pair: .None, cover: "/v1/covers/fresh" }
+    s.books.push(Book { ebook: "fresh", audio: "", title: "T", author: "A", editions: [ed], cover: ui.ImageId { raw: 1 } })
+    let _ = s.net.stale.insert("/v1/covers/fresh")
+    s.queue_covers()
+    s.browser.section = .Genres
+    s.queue_covers()
+    s.browser.section = .Books
+    s.queue_covers()
+    assert s.net.covers.len() == 1
+    s.net.job = .Cover
+    s.net.target = .Jacket { index: 0 }
+    reply(mut s, 404)
+    assert s.books[0].cover.is_none() && s.net.release.len() == 1
+}

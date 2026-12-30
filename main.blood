@@ -493,6 +493,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
                 std.time.sleep(std.time.millis(15))
             }
         }
+        state.sync_art()
         0
     }
 }

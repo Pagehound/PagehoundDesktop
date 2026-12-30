@@ -85,7 +85,8 @@ fn account_notice(mut v: ui.View<Msg>, c: Connection, t: Palette) {
         account_text(mut v, t, "message", c.notice)
         v.describe_live_polite()
         v.row("resolve", ui.Box { gap: 8.0 }) { mut v =>
-            if c.conflict {
+            if !c.catalog_ready { action(mut v, t, "Retry", .Reload, true) }
+            else if c.conflict {
                 action(mut v, t, "Review", .ReviewLook, true)
                 action(mut v, t, "Discard", .DiscardLook)
             } else { action(mut v, t, "Dismiss", .DismissNotice) }

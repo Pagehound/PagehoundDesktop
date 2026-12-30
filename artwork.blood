@@ -29,8 +29,8 @@ fn State.queue_jacket(mut s: State, index: u64) {
     if index >= s.books.len() || s.net.visible.contains(index) { return }
     s.net.visible.push(index)
     let missing = if s.projecting() { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
-    if !missing { return }
     let path = s.shelf_path(index)
+    if !missing && !s.net.stale.contains(path) { return }
     if !path.is_empty() && !s.net.absent.contains(path) { s.net.covers.push(.Jacket { index }) }
 }
 
@@ -49,7 +49,7 @@ fn State.queue_covers(mut s: State) {
                 let g = groups[rows[j]]
                 if s.browser.section == .Authors {
                     let id = g.portrait.clone()
-                    if !id.is_empty() && s.net.face(id).is_none() && !s.net.absent.contains("/v1/portraits/$id") {
+                    if !id.is_empty() && (s.net.face(id).is_none() || s.net.stale.contains("/v1/portraits/$id")) && !s.net.absent.contains("/v1/portraits/$id") {
                         s.net.covers.push(.Portrait { id })
                     }
                 } else { stacks.push(sorted_books(s, g)) }
@@ -143,7 +143,19 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
     let .Jacket { index } = target else { return }
     if s.projecting() {
         install_jacket(mut s.net.shelf, s.net.visible, index, small, mut window)
-    } else { install_jacket(mut s.books, s.net.visible, index, small, mut window) }
+    } else {
+        // Details opened from a projected shelf need at most one unscoped
+        // jacket. Keep the underlying page warm without a second full cache.
+        if !s.net.shelf.is_empty() {
+            for j in 0..s.books.len() {
+                if j != index && !s.books[j].cover.is_none() {
+                    window.release_image(s.books[j].cover)
+                    s.books[j].cover = ui.ImageId.none()
+                }
+            }
+        }
+        install_jacket(mut s.books, s.net.visible, index, small, mut window)
+    }
 }
 
 priv fn install_jacket(mut books: Vec<Book>, visible: Vec<u64>, index: u64, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {

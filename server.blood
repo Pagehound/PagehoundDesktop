@@ -185,7 +185,7 @@ fn State.network_error(mut s: State, reason: str) {
         // Keep a same-account draft even if the new catalog is unavailable.
         // Until a retry succeeds, no edition can use stale switching revisions.
         let form = std.mem.replace(mut s.net.personal, PersonalSettings {})
-        s.clear_remote()
+        s.clear_remote(false)
         s.net.personal = move form
         s.net.keep_settings = true
         s.net.notice = reason.clone()
@@ -195,7 +195,7 @@ fn State.network_error(mut s: State, reason: str) {
     if !s.net.feedback.is_empty() && s.online() {
         // A receipt remains authoritative even if fetching the replacement catalog fails.
         s.net.notice = "${s.net.feedback} Couldn’t refresh the library. $reason"
-        s.clear_remote()
+        s.clear_remote(false)
     }
     if !s.online() {
         s.net.clear_password()
@@ -385,6 +385,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
             if work_job(job) { s.work_result(job, -1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
+            if job == .Cover { return }
             if job == .ShareCover { s.net.review_next += 1; return }
             if job == .CheckMedia { s.clear_remote(); s.network_error("Refresh your library to check access."); return }
             if job == .CheckDecisions { s.decisions_error(); return }
