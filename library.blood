@@ -14,6 +14,8 @@ struct Book {
     editions: Vec<Edition> = []
     check_places: bool = false
     rating: u64 = 0
+    offer: Option<RatingOffer> = .None
+    dismissed_rating: bool = false
     marks: Vec<Bookmark> = []
     added: u64 = 0
     search: str = ""

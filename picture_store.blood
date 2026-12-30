@@ -20,6 +20,13 @@ fn data_folder() -> str needs { HTTPS } {
 }
 
 fn State.art_key(s: State, picture: Picture) -> str {
+    if picture is .Companion && s.picture_path(picture).is_empty() { return "" }
+    if picture is .Jacket { index } && s.projected_jacket(index) { return "" }
+    s.art_identity(picture)
+}
+
+// Reconciliation must retain both editions across visits to other books.
+priv fn State.art_identity(s: State, picture: Picture) -> str {
     if !s.online() || !s.net.catalog_ready { return "" }
     let .Some(a) = s.net.account else { return "" }
     let .Some(server) = s.net.server else { return "" }
@@ -28,8 +35,16 @@ fn State.art_key(s: State, picture: Picture) -> str {
     if picture is .Portrait { id } && safe_item(id) {
         fields.push("portrait")
         fields.push(id.clone())
-    } else if picture is .Jacket { index } && index < s.books.len() && !s.projected_jacket(index) {
+    } else {
+        let (index, path) = if picture is .Jacket { index } && index < s.books.len() {
+            (index, cover_path(s.books[index]))
+        } else if picture is .Companion { index, item } && index < s.books.len() &&
+            !item.is_empty() && item == s.books[index].companion_item() {
+            (index, "/v1/covers/$item")
+        } else { return "" }
+        if path.is_empty() { return "" }
         fields.push("cover")
+        fields.push(path)
         for ed in s.books[index].editions {
             fields.push(ed.id.clone())
             fields.push(ed.generation.clone())
@@ -37,7 +52,7 @@ fn State.art_key(s: State, picture: Picture) -> str {
             fields.push("${ed.audienceRevision ?? 0}")
             fields.push((ed.pair ?? "").clone())
         }
-    } else { return "" }
+    }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(fields))))
 }
 
@@ -60,14 +75,16 @@ fn Artwork.forget(mut cache: Artwork, key: str) needs { std.os.Libc, std.sys.Fs 
 }
 
 fn Artwork.room(mut cache: Artwork, bytes: u64) -> bool needs { std.os.Libc } {
-    while cache.entries.len() >= 512 || cache.bytes + bytes > 67108864 {
-        if cache.entries.is_empty() { return false }
-        let key = cache.entries[0].name.clone()
-        if (try std.os.unlink("${cache.root}/$key")) is .Err && (std.os.exists("${cache.root}/$key") ?? true) { return false }
-        cache.bytes -= cache.entries[0].bytes
-        if (try cache.entries.remove(0)) is .Err { return false }
+    // Entries are oldest first. Compact the index once, including on partial failure.
+    let removed: u64 = 0
+    while removed < cache.entries.len() && (cache.entries.len() - removed >= 512 || cache.bytes + bytes > 67108864) {
+        let path = "${cache.root}/${cache.entries[removed].name}"
+        if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { break }
+        cache.bytes -= cache.entries[removed].bytes
+        removed += 1
     }
-    true
+    if removed > 0 { cache.entries = cache.entries[removed..cache.entries.len()].to_vec() }
+    cache.entries.len() < 512 && cache.bytes + bytes <= 67108864
 }
 
 fn State.sync_art(mut s: State) needs { std.os.Libc, std.sys.Fs } {
@@ -76,7 +93,9 @@ fn State.sync_art(mut s: State) needs { std.os.Libc, std.sys.Fs } {
         let keep = std.Set.new<str>()
         if s.artwork.reconcile && !s.artwork.purge && s.net.account is .Some(a) && a.download {
             for index in 0..s.books.len() {
-                let _ = keep.insert(s.art_key(.Jacket { index }))
+                let _ = keep.insert(s.art_identity(.Jacket { index }))
+                let item = s.books[index].companion_item()
+                if !item.is_empty() { let _ = keep.insert(s.art_identity(.Companion { index, item })) }
                 for ed in s.books[index].editions {
                     for person in ed.contributors {
                         if person.portrait == "/v1/portraits/${person.id}" {
@@ -130,6 +149,7 @@ fn Artwork.save(mut cache: Artwork, key: str, small: image.Image, bytes: Vec<u8>
 }
 
 fn State.cached_picture(mut s: State, target: Picture, mut window: ui.Window) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Clock, ui.WindowHost } {
+    if s.picture_path(target).is_empty() { return false }
     let key = s.art_key(target)
     if key.is_empty() || !s.artwork.ready() { return false }
     let path = "${s.artwork.root}/$key"
@@ -180,5 +200,24 @@ fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.
     if s.fans.pending() && (s.net.lookup.is_empty() || std.sys.Clock.now() - start < 6000000) {
         if s.projecting() { s.fans.prepare(s.net.shelf, mut window) }
         else { s.fans.prepare(s.books, mut window) }
+    }
+}
+
+test "evicting multiple old thumbnails preserves the newest and its byte count" {
+    provide { std.os.Libc, std.sys.Host } {
+        let id = std.Uuid.v4()?
+        let prefix = "thumbs-${id.text()}"
+        let cache = Artwork { root: ".blood", bytes: 67108864 }
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(".blood/$prefix-0"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(".blood/$prefix-1"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(".blood/$prefix-2"))
+        for n in 0..3 {
+            let name = "$prefix-$n"
+            std.sys.Fs.write_atomic(".blood/$name", [1u8])?
+            cache.entries.push(ArtEntry { name, written: n.to_i64(), bytes: if n == 2 { 67108862 } else { 1 } })
+        }
+        assert cache.room(2)
+        assert cache.entries.len() == 1 && cache.entries[0].name == "$prefix-2" && cache.bytes == 67108862
+        assert !(std.os.exists(".blood/$prefix-0")?) && !(std.os.exists(".blood/$prefix-1")?) && std.os.exists(".blood/$prefix-2")?
     }
 }

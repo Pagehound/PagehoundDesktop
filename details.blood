@@ -18,7 +18,7 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
             pad: ui.Insets { top: if wide { 32.0 } else { 16.0 } } }) { mut v =>
             v.col("feature", ui.Box { gap: 16.0, pad: ui.Insets.xy(inset, 0.0) }) { mut v =>
                 v.row("summary", ui.Box { gap, align: .Center }) { mut v =>
-                    detail_cover(mut v, b, t, cover)
+                    detail_cover(mut v, b, t, cover, s.net.companion)
                     v.col("metadata", ui.Box { gap: if wide { 16.0 } else { 8.0 } }) { mut v =>
                         let size = if wide { std.num.clamp<f32>(v.width() * 0.041, 42.0, 57.0) }
                             else { std.num.clamp<f32>(room * 0.13, 26.0, 36.0) }
@@ -78,10 +78,17 @@ priv fn binding(b: Book) -> ui.Color {
     ui.Color.from_rgb(palette[key % palette.len()], 1.0)
 }
 
-fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
-    let missing = b.cover.is_none()
+fn Book.jacket(b: Book, extra: CompanionArt, listening: bool) -> (ui.ImageId, f32) {
+    if (b.cover.is_none() || listening) && !extra.texture.is_none() && !extra.item.is_empty() &&
+        extra.item == b.audio && extra.item == b.companion_item() { return (extra.texture, extra.ratio) }
+    (b.cover, b.cover_ratio)
+}
+
+fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, extra: CompanionArt = CompanionArt {}, listening: bool = false) {
+    let (texture, aspect) = b.jacket(extra, listening)
+    let missing = texture.is_none()
     let ratio = if missing { if b.ebook.is_empty() { 1.0f32 } else { 0.666667f32 } }
-        else { std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0) }
+        else { std.num.clamp<f32>(aspect, 0.666667, 1.0) }
     let height = width / ratio
     let paper = if t.contrast { t.ink } else { binding(b) }
     let jacket = v.style(ui.Style { radius: 6.0, clip_children: true, shadow_blur: 18.0,
@@ -89,8 +96,8 @@ fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
     v.col("jacket", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: jacket,
         align: .Center, justify: .Center }) { mut v =>
         if !missing {
-            let w = std.num.min(width, height * b.cover_ratio)
-            v.image("image", ui.Size.new(w, w / b.cover_ratio), b.cover)
+            let w = std.num.min(width, height * aspect)
+            v.image("image", ui.Size.new(w, w / aspect), texture)
             v.describe_image("Cover of ${b.title}")
         } else {
             let fg = if t.contrast { t.paper } else { ui.Color.from_rgb(0xffefcb, 1.0) }
@@ -149,6 +156,14 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
     v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
         let ready = !s.online() || s.net.edits.free() || (s.net.edits.pending is .Some(op) && op.kind == "rating" &&
             !b.editions.is_empty() && b.editions[0].id == op.item && s.net.edits.problem.is_empty())
+        if s.offer_visible(b) {
+            let focus = v.scope_id().child("stars").child("star-1")
+            v.row("ask", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                v.text("prompt", "How was it?", v.style(type_style(t.ink, 18.0, ui.FACE_MEDIUM)))
+                v.describe_live_polite()
+                action(mut v, t, "Maybe later", .LaterRating { item: b.id(), focus })
+            }
+        }
         detail_stars(mut v, b, t, !ready || s.net.busy_book(b), width)
         if s.net.busy_book(b) {
             if b.check_places && (s.net.decisions.failed || s.net.decisions.checking.is_empty()) {
@@ -271,7 +286,7 @@ priv fn detail_stars(mut v: ui.View<Msg>, b: Book, t: Palette, saved: bool, widt
         for n in 1..=5 {
             let filled = n <= b.rating
             let style = if saved { ui.StyleId.none() } else { detail_target(mut v, t) }
-            v.row_ix(n, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side },
+            v.row("star-$n", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side },
                 align: .Center, justify: .Center, style }) { mut v =>
                 if !saved {
                     activate(mut v, .Rate { stars: n }, "Rate $n of 5")

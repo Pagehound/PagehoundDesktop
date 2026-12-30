@@ -225,6 +225,8 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
             s.net.progress.reject(conflict)
             return
         }
+        let fresh_finish = op.finished && !ed.saved().finished && !pending.recovered &&
+            p.revision > op.base && p.revision > ed.revision() && pending.later.is_none() && pending.replaySeconds.is_none()
         let before = s.cover_rank(i)
         if receipt.otherPlace is .Some(other) {
             let .Some(k) = s.books[i].edition_index(ed.pair ?? "") else { s.net.progress.reject(conflict); return }
@@ -265,6 +267,7 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
             s.net.decisions.undo = .None
         }
         s.books[i].index_metadata()
+        s.books[i].check_rating(j, fresh_finish)
         s.refresh_projection(i)
         if before != s.cover_rank(i) { s.queue_covers() }
         s.net.progress.pending = .None
@@ -272,7 +275,9 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
             let next = queued.clone()
             next.base = receipt.revision
             if receipt.otherRevision is .Some(base) { next.otherBase = base }
-            s.net.progress.pending = .Some(next.with_replay(pending.replaySeconds))
+            let promoted = next.with_replay(pending.replaySeconds)
+            promoted.recovered = pending.recovered
+            s.net.progress.pending = .Some(move promoted)
         }
         s.net.progress.dirty = true
         s.net.progress.problem = ""

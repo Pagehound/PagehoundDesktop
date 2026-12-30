@@ -108,6 +108,7 @@ enum Msg {
     Resume { index: u64 }
     Show { panel: Panel }
     Rate { stars: u64 }
+    LaterRating { item: str, focus: ui.Id }
     Membership { id: str }
     Edit { task: Edit }
     Draft { text: str }
@@ -253,7 +254,7 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
         }
         .ReadAt { paragraph } => {
             if active != .Read || paragraph >= b.text.len() { return }
-            if b.source.is_some() { b.finished = false }
+            if b.source.is_some() { b.finished = false; b.offer = .None }
             if b.supports(.Along) {
                 b.frame = b.cues[paragraph].start
             } else {
@@ -406,7 +407,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     s.find_passages("")
                     s.cancel_edit()
                 }
-                .Rate { stars } => { if stars <= 5 { s.books[i].rating = stars } }
+                .Rate { stars } => { if stars <= 5 { s.books[i].rating = stars; s.books[i].dismiss_rating() } }
                 .Membership { id } => s.toggle_member(id)
                 .Jump { index } => s.jump(i, index)
                 .Find { query } => s.find_passages(query)

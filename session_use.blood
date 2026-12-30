@@ -98,7 +98,7 @@ fn deliberate(msg: Msg) -> bool {
             .ReviewLook | .DiscardLook | .DismissNotice | .Scope { .. } | .BrowsePage { .. } | .Inspect { .. } |
             .Related { .. } | .PreviousBook | .SeeAll { .. } | .BrowseCredit { .. } | .Synopsis | .Shelf | .Select { .. } | .FilterBy { .. } | .ReadAt { .. } |
             .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } |
-            .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } |
+            .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } | .LaterRating { .. } |
             .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |
             .ReaderTab { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
             .FindPage { .. } | .Passage { .. } | .Resize { .. } | .Typeface { .. } | .Marker | .Settings { .. } |

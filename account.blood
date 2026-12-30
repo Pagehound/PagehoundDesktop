@@ -120,6 +120,7 @@ struct Connection {
     covers: Vec<Picture> = []
     lookup: Vec<Picture> = []
     portraits: Vec<Face> = []
+    companion: CompanionArt = CompanionArt {}
     stale: std.Set<str> = std.Set.new<str>()
     absent: std.Set<str> = std.Set.new<str>()
     remove_art: Vec<str> = []
@@ -211,6 +212,7 @@ fn cover_path(b: Book) -> str {
 
 fn State.clear_remote(mut s: State, purge: bool = true) {
     s.clear_fans()
+    s.net.drop_companion()
     s.flow = ReadingFlow {}
     s.mini = .None
     s.seek_index = SeekIndex {}
@@ -310,12 +312,27 @@ fn State.publish(mut s: State, catalog: Catalog) {
     }
     let settings = std.mem.replace(mut s.net.personal, PersonalSettings {})
     let known = std.mem.take(mut s.net.known_follow)
+    let offers = Map.new<str, RatingOffer>()
+    let dismissed = std.Set.new<str>()
+    if !first {
+        for b in s.books {
+            if b.dismissed_rating { let _ = dismissed.insert(b.rating_scope()) }
+            if b.offer is .Some(o) { let _ = offers.insert(b.rating_scope(), o.clone()) }
+        }
+    }
     s.clear_remote(false)
     s.net.known_follow = move known
     if back == .Profile || back == .Defaults { s.net.personal = move settings }
     if first { s.options = Reading { marker: false } }
     let library = library_state(catalog)
     s.books = move library.books
+    if !offers.is_empty() || !dismissed.is_empty() {
+        for b in mut s.books {
+            let key = b.rating_scope()
+            b.dismissed_rating = dismissed.contains(key)
+            if offers.lookup(key) is .Some(o) && b.accepts_offer(o) { b.offer = .Some(o.clone()) }
+        }
+    }
     if home { s.browser.section = .Home }
     s.lists = move library.lists
     s.clock = library.clock

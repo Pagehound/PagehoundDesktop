@@ -2,8 +2,31 @@ namespace pagehound_desktop
 
 // Never use a book index to identify a contributor or sharing preview.
 @derive(Eq)
-enum Picture { None, Jacket { index: u64 }, Portrait { id: str }, Review { index: u64 } }
+enum Picture { None, Jacket { index: u64 }, Companion { index: u64, item: str }, Portrait { id: str }, Review { index: u64 } }
 struct Face { id: str, texture: ui.ImageId }
+
+// Only the open work needs a second texture. Its primary jacket remains
+// owned by the shelf, including when only the audiobook advertises art.
+struct CompanionArt {
+    item: str = ""
+    texture: ui.ImageId = ui.ImageId.none()
+    ratio: f32 = 1.0
+}
+
+fn Connection.drop_companion(mut c: Connection) {
+    if !c.companion.texture.is_none() { c.release.push(c.companion.texture) }
+    c.companion = CompanionArt {}
+}
+
+fn Book.companion_item(b: Book) -> str {
+    if b.editions.len() != 2 { return "" }
+    let first = b.editions[0]
+    let other = b.editions[1]
+    if first.id == other.id || first.pair != .Some(other.id.clone()) || other.pair != .Some(first.id.clone()) ||
+        !safe_item(first.id) || !safe_item(other.id) || first.cover != "/v1/covers/${first.id}" ||
+        other.cover != "/v1/covers/${other.id}" { return "" }
+    other.id.clone()
+}
 
 fn Connection.face(c: Connection, id: str) -> ui.ImageId {
     for f in c.portraits { if f.id == id { return f.texture } }
@@ -18,6 +41,10 @@ fn Connection.clear_faces(mut c: Connection) {
 fn State.picture_path(s: State, target: Picture) -> str {
     if target is .Jacket { index } && index < s.books.len() && s.net.visible.contains(index) {
         return s.shelf_path(index)
+    }
+    if target is .Companion { index, item } && s.current == .Some(index) && s.online() &&
+        index < s.books.len() && s.net.visible.contains(index) && !item.is_empty() && s.books[index].companion_item() == item {
+        return "/v1/covers/$item"
     }
     if target is .Portrait { id } && safe_item(id) && s.browser.section == .Authors {
         return "/v1/portraits/$id"
@@ -93,6 +120,14 @@ priv fn State.request_covers(mut s: State) {
     if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
     if s.current is .Some(i) {
         s.queue_jacket(i)
+        if s.online() && i < s.books.len() {
+            let item = s.books[i].companion_item()
+            if s.net.companion.item != item { s.net.drop_companion() }
+            let path = "/v1/covers/$item"
+            if !item.is_empty() && !s.net.absent.contains(path) && (s.net.companion.texture.is_none() || s.net.stale.contains(path)) {
+                s.net.covers.push(.Companion { index: i, item })
+            }
+        }
         for row in s.recommendations {
             for j in 0..std.num.min<u64>(6, row.indices.len()) { s.queue_jacket(row.indices[j]) }
         }
@@ -155,6 +190,8 @@ fn State.missing_picture(mut s: State) {
                 break
             }
         }
+    } else if s.net.target is .Companion {
+        s.net.drop_companion()
     } else if s.net.target is .Jacket { index } {
         let old = if s.projected_jacket(index) { std.mem.replace(mut s.net.shelf[index].cover, ui.ImageId.none()) }
             else { std.mem.replace(mut s.books[index].cover, ui.ImageId.none()) }
@@ -207,6 +244,14 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
             }
         }
         s.net.portraits.push(Face { id: id.clone(), texture })
+        return
+    }
+    if target is .Companion { item, .. } {
+        if s.picture_path(target).is_empty() { return }
+        let texture = window.upload_image(small.pixels, small.w.to_u64(), small.h.to_u64())
+        if texture.is_none() { return }
+        s.net.drop_companion()
+        s.net.companion = CompanionArt { item: item.clone(), texture, ratio: small.w.to_f32() / small.h.to_f32() }
         return
     }
     let .Jacket { index } = target else { return }

@@ -131,7 +131,7 @@ fn Book.show_modes(b: Book) -> bool {
     b.switchable || (b.supports(.Read) && b.supports(.Listen))
 }
 
-priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading, refresh: bool, flow: ReadingFlow, can_finish: bool) {
+priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading, refresh: bool, flow: ReadingFlow, can_finish: bool, extra: CompanionArt) {
     let measure = std.num.min<f32>(width, if mode == .Listen { 1040.0 } else { 712.0 })
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
         if b.show_modes() { modes(mut v, t, b, mode, width) }
@@ -139,7 +139,7 @@ priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, 
             if !b.supports(mode) {
                 v.text("missing", "Can’t open this book. Check the original file.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {
-                listen(mut v, b, p, t, measure, refresh)
+                listen(mut v, b, p, t, measure, refresh, extra)
             } else if mode == .Read && !b.positions.is_empty() {
                 connected_text(mut v, b, t, options, flow, can_finish)
             } else {

@@ -223,7 +223,11 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         s.books[i].editions[j].merge_fields(first, op.kind)
     }
     s.books[i].editions[k].merge_fields(ed, op.kind)
-    if op.kind == "rating" { s.books[i].rating = ed.rating; s.refresh_projection(i) }
+    if op.kind == "rating" {
+        s.books[i].rating = ed.rating
+        if ed.rating > 0 { s.books[i].dismiss_rating() }
+        s.refresh_projection(i)
+    }
     if op.kind == "follow" {
         // Follow locks opening this work until both records arrive. The
         // server can have moved either place or finished matching meanwhile.
@@ -333,12 +337,14 @@ fn State.rate_book(mut s: State, i: u64, stars: u64) {
     if stars > 5 { return }
     let .Some(op) = s.books[i].change("rating", 0) else { return }
     if s.net.edits.pending is .Some(p) && p.item == op.item && p.kind == "rating" && s.net.edits.problem.is_empty() {
+        s.books[i].dismiss_rating()
         s.net.edits.later = .Some(stars)
         s.net.edits.dirty = true
         return
     }
     if !s.net.edits.free() { return }
     op.stars = stars
+    s.books[i].dismiss_rating()
     s.net.edits.queue(move op)
 }
 

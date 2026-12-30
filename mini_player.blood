@@ -42,7 +42,7 @@ fn State.return_audio(mut s: State) {
         s.refresh_projection(old)
     }
     s.net.from_book = false
-    if s.current != .Some(i) { s.history.clear() }
+    if s.current != .Some(i) { s.history.clear(); s.net.drop_companion() }
     s.current = .Some(i)
     s.recommendations = related_rows(s, i)
     s.mode = m.mode

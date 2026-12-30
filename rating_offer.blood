@@ -1,0 +1,47 @@
+namespace pagehound_desktop
+
+// Session-only. A catalog can preserve an offer, never create one. A different
+// copy, an undo, or a newer position invalidates the original completion.
+struct RatingOffer {
+    item: str
+    generation: str
+    revision: u64
+}
+
+fn Book.rating_scope(b: Book) -> str {
+    let parts: Vec<str> = []
+    for ed in b.editions {
+        parts.push(ed.id.clone())
+        parts.push(ed.generation.clone())
+    }
+    std.json.encode(parts)
+}
+
+fn Book.dismiss_rating(mut b: Book) {
+    if b.offer.is_some() { b.dismissed_rating = true }
+    b.offer = .None
+}
+
+fn Book.accepts_offer(b: Book, offer: RatingOffer) -> bool {
+    if !b.finished || b.dismissed_rating || b.rating != 0 { return false }
+    for ed in b.editions { if ed.rating != 0 { return false } }
+    let .Some(j) = b.edition_index(offer.item) else { return false }
+    let ed = b.editions[j]
+    ed.generation == offer.generation && ed.revision() == offer.revision && (b.source.is_some() || ed.saved().finished)
+}
+
+fn Book.check_rating(mut b: Book, j: u64, fresh: bool) {
+    if b.offer is .Some(o) && !b.accepts_offer(o) { b.offer = .None }
+    if !fresh || j >= b.editions.len() { return }
+    let ed = b.editions[j]
+    let offer = RatingOffer { item: ed.id.clone(), generation: ed.generation.clone(), revision: ed.revision() }
+    if b.accepts_offer(offer) { b.offer = .Some(move offer) }
+}
+
+fn State.offer_visible(s: State, b: Book) -> bool {
+    let .Some(o) = b.offer else { return false }
+    if !b.accepts_offer(o) || !s.can_return_audio() || s.settings != .Closed { return false }
+    if !s.online() { return true }
+    if s.net.progress.pending is .Some(p) && b.edition_index(p.request.item).is_some() { return false }
+    s.net.edits.free() && !s.net.busy_book(b) && !s.net.opening() && s.net.handoff.choice.is_none()
+}

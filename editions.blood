@@ -18,7 +18,7 @@ priv fn location(audio: bool, seconds: f64, spine: Option<u64>, paragraph: u64) 
 priv fn saved_places(b: Book, online: bool) -> Vec<str> {
     let rows: Vec<str> = []
     if !online {
-        if b.frames() > 0 && b.frame == b.frames() { rows.push("Finished") }
+        if b.finished || (b.frames() > 0 && b.frame == b.frames()) { rows.push("Finished") }
         else if b.frame > 0 { rows.push("${timestamp(b.frame)} of ${timestamp(b.frames())}") }
         else if b.unmapped_paragraph > 0 { rows.push("Page ${page_start(b) / 2 + 1}") }
         return move rows
@@ -62,10 +62,13 @@ priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) 
             let ed = b.editions[i]
             let audio = ed.kind == "audio"
             v.row_ix(i, ui.Box { w: .Hug, min_h: 72.0, gap: 16.0, align: .Center }) { mut v =>
-                // Only the primary jacket is cached. Never attribute its artwork to the other edition.
+                let primary = if s.online() { !ed.cover.is_empty() && ed.cover == cover_path(b) && ed.cover == "/v1/covers/${ed.id}" } else { i == 0 }
                 v.col("jacket", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
-                    if i == 0 && !b.cover.is_none() {
+                    let extra = s.net.companion
+                    if primary && !b.cover.is_none() {
                         small_cover(mut v, b, 72.0, 72.0)
+                    } else if !extra.texture.is_none() && ed.id == extra.item && extra.item == b.companion_item() {
+                        fitted_art(mut v, extra.texture, extra.ratio, 72.0, 72.0)
                     } else {
                         v.row("format", ui.Box { w: .Fixed { pt: if audio { 72.0 } else { 48.0 } }, h: .Fixed { pt: 72.0 },
                             align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 4.0 }) }) { mut v =>

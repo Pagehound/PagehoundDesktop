@@ -180,8 +180,10 @@ fn connected_untouched(mut s: State, i: u64, both: bool) needs { HTTPS, std.sys.
     exchange(mut s)
     for ed in s.books[i].editions { assert ed.revision() == 0 }
     change_progress(mut s, item, if both { "finishBoth" } else { "finish" })
+    assert s.books[i].offer.is_some()
     for ed in s.books[i].editions { assert ed.saved().finished && ed.saved().manual && ed.revision() == 1 }
     change_progress(mut s, item, if both { "unfinishedBoth" } else { "unfinished" })
+    assert s.books[i].offer.is_none()
     for ed in s.books[i].editions {
         assert ed.revision() == 2 && !ed.saved().manual && !ed.saved().active()
         assert place_label(ed.saved(), ed.kind == "audio") == "Not started"

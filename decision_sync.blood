@@ -97,6 +97,8 @@ fn State.action_result(mut s: State, code: i32, data: str) {
         next.message = "This change wasn’t applied. Check the updated places before choosing again."
     } else if code == 200 && (try std.json.decode<ManualReceipt>(data)) is .Ok(r) && r.confirms(p) {
         next.committed = true
+        next.finishing = !p.recovered && (intent.verb == "finish" || intent.verb == "finishBoth") &&
+            r.place.finished && r.revision > p.request.base
         next.message = if p.request.kind == "progress" { "" } else if intent.verb == "undo" && intent.companion.is_some() && r.otherPlace.is_none() {
                 "Only the selected edition was restored. Check the other edition’s place."
             } else if intent.verb == "finish" && r.otherPlace is .Some(m) && m.finished {
@@ -145,6 +147,7 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
     for i in 0..s.books.len() {
         let .Some(j) = s.books[i].edition_index(first) else { continue }
         let .Some(k) = s.books[i].edition_index(ed.id) else { return false }
+        let fresh_finish = d.finishing && !s.books[i].editions[j].saved().finished && d.minimum > s.books[i].editions[j].revision()
         let old = s.books[i].editions[k]
         if ed.progressActionsV1 != old.progressActionsV1 || ed.generation != old.generation || ed.kind != old.kind || ed.pair != old.pair ||
             ed.pairRevision != old.pairRevision || ed.revision() < old.revision() ||
@@ -166,6 +169,8 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
         s.books[i].index_metadata()
         s.refresh_projection(i)
         s.books[i].rating = s.books[i].editions[0].rating
+        s.books[i].check_rating(j, fresh_finish && s.books[i].editions[j].revision() == d.minimum)
+        s.net.decisions.finishing = false
         if s.current == .Some(i) {
             s.adopt_audio(0)
             s.player.saved = .None

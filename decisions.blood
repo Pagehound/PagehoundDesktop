@@ -38,6 +38,7 @@ struct Decisions {
     message: str = ""
     failed: bool = false
     committed: bool = false
+    finishing: bool = false
 }
 
 fn Pending.wire(p: Pending) -> str {

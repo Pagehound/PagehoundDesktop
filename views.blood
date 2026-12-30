@@ -403,7 +403,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         if s.online() && s.net.transfer.stage != .Closed {
             transfer_page(mut v, s, t, width)
         } else if s.current is .Some(i) {
-            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options, s.can_refresh_library(), s.flow, s.can_queue_text(s.books[i]) && s.net.progress.problem.is_empty()) }
+            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options, s.can_refresh_library(), s.flow, s.can_queue_text(s.books[i]) && s.net.progress.problem.is_empty(), s.net.companion) }
             else if s.panel == .Details && s.edit is .None { book_details(mut v, s, s.books[i], t, width) }
             else { book_panel(mut v, s, s.books[i], t, width) }
         } else if s.online() && (s.settings == .Profile || s.settings == .Defaults) {
@@ -476,6 +476,10 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
 }
 
 fn small_cover(mut v: ui.View<Msg>, b: Book, width: f32, height: f32) {
-    let w = std.num.min(width, height * b.cover_ratio)
-    art(mut v, b.cover, w, w / b.cover_ratio, 4.0)
+    fitted_art(mut v, b.cover, b.cover_ratio, width, height)
+}
+
+fn fitted_art(mut v: ui.View<Msg>, texture: ui.ImageId, ratio: f32, width: f32, height: f32) {
+    let w = std.num.min(width, height * ratio)
+    art(mut v, texture, w, w / ratio, 4.0)
 }

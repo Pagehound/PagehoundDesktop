@@ -349,7 +349,9 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if msg is .FinishText && s.reading_index() is .Some(i) && s.flow.at_end() &&
         s.flow.section.end == s.books[i].text.len() {
         s.books[i].unmapped_paragraph = s.flow.section.end - 1
+        let fresh = !s.books[i].finished
         s.books[i].finished = true
+        s.books[i].check_rating(0, fresh)
         s.books[i].started = false
         s.books[i].text_waiting = false
         s.flow = ReadingFlow {}

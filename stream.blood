@@ -364,6 +364,14 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
         let frame = if end { s.books[i].duration } else { to_frame(tracks[next].offset) }
         s.books[i].frame = frame
         if s.audio_mode() == .Along { s.books[i].follow_clock() }
+        if end && !s.online() && s.books[i].source.is_some() {
+            let before = s.cover_rank(i)
+            let fresh = !s.books[i].finished
+            s.books[i].finished = true
+            s.books[i].started = false
+            s.books[i].check_rating(j, fresh)
+            if before != s.cover_rank(i) { s.queue_covers() }
+        }
         s.audio_checkpoint(end)
         if end || !advance { s.stop_stream() } else { s.play_stream() }
         return

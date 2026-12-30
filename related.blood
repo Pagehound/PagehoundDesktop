@@ -152,6 +152,7 @@ fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTT
             // Ordinary shelf clicks on the playing work expand the player.
             // A link in book details stays in details, even on Back.
             let old = s.net.request
+            s.net.read_error = ""
             s.inspect_book(i, trigger)
             s.queue_covers()
             if old != 0 && old != s.net.request { HTTPS.drop(old) }

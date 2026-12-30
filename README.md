@@ -31,7 +31,7 @@ If another app saved a different listening time, **Review listening times** lets
 
 Choose **••• → Add to collection** to organize a book. Create, rename or delete personal collections under **Library → Collections**. Removing a book from a collection affects only the formats visible in your current library filter. Shared collections are read-only.
 
-Select a star on the book page to rate both editions. Choose **Clear** to remove your rating. In **Read**, open **Bookmarks → Add bookmark** to save the current paragraph. In **Listen** or **Read Along**, the bookmark button saves the time while playback continues. Select a saved time or passage to return to it. Servers with private notes also let you edit a note and undo a deletion for one minute.
+Select a star on the book page to rate both editions. Choose **Clear** to remove your rating. When you finish a book, **Maybe later** dismisses the rating prompt for both editions. In **Read**, open **Bookmarks → Add bookmark** to save the current paragraph. In **Listen** or **Read Along**, the bookmark button saves the time while playback continues. Select a saved time or passage to return to it. Servers with private notes also let you edit a note and undo a deletion for one minute.
 
 Use **Filters** to view Private or a shared library. A lock beside an ebook or audiobook belongs to that format. If your server allows uploads, choose **Upload**, pick a destination, and select an EPUB, M4B, M4A or a group of MP3 tracks. Review the book details and playback order before adding it.
 

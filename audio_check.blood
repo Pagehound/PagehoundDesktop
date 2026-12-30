@@ -21,6 +21,7 @@ fn check_decoder(folder: str) -> bool needs { Media, HTTPS, std.sys.Clock, std.s
             std.time.sleep(std.time.millis(5))
         }
         if !heard || s.player.playing || s.player.failed || s.books[0].frame != s.books[0].duration { return false }
+        if !s.books[0].finished || s.books[0].offer.is_none() { return false }
     }
     true
 }

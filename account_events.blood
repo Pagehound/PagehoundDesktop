@@ -47,7 +47,14 @@ fn State.request_mode(mut s: State, mode: Mode) {
     s.net.handoff = Handoff { switching: s.panel == .None && ((s.mode == .Read) != (mode == .Read)) }
     s.panel = .Details
     s.net.after_save = .Some(mode)
-    if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
+    if s.net.job == .Cover {
+        // Opening the book takes priority, but this request was already
+        // removed from the stack. Resume it once the content is ready.
+        if !s.picture_path(s.net.target).is_empty() { s.net.covers.push(std.mem.replace(mut s.net.target, .None)) }
+        s.net.request = 0
+        s.net.job = .Idle
+        s.net.retry = .Idle
+    }
     s.continue_open()
 }
 
@@ -369,6 +376,15 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .LaterRating { item, focus } {
+        if s.current is .Some(i) && i < s.books.len() && s.panel == .Details && s.offer_visible(s.books[i]) &&
+            s.books[i].id() == item {
+            if s.online() { s.net.usage.input(wall_ms(), false) }
+            s.books[i].dismiss_rating()
+            cmds.focus(focus)
+        }
+        return
+    }
     if msg is .Related || msg is .PreviousBook || (msg is .BrowseCredit && s.panel == .Details) {
         s.follow_link(msg, mut cmds)
         return

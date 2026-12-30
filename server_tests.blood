@@ -709,3 +709,144 @@ test "unavailable system vault stays disabled through cleanup until a new login"
         assert s.login.failed && s.login.worker == 0 && s.net.notice == "Unsaved" && !s.login.forget
     }
 }
+
+test "details fetch both jackets before related works and retire the second on leave" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let e = edition("e", "epub", "a")
+    let a = edition("a", "audio", "e")
+    e.cover = "/v1/covers/e"
+    a.cover = "/v1/covers/a"
+    s.books = works(Catalog { items: [a, e] })
+    s.inspect_book(0, ui.Id.none())
+    s.queue_covers()
+    let primary = Picture.Jacket { index: 0 }
+    let other = Picture.Companion { index: 0, item: "a" }
+    assert s.net.covers == [other.clone(), primary.clone()]
+    assert s.picture_path(other) == "/v1/covers/a" && s.picture_path(primary) == "/v1/covers/e"
+    let key = s.art_key(other)
+    assert key.len() == 64 && s.art_key(primary).len() == 64 && key != s.art_key(primary)
+    s.books[0].editions[1].generation = "next"
+    assert s.art_key(other) != key
+    s.books[0].cover = ui.ImageId { raw: 1 }
+    s.net.companion = CompanionArt { item: "a", texture: ui.ImageId { raw: 2 } }
+    let (text_cover, _) = s.books[0].jacket(s.net.companion, false)
+    let (audio_cover, _) = s.books[0].jacket(s.net.companion, true)
+    assert text_cover.raw == 1 && audio_cover.raw == 2
+    s.net.job = .Cover
+    s.net.target = other.clone()
+    reply(mut s, 404)
+    assert s.net.companion.texture.is_none() && s.net.release.len() == 1 && s.net.remove_art.len() == 1
+    assert !s.books[0].cover.is_none()
+    s.queue_covers()
+    assert s.net.covers.is_empty()
+    s.net.companion = CompanionArt { item: "a", texture: ui.ImageId { raw: 3 } }
+    let cmds = ui.Cmds.new<Msg>()
+    s.leave_book(.Shelf, mut cmds)
+    assert s.net.release.len() == 2 && s.picture_path(other).is_empty() && s.art_key(other).is_empty()
+    s.books[0].editions[0].cover = "/v1/covers/a"
+    s.inspect_book(0, ui.Id.none())
+    assert s.picture_path(other).is_empty() && cover_path(s.books[0]) == "/v1/covers/a"
+    s.books[0].editions[1].cover = "https://wrong.example/cover"
+    assert cover_path(s.books[0]).is_empty() && s.art_key(primary).is_empty()
+}
+
+test "the rating offer follows only a confirmed new completion for that edition" {
+    for kind in ["epub", "audio"] {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        let e = Edition { id: "done", title: "Title", author: "Author", pair: .None, kind: kind.clone(), generation: "one" }
+        s.books = works(Catalog { items: [e.clone()] })
+        s.inspect_book(0, ui.Id.none())
+        let pending = Pending { request: PlaceChange { item: "done", generation: "one", base: 0, pairRevision: 0, finished: true } }
+        let receipt = PlaceReceipt { revision: 1, place: Place { revision: 1, spine: .Some(0), finished: true }, tied: false }
+        let data = std.json.encode(receipt)
+        s.net.progress.pending = .Some(pending.clone())
+        s.place_result(500, data)
+        assert s.books[0].offer.is_none()
+        s.place_result(200, data)
+        assert s.offer_visible(s.books[0])
+        e.place = .Some(receipt.place.clone())
+        s.publish(Catalog { items: [e.clone()] })
+        assert s.books[0].offer.is_some()
+        s.books[0].offer = .None
+        s.net.progress.pending = .Some(pending.clone())
+        s.place_result(200, data)
+        assert s.books[0].offer.is_none()
+        s.books[0].editions[0].place = .None
+        pending.recovered = true
+        s.net.progress.pending = .Some(pending.clone())
+        s.place_result(200, data)
+        assert s.books[0].offer.is_none()
+        s.books[0].editions[0].place = .None
+        s.books[0].rating = 5
+        pending.recovered = false
+        s.net.progress.pending = .Some(move pending)
+        s.place_result(200, data)
+        assert s.books[0].offer.is_none()
+    }
+}
+
+test "opening a format preserves the interrupted cover and respects download changes" {
+    let s = edit_sample()
+    let ed = s.books[0].editions[0].clone()
+    ed.pair = .Some("e")
+    ed.cover = "/v1/covers/a"
+    let e = edition("e", "epub", "a")
+    e.cover = "/v1/covers/e"
+    s.books = works(Catalog { items: [e, ed] })
+    s.inspect_book(0, ui.Id.none())
+    s.queue_covers()
+    s.net.covers.clear()
+    let target = Picture.Companion { index: 0, item: "a" }
+    s.net.target = target.clone()
+    s.net.job = .Cover
+    s.request_mode(.Listen)
+    assert s.net.covers == [target.clone()] && s.net.target == .None
+    assert s.picture_path(target) == "/v1/covers/a" && !s.art_key(target).is_empty()
+    let .Some(account) = s.net.account.clone() else { assert false; return }
+    account.download = false
+    s.net.account = .Some(move account)
+    assert s.art_key(target).is_empty()
+}
+
+test "dismissing a rating covers the other edition across refresh but not a replacement" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        let e = edition("e", "epub", "a")
+        let a = edition("a", "audio", "e")
+        e.place = .Some(Place { revision: 1, finished: true })
+        let catalog = Catalog { items: [e, a] }
+        s.publish(catalog)
+        s.inspect_book(0, ui.Id.none())
+        s.books[0].check_rating(0, true)
+        assert s.offer_visible(s.books[0])
+        let c = ui.Cmds.new<Msg>()
+        s.update_client(.LaterRating { item: "e", focus: ui.Id.none() }, mut c)
+        catalog.items[1].place = .Some(Place { revision: 1, finished: true })
+        s.publish(catalog)
+        s.books[0].check_rating(1, true)
+        assert s.books[0].offer.is_none() && s.books[0].dismissed_rating && s.net.edits.free()
+        catalog.items[1].generation = "replacement"
+        s.publish(catalog)
+        assert !s.books[0].dismissed_rating && s.books[0].offer.is_none()
+    }
+}
+
+test "replaying a journal with a queued finish never prompts for a rating" {
+    let s = edit_sample()
+    s.panel = .Details
+    s.listen_book()
+    let .Some(start) = observation(s.books[0], .Listen, false) else { assert false; return }
+    let end = start.clone()
+    end.finished = true
+    s.net.progress.pending = .Some(Pending { request: start, later: .Some(end), recovered: true })
+    s.place_result(200, std.json.encode(PlaceReceipt { revision: 1, place: Place { revision: 1 }, tied: false }))
+    assert s.net.progress.pending is .Some(p) && p.recovered && p.request.finished
+    s.place_result(200, std.json.encode(PlaceReceipt { revision: 2, place: Place { revision: 2, finished: true }, tied: false }))
+    assert s.books[0].finished && s.books[0].offer.is_none() && s.net.progress.pending.is_none()
+}
