@@ -1,0 +1,169 @@
+namespace pagehound_desktop
+
+// Never use a book index to identify a contributor or sharing preview.
+@derive(Eq)
+enum Picture { None, Jacket { index: u64 }, Portrait { id: str }, Review { index: u64 } }
+struct Face { id: str, texture: ui.ImageId }
+
+fn Connection.face(c: Connection, id: str) -> ui.ImageId {
+    for f in c.portraits { if f.id == id { return f.texture } }
+    ui.ImageId.none()
+}
+
+fn Connection.clear_faces(mut c: Connection) {
+    for f in c.portraits { c.release.push(f.texture) }
+    c.portraits.clear()
+}
+
+fn State.picture_path(s: State, target: Picture) -> str {
+    if target is .Jacket { index } && index < s.books.len() && s.net.visible.contains(index) {
+        return s.shelf_path(index)
+    }
+    if target is .Portrait { id } && safe_item(id) && s.browser.section == .Authors {
+        return "/v1/portraits/$id"
+    }
+    ""
+}
+
+fn State.queue_jacket(mut s: State, index: u64) {
+    if index >= s.books.len() || s.net.visible.contains(index) { return }
+    s.net.visible.push(index)
+    let missing = if s.projecting() { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
+    if !missing { return }
+    let path = s.shelf_path(index)
+    if !path.is_empty() && !s.net.absent.contains(path) { s.net.covers.push(.Jacket { index }) }
+}
+
+fn State.queue_covers(mut s: State) {
+    s.invalidate_cover()
+    if !s.online() || s.settings != .Closed { return }
+    if s.current is .Some(i) { s.queue_jacket(i) }
+    else {
+        let groups = directory(s)
+        let rows = s.rows_for(groups)
+        if s.browser.directory_view() {
+            let (first, last) = s.page_bounds(rows.len())
+            s.browser.offset = first
+            let stacks: Vec<Vec<u64>> = []
+            for j in first..last {
+                let g = groups[rows[j]]
+                if s.browser.section == .Authors {
+                    let id = g.portrait.clone()
+                    if !id.is_empty() && s.net.face(id).is_none() && !s.net.absent.contains("/v1/portraits/$id") {
+                        s.net.covers.push(.Portrait { id })
+                    }
+                } else { stacks.push(sorted_books(s, g)) }
+            }
+            // One jacket per row before filling out the rest of the stacks.
+            // Three per row * 24 rows fits the entire page in the texture cache.
+            for column in 0..3 {
+                for stack in stacks { if column < stack.len() { s.queue_jacket(stack[column]) } }
+            }
+        } else if !rows.is_empty() {
+            let matches = sorted_books(s, groups[rows[0]])
+            let (first, last) = s.page_bounds(matches.len())
+            s.browser.offset = first
+            for j in first..last { s.queue_jacket(matches[j]) }
+        }
+    }
+    s.net.covers.reverse()
+    if !s.artwork.root.is_empty() && !s.projecting() && s.net.account is .Some(a) && a.download {
+        s.net.lookup = std.mem.take(mut s.net.covers)
+    }
+}
+
+fn State.missing_picture(mut s: State) {
+    let path = s.picture_path(s.net.target)
+    if path.is_empty() { return }
+    let key = s.art_key(s.net.target)
+    if !key.is_empty() { s.net.remove_art.push(key) }
+    let _ = s.net.absent.insert(path)
+    if s.net.target is .Portrait { id } {
+        for i in 0..s.net.portraits.len() {
+            if s.net.portraits[i].id == id {
+                s.net.release.push(s.net.portraits[i].texture)
+                if (try s.net.portraits.remove(i)) is .Err { return }
+                break
+            }
+        }
+    } else if s.net.target is .Jacket { index } {
+        let old = if s.projecting() { std.mem.replace(mut s.net.shelf[index].cover, ui.ImageId.none()) }
+            else { std.mem.replace(mut s.books[index].cover, ui.ImageId.none()) }
+        if !old.is_none() { s.net.release.push(old) }
+    }
+}
+
+fn thumbnail(bytes: [u8], portrait: bool) -> Option<image.Image> {
+    let .Ok(raw) = try image.decode(bytes, image.Caps { max_pixels: 4194304 }) else { return .None }
+    if raw.w == 0 || raw.h == 0 || raw.w > 4096 || raw.h > 4096 { return .None }
+    if portrait {
+        let side = std.num.min(raw.w, raw.h)
+        let x = (raw.w - side) / 2
+        let y = (raw.h - side) / 2
+        let stride = side.to_u64() * 4
+        let pixels = Vec.filled<u8>(stride * side.to_u64(), 0)
+        for row in 0..side.to_u64() {
+            let from = ((y.to_u64() + row) * raw.w.to_u64() + x.to_u64()) * 4
+            pixels.copy_from_slice(row * stride, raw.pixels, from, stride)
+        }
+        let size = std.num.min<u32>(side, 160)
+        let .Ok(face) = try image.resize(image.Image { w: side, h: side, pixels }, size, size) else { return .None }
+        return .Some(move face)
+    }
+    let scale = std.num.min<f32>(1.0, std.num.min(352.0 / raw.w.to_f32(), 528.0 / raw.h.to_f32()))
+    let w = std.num.max<u32>(1, (raw.w.to_f32() * scale).to_u32())
+    let h = std.num.max<u32>(1, (raw.h.to_f32() * scale).to_u32())
+    let .Ok(small) = try image.resize(raw, w, h) else { return .None }
+    .Some(move small)
+}
+
+fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {
+    if target is .Portrait { id } {
+        let texture = window.upload_image(small.pixels, small.w.to_u64(), small.h.to_u64())
+        if texture.is_none() { return }
+        for f in mut s.net.portraits {
+            if f.id == id { window.release_image(f.texture); f.texture = texture; return }
+        }
+        if s.net.portraits.len() >= 48 {
+            let groups = directory(s)
+            let rows = s.rows_for(groups)
+            let (first, last) = s.page_bounds(rows.len())
+            let keep = std.Set.new<str>()
+            for i in first..last { let _ = keep.insert(groups[rows[i]].portrait.clone()) }
+            for i in 0..s.net.portraits.len() {
+                if keep.contains(s.net.portraits[i].id) { continue }
+                window.release_image(s.net.portraits[i].texture)
+                if (try s.net.portraits.remove(i)) is .Err { return }
+                break
+            }
+        }
+        s.net.portraits.push(Face { id: id.clone(), texture })
+        return
+    }
+    let .Jacket { index } = target else { return }
+    if s.projecting() {
+        install_jacket(mut s.net.shelf, s.net.visible, index, small, mut window)
+    } else { install_jacket(mut s.books, s.net.visible, index, small, mut window) }
+}
+
+priv fn install_jacket(mut books: Vec<Book>, visible: Vec<u64>, index: u64, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {
+    if index >= books.len() || !visible.contains(index) { return }
+    let old = books[index].cover
+    if old.is_none() {
+        let count: u64 = 0
+        for i in 0..books.len() {
+            if books[i].cover.is_none() { continue }
+            count += 1
+        }
+        if count >= 3 * PAGE_SIZE {
+            let .Some(i) = evict_candidate(visible, books) else { return }
+            window.release_image(books[i].cover)
+            books[i].cover = ui.ImageId.none()
+        }
+    }
+    let texture = window.upload_image(small.pixels, small.w.to_u64(), small.h.to_u64())
+    if texture.is_none() { return }
+    if !old.is_none() { window.release_image(old) }
+    books[index].cover_ratio = small.w.to_f32() / small.h.to_f32()
+    books[index].cover = texture
+}

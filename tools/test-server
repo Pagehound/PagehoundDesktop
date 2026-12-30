@@ -72,6 +72,7 @@ printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --dow
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
 printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
 pagehound scan
+ffmpeg -v error -f lavfi -i color=c=teal:s=64x96 -frames:v 1 -threads 1 "$dir/portrait.jpg"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
     --cert "$dir/cert.pem" --key "$dir/key.pem" >"$dir/server.log" 2>&1 &

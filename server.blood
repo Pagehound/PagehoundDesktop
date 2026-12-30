@@ -108,8 +108,7 @@ fn State.request_for(s: State) -> Option<Request> {
             .Some(Request { path, token: bearer.clone(), limit: 4194304 })
         }
         .Cover => {
-            if c.target >= s.books.len() { return .None }
-            let path = s.shelf_path(c.target)
+            let path = s.picture_path(c.target)
             if path.is_empty() { return .None }
             .Some(Request { path, token: bearer.clone(), limit: 4194304 })
         }
@@ -171,8 +170,8 @@ fn State.schedule(mut s: State) {
         s.net.job = .Appearance
     } else if s.net.next_review_cover() {
         s.net.job = .ShareCover
-    } else if !s.net.covers.is_empty() {
-        s.net.target = s.net.covers.pop() ?? 0
+    } else if s.net.lookup.is_empty() && !s.net.covers.is_empty() {
+        s.net.target = s.net.covers.pop() ?? .None
         s.net.job = .Cover
     }
 }
@@ -469,15 +468,15 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
     if job == .LoadTiming { s.receive_timing(code, bytes.to_str() ?? ""); return }
     if job == .ShareCover {
         if code == 200 && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) {
-            s.net.image_index = s.net.review_next
-            s.net.review_image = true
+            s.net.image_target = .Review { index: s.net.review_next }
             s.net.image = move bytes
         }
         s.net.review_next += 1
         return
     }
     if job == .Cover {
-        if code == 200 { s.net.review_image = false; s.net.image_index = s.net.target; s.net.image = move bytes }
+        if code == 200 { s.net.image_target = s.net.target.clone(); s.net.image = move bytes }
+        else if code == 404 || code == 410 { s.missing_picture() }
         return
     }
     if job == .Catalog && code == 410 { s.restart_snapshot(); return }

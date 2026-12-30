@@ -5,7 +5,7 @@ fn format_name(value: Filter) -> str {
         .All => "All formats"
         .Ebooks => "Ebooks"
         .Audio => "Audiobooks"
-        .Both => "Both formats"
+        .Both => "Read Along"
         .MissingAudio => "Missing audiobook"
         .MissingText => "Missing ebook"
     }

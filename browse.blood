@@ -14,6 +14,7 @@ enum Sort { Default, Title, Author, Rating, Added, Recent }
 struct Browser {
     scope: str = ""
     offset: u64 = 0
+    directory_offset: u64 = 0
     section: Section = .Books
     group: str = ""
     query: str = ""
@@ -26,6 +27,7 @@ struct Browser {
 struct Group {
     id: str
     name: str
+    portrait: str = ""
     members: Vec<u64> = []
     originals: Vec<u64> = []
     shared: bool = false
@@ -134,13 +136,14 @@ fn Book.series_number(b: Book, id: str) -> f64 {
     std.f64.MAX
 }
 
-fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, index: u64) {
+fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, index: u64, portrait: str = "") {
     if name.trim().is_empty() { return }
     if ids.lookup(id).is_none() {
         ids.insert(id.clone(), groups.len())
         groups.push(Group { id: id.clone(), name: name.trim() })
     }
     let .Some(i) = ids.lookup(id) else { return }
+    if !portrait.is_empty() && safe_item(id) && portrait == "/v1/portraits/$id" { groups[i].portrait = id.clone() }
     let n = groups[i].members.len()
     if n == 0 || groups[i].members[n - 1] != index { groups[i].members.push(index) }
 }
@@ -174,7 +177,7 @@ priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
         } else {
             for ed in b.editions {
                 if section == .Authors {
-                    for a in ed.contributors { include(mut groups, mut ids, identity(a.id, a.name), a.name, i) }
+                    for a in ed.contributors { include(mut groups, mut ids, identity(a.id, a.name), a.name, i, a.portrait) }
                 } else if section == .Series {
                     for series in ed.seriesList { include(mut groups, mut ids, identity(series.id, series.name), series.name, i) }
                 } else {
@@ -233,4 +236,27 @@ priv fn sorted_for(s: State, g: Group, books: Vec<Book>) -> Vec<u64> {
         if left == right { std.text.cmp(x.id(), y.id()) } else { std.text.cmp(left, right) }
     }
     move result
+}
+
+fn Browser.directory_view(b: Browser) -> bool { b.section != .Books && b.group.is_empty() }
+
+// Count the same rows for rendering, paging and requesting their pictures.
+fn State.rows_for(s: State, groups: Vec<Group>) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let needle = std.text.lower(s.browser.query.trim())
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if s.browser.directory_view() {
+            if g.members.is_empty() && ((g.shared && !s.browser.scope.is_empty()) || s.filter != .All ||
+                s.browser.status != .Any || !std.text.lower(g.name).contains(needle)) { continue }
+        } else if g.id != s.browser.group { continue }
+        rows.push(i)
+    }
+    move rows
+}
+
+fn State.page_bounds(s: State, count: u64) -> (u64, u64) {
+    if !s.online() || count <= PAGE_SIZE { return (0, count) }
+    let first = std.num.min(s.browser.offset, ((count - 1) / PAGE_SIZE) * PAGE_SIZE)
+    (first, std.num.min(first + PAGE_SIZE, count))
 }

@@ -57,6 +57,9 @@ try:
     job = str(uuid.uuid4())
     # No analysis job runs. The fixture has four paragraphs of known length.
     with contextlib.closing(sqlite3.connect(root / "state" / "library.sqlite")) as db, db:
+        db.execute("""INSERT INTO portrait_edits(library,name,photo,revision,updated)
+                      SELECT DISTINCT library,name,?,1,1 FROM bylines WHERE name='Ellis North'""",
+                   ((root / "portrait.jpg").read_bytes(),))
         db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
                       VALUES(?,?,?,?,'align','ready',0,0,?,100)""",
                    (job, session["userId"], audio["id"], ebook["id"], int(time.time() * 1000)))

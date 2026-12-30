@@ -148,7 +148,7 @@ test "returning to page one of 96 titles preserves all 24 visible covers" {
         assert s.net.visible.len() == 24
         for j in offset..offset + 24 {
             assert s.net.visible.contains(j)
-            let .Some(i) = s.evict_candidate(s.books) else { assert false; return }
+            let .Some(i) = evict_candidate(s.net.visible, s.books) else { assert false; return }
             assert !s.net.visible.contains(i)
             s.books[i].cover = ui.ImageId.none()
             s.books[j].cover = ui.ImageId { raw: 1 }
@@ -322,6 +322,15 @@ test "disposable Pagehound HTTPS server" {
             return
         }
         assert s.online() && s.books.len() == 56 && !s.net.image.is_empty()
+        s.browser.section = .Authors
+        s.net.image.clear()
+        s.queue_covers()
+        exchange(mut s)
+        assert s.net.image_target is .Portrait
+        let .Some(photo) = thumbnail(s.net.image, true) else { assert false; return }
+        assert photo.w == 64 && photo.h == 64
+        s.browser = Browser {}
+        s.net.image.clear()
         check_range_recovery()
         assert s.net.password == "" && s.net.look_supported && !s.appearance.revision.is_empty()
         let old = s.net.tokens.accessToken.clone()
@@ -532,4 +541,78 @@ test "disposable Pagehound HTTPS server" {
         exchange(mut s)
         assert s.net.tokens.accessToken.is_empty() && s.net.tokens.refreshToken.is_empty()
     }
+}
+
+test "cold directory requests follow sorted rows, protect visible jackets and deduplicate" {
+    for section in [Section.Series, .Genres, .Collections] {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        s.browser.section = section
+        for i in 0..5 {
+            let id = "book$i"
+            let ed = Edition { id: id.clone(), title: "Book ${5 - i}", author: "A", kind: "epub", pair: .None,
+                series: "Series", genres: ["A", "B"], cover: "/v1/covers/$id" }
+            let b = Book { ebook: id.clone(), audio: "", author: "A", title: ed.title.clone(), editions: [ed] }
+            b.index_metadata()
+            s.books.push(move b)
+        }
+        s.lists = [Collection { id: "list", name: "Reading", items: ["book1", "book2", "book3", "book4"] }]
+        s.queue_covers()
+        assert s.net.visible == [4u64, 3, 2] && s.net.covers.len() == 3
+        s.net.job = .Idle
+        s.net.get_reading = false; s.net.usage = SessionUse {}
+        s.schedule()
+        let .Some(req) = s.request_for() else { assert false; return }
+        assert req.path == "/v1/covers/book4" && req.token == "first"
+        s.browser.query = "ZZZ"
+        s.queue_covers()
+        assert s.net.job == .Idle && s.net.covers.is_empty() && s.net.visible.is_empty()
+    }
+}
+
+test "authors use only canonical contributor pictures, page by people and remember missing portraits" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let ed = Edition { id: "work", title: "Book", author: "A", kind: "epub", pair: .None, cover: "/v1/covers/work" }
+    for i in 0..27 {
+        ed.contributors.push(Person { name: "Author ${100 + i}", id: "id$i", portrait: "/v1/portraits/id$i" })
+    }
+    ed.contributors[25].portrait = "/v1/covers/work"
+    ed.contributors[26].portrait = "/v1/portraits/id24"
+    s.books.push(Book { title: "Book", author: "A", ebook: "work", audio: "", editions: [ed] })
+    s.browser.section = .Authors
+    s.net.job = .Idle
+    s.net.get_reading = false; s.net.usage = SessionUse {}
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.BrowsePage { offset: 24 }, mut c)
+    assert s.net.covers.len() == 1 && s.net.visible.is_empty()
+    s.schedule()
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.path == "/v1/portraits/id24" && req.token == "first"
+    reply(mut s, 404)
+    s.queue_covers()
+    assert s.net.covers.is_empty() && s.net.notice.is_empty()
+    assert !s.account_event(.Group { id: "id24" }, mut c)
+    assert s.browser.offset == 0 && !s.account_event(.Group { id: "" }, mut c) && s.browser.offset == 24
+    assert initial("  Émile") == "É" && initial("李") == "李"
+    s.browser.offset = 0
+    s.queue_covers()
+    s.schedule()
+    reply(mut s, 401)
+    assert s.net.job == .Renew && s.net.retry == .Cover
+    s.browser.section = .Books
+    s.queue_covers()
+    assert s.net.retry == .NoResume
+    s.net.portraits.push(Face { id: "id0", texture: ui.ImageId { raw: 7 } })
+    s.disconnect("")
+    assert s.net.release.len() == 1 && s.net.portraits.is_empty()
+}
+
+test "portrait thumbnail crops before scaling and rejects junk" {
+    let raw = image.Image { w: 3, h: 1, pixels: [255,0,0,255, 0,255,0,255, 0,0,255,255] }
+    let .Some(square) = thumbnail(image.png_encode(raw)?, true) else { assert false; return }
+    assert square.w == 1 && square.h == 1 && square.pixels[1] == 255 && square.pixels[0] == 0
+    assert thumbnail([1u8, 2, 3], true).is_none()
 }

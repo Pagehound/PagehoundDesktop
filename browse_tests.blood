@@ -168,7 +168,7 @@ test "the format filter includes both media on one work and can find missing com
         on(mut s, .Filters, mut cmds)
         assert s.browser.filters
         on(mut s, .FilterBy { value: .Both }, mut cmds)
-        assert format_name(s.filter) == "Both formats" && directory(s)[0].members == [0u64, 2u64]
+        assert format_name(s.filter) == "Read Along" && directory(s)[0].members == [0u64, 2u64]
         on(mut s, .FilterBy { value: .MissingAudio }, mut cmds)
         assert directory(s)[0].members == [1u64]
         on(mut s, .FilterBy { value: .MissingText }, mut cmds)

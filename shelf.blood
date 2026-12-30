@@ -159,11 +159,15 @@ fn group_row(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, g: Gro
         v.on_click(.Group { id: g.id.clone() })
         v.on_key(.Space, ui.Mods {}, .Group { id: g.id.clone() })
         v.describe_click_label("Open ${g.name}")
-        let n: u64 = if width > 600.0 { 3 } else { 1 }
-        let covers = sorted_books(s, g)
-        v.row("covers", ui.Box { gap: 4.0, w: .Fixed { pt: n.to_f32() * 44.0 }, h: .Fixed { pt: 60.0 } }) { mut v =>
-            for j in 0..std.num.min(n, covers.len()) {
-                v.col_ix(j, ui.Box { w: .Hug }) { mut v => art(mut v, books[covers[j]].cover, 40.0, 60.0, 3.0) }
+        if s.browser.section == .Authors {
+            portrait(mut v, s.net, t, g, if width > 600.0 { 56.0 } else { 44.0 })
+        } else {
+            let n: u64 = if width > 600.0 { 3 } else { 1 }
+            let covers = sorted_books(s, g)
+            v.row("covers", ui.Box { gap: 4.0, w: .Fixed { pt: n.to_f32() * 44.0 }, h: .Fixed { pt: 60.0 } }) { mut v =>
+                for j in 0..std.num.min(n, covers.len()) {
+                    v.col_ix(j, ui.Box { w: .Hug }) { mut v => art(mut v, books[covers[j]].cover, 40.0, 60.0, 3.0) }
+                }
             }
         }
         v.text_box("group", g.name, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
@@ -241,14 +245,15 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
         }
         let count: u64 = 0
         v.col("results", ui.Box { gap: 12.0 }) { mut v =>
-            for i in 0..groups.len() {
+            let rows = s.rows_for(groups)
+            let (first, last) = s.page_bounds(rows.len())
+            for pos in first..last {
+                let i = rows[pos]
                 let g = groups[i]
-                if section != .Books && !grouped {
-                    if g.members.is_empty() && ((g.shared && !s.browser.scope.is_empty()) || s.filter != .All || s.browser.status != .Any ||
-                        !std.text.lower(g.name).contains(std.text.lower(s.browser.query.trim()))) { continue }
+                if s.browser.directory_view() {
                     group_row(mut v, s, books, t, g, i, width)
                     count += 1
-                } else if g.id == s.browser.group {
+                } else {
                     let matches = sorted_books(s, g)
                     if section == .Books && s.browser.query.is_empty() {
                         let recent: Option<u64> = .None
@@ -272,23 +277,17 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                         }
                     }
                     count += matches.len()
-                    if s.online() && matches.len() > PAGE_SIZE {
-                        let start = std.num.min(s.browser.offset, matches.len())
-                        let end = std.num.min(start + PAGE_SIZE, matches.len())
-                        book_grid(mut v, s, books, t, width, matches.slice(start, end))
-                        v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                            if start >= PAGE_SIZE { action(mut v, t, "Previous", .BrowsePage { offset: start - PAGE_SIZE }) }
-                            v.text("count", "${start + 1}–$end of ${matches.len()}", v.style(type_style(t.ink, 15.0)))
-                            if end < matches.len() { action(mut v, t, "Next", .BrowsePage { offset: end }) }
-                        }
-                    } else { book_grid(mut v, s, books, t, width, matches) }
+                    let (start, end) = s.page_bounds(matches.len())
+                    book_grid(mut v, s, books, t, width, matches.slice(start, end))
+                    paging(mut v, t, start, end, matches.len())
                 }
             }
+            if s.browser.directory_view() { paging(mut v, t, first, last, rows.len()) }
         }
         if count == 0 {
             let filtered = s.filter != .All || s.browser.status != .Any
             let hint = if s.online() && !s.net.catalog_ready {
-                    if s.net.loading() { "Refreshing your library…" } else { "Your library couldn’t load. Refresh it in Settings." }
+                    if s.net.loading() { "Refreshing your library…" } else { "Your library couldn’t load. Select Refresh to try again." }
                 }
                 else if !s.browser.query.is_empty() { "No matches in this view." }
                 else if filtered { "No books match these filters." }
@@ -304,5 +303,34 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                 if filtered { action(mut v, t, "Clear filters", .Clear) }
             }
         }
+    }
+}
+
+priv fn paging(mut v: ui.View<Msg>, t: Palette, start: u64, end: u64, count: u64) {
+    if start == 0 && end == count { return }
+    v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        if start >= PAGE_SIZE { action(mut v, t, "Previous", .BrowsePage { offset: start - PAGE_SIZE }) }
+        v.text("count", "${start + 1}–$end of $count", v.style(type_style(t.ink, 15.0)))
+        if end < count { action(mut v, t, "Next", .BrowsePage { offset: end }) }
+    }
+}
+
+fn initial(name: str) -> str {
+    for ch in name.chars() {
+        if std.text.is_whitespace(ch) { continue }
+        let first = ""
+        std.text.push_char(mut first, ch)
+        return std.text.upper(first)
+    }
+    "?"
+}
+
+priv fn portrait(mut v: ui.View<Msg>, c: Connection, t: Palette, g: Group, side: f32) {
+    let photo = c.face(g.portrait)
+    v.col("portrait", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center,
+        style: v.style(ui.Style { radius: side / 2.0, clip_children: true, bg: .Some(t.tint(0.08)) }) }) { mut v =>
+        if photo.is_none() { v.text("initial", initial(g.name), v.style(type_style(t.accent, side * 0.48, ui.FACE_USER))) }
+        else { v.image("photo", ui.Size.new(side, side), photo) }
+        v.decorative()
     }
 }

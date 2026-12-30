@@ -37,6 +37,7 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .StartAt { source } => .Some(mode_glyph(source))
         .ManageEdition { value: .Audio } => .Some(.Headphones)
         .ManageEdition { value: .Ebooks } => .Some(.Book)
+        .Reload => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .Shelf => .Some(.Library)
         .Show { panel: .Details } => .Some(.Details)
@@ -300,7 +301,9 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
             let small = width < 460.0 || (in_book && width < 840.0)
             let brand = type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)
             let wordmark = gap + v.measure_text("Pagehound", brand.font)
-            let minimum = if s.net.transfer.stage != .Closed { 0.0 } else if quick { icons + 44.0 + gap } else { 44.0 + gap }
+            let refresh = s.online() && s.current.is_none() && quick
+            let extra = if refresh { gap + 44.0 } else { 0.0 }
+            let minimum = if s.net.transfer.stage != .Closed { 0.0 } else if quick { icons + 44.0 + gap + extra } else { 44.0 + gap }
             if (in_book && width >= 736.0) || (!in_book && room >= minimum + wordmark) {
                 room -= wordmark
                 v.text("brand", "Pagehound", v.style(brand))
@@ -347,10 +350,13 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     let needed = gap + action_width(mut v, "Settings", settings)
                     let search = width >= 700.0
                     let reserve: f32 = if search { 176.0 + gap } else { 0.0 }
-                    let words = room >= needed + labeled + reserve
-                    let show_settings = width >= 400.0 && room >= needed + icons + reserve
+                    let cost = if refresh { gap + action_width(mut v, "Refresh", .Reload) } else { 0.0 }
+                    let words = room >= needed + labeled + reserve + cost
+                    let remaining = room - (if words { cost } else { extra })
+                    let show_settings = width >= 400.0 && remaining >= needed + icons + reserve
                     let buttons = (if words { labeled } else { icons }) + (if show_settings { needed } else { gap + 44.0 })
-                    if search { search_box(mut v, s, t, std.num.min<f32>(410.0, room - buttons - gap)) }
+                    if search { search_box(mut v, s, t, std.num.min<f32>(410.0, remaining - buttons - gap)) }
+                    if refresh { action(mut v, t, "Refresh", .Reload, false, .None, words) }
                     action(mut v, t, "Theme", theme, false, .None, words)
                     action(mut v, t, "Style", style, false, .None, words)
                     action(mut v, t, "Settings", settings, false, .None, show_settings)

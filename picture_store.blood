@@ -1,0 +1,171 @@
+namespace pagehound_desktop
+
+// The account lock owns this directory. Files are disposable thumbnails only.
+struct Artwork {
+    root: str = ""
+    reconcile: bool = false
+    refresh: bool = false
+    purge: bool = false
+    entries: Vec<ArtEntry> = []
+    bytes: u64 = 0
+}
+
+struct ArtEntry { name: str, bytes: u64, written: i64 }
+
+fn data_folder() -> str needs { HTTPS } {
+    let path = Vec.filled<u8>(4096, 0)
+    let n = HTTPS.preferences(mut path)
+    if n == 0 || n >= path.len() { return "" }
+    path[0..n].to_str() ?? ""
+}
+
+fn State.art_key(s: State, picture: Picture) -> str {
+    if !s.online() || !s.net.catalog_ready { return "" }
+    let .Some(a) = s.net.account else { return "" }
+    let .Some(server) = s.net.server else { return "" }
+    if !a.download { return "" }
+    let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone()]
+    if picture is .Portrait { id } && safe_item(id) {
+        fields.push("portrait")
+        fields.push(id.clone())
+    } else if picture is .Jacket { index } && index < s.books.len() && !s.projecting() {
+        fields.push("cover")
+        for ed in s.books[index].editions {
+            fields.push(ed.id.clone())
+            fields.push(ed.generation.clone())
+            fields.push(ed.libraryId.clone())
+            fields.push("${ed.audienceRevision ?? 0}")
+            fields.push((ed.pair ?? "").clone())
+        }
+    } else { return "" }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(fields))))
+}
+
+fn Artwork.ready(cache: Artwork) -> bool needs { std.sys.Fs } {
+    if cache.root.is_empty() { return false }
+    if (try std.sys.Fs.lstat(cache.root)) is .Ok(st) { return st.kind == .Dir }
+    false
+}
+
+fn Artwork.forget(mut cache: Artwork, key: str) needs { std.os.Libc, std.sys.Fs } {
+    if key.len() != 64 || !safe_item(key) || !cache.ready() { return }
+    std.os.unlink_bytes_quiet(std.bytes.of_str("${cache.root}/$key"))
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].name == key {
+            cache.bytes -= cache.entries[i].bytes
+            if (try cache.entries.remove(i)) is .Err { return }
+            break
+        }
+    }
+}
+
+fn Artwork.room(mut cache: Artwork, bytes: u64) -> bool needs { std.os.Libc } {
+    while cache.entries.len() >= 512 || cache.bytes + bytes > 67108864 {
+        if cache.entries.is_empty() { return false }
+        let key = cache.entries[0].name.clone()
+        if (try std.os.unlink("${cache.root}/$key")) is .Err { return false }
+        cache.bytes -= cache.entries[0].bytes
+        if (try cache.entries.remove(0)) is .Err { return false }
+    }
+    true
+}
+
+fn State.sync_art(mut s: State) needs { std.os.Libc, std.sys.Fs } {
+    if s.artwork.root.is_empty() { return }
+    if s.artwork.reconcile || s.artwork.purge {
+        let keep = std.Set.new<str>()
+        if s.artwork.reconcile && !s.artwork.purge && s.net.account is .Some(a) && a.download {
+            for index in 0..s.books.len() {
+                let _ = keep.insert(s.art_key(.Jacket { index }))
+                for ed in s.books[index].editions {
+                    for person in ed.contributors {
+                        if person.portrait == "/v1/portraits/${person.id}" {
+                            let _ = keep.insert(s.art_key(.Portrait { id: person.id.clone() }))
+                        }
+                    }
+                }
+            }
+            if !s.artwork.ready() && (try std.os.mkdir(s.artwork.root, 448)) is .Err { return }
+        }
+        s.artwork.entries.clear()
+        s.artwork.bytes = 0
+        s.artwork.reconcile = false
+        s.artwork.purge = false
+        if !s.artwork.ready() { return }
+        let .Ok(files) = try std.sys.Fs.list(s.artwork.root) else { return }
+        let marker = "${s.artwork.root}/refresh"
+        if s.artwork.refresh {
+            if (try std.sys.Fs.write_atomic(marker, [1u8])) is .Err { keep = std.Set.new<str>() }
+            s.artwork.refresh = false
+        }
+        for file in files {
+            if file.kind != .File || file.name.len() != 64 || !safe_item(file.name) { continue }
+            let path = "${s.artwork.root}/${file.name}"
+            let .Ok(st) = try std.sys.Fs.lstat(path) else { continue }
+            if !keep.contains(file.name) || st.len == 0 || st.len > 1048576 {
+                std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+                continue
+            }
+            s.artwork.entries.push(ArtEntry { name: file.name.clone(), written: st.modified.ns, bytes: st.len })
+            s.artwork.bytes += st.len
+        }
+        s.artwork.entries.sort_by { x, y => if x.written < y.written { .Less } else if x.written == y.written { .Equal } else { .Greater } }
+        if s.artwork.entries.len() > 512 || s.artwork.bytes > 67108864 { let _ = s.artwork.room(0) }
+    }
+    for key in s.net.remove_art { s.artwork.forget(key) }
+    s.net.remove_art.clear()
+}
+
+fn Artwork.save(mut cache: Artwork, key: str, small: image.Image, bytes: Vec<u8>) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    if key.is_empty() || !cache.ready() { return }
+    let data = if bytes.len() <= 1048576 && bytes.len() >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 {
+        bytes.clone()
+    } else { image.jpeg_encode(small, 90) ?? [] }
+    if data.is_empty() || data.len() > 1048576 { return }
+    cache.forget(key)
+    if !cache.room(data.len()) { return }
+    if (try std.sys.Fs.write_atomic("${cache.root}/$key", data)) is .Err { return }
+    cache.entries.push(ArtEntry { name: key.clone(), written: std.sys.Clock.wall().ns, bytes: data.len() })
+    cache.bytes += data.len()
+}
+
+fn State.cached_picture(mut s: State, target: Picture, mut window: ui.Window) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Clock, ui.WindowHost } {
+    let key = s.art_key(target)
+    if key.is_empty() || !s.artwork.ready() { return false }
+    let path = "${s.artwork.root}/$key"
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if st.kind != .File { return false }
+    let .Ok(file) = try std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) else { return false }
+    let .Some(small) = thumbnail(file.view_of(), target is .Portrait) else { s.artwork.forget(key); return false }
+    s.show_picture(target, small, mut window)
+    let now = std.sys.Clock.wall().ns
+    if (try std.sys.Fs.lstat("${s.artwork.root}/refresh")) is .Ok(mark) && st.modified.ns <= mark.modified.ns { return false }
+    st.modified.ns <= now && st.modified.ns > now - 86400000000000
+}
+
+fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    for id in s.net.release { window.release_image(id) }
+    s.net.release.clear()
+    if !s.net.image.is_empty() {
+        let bytes = std.mem.take(mut s.net.image)
+        let target = std.mem.replace(mut s.net.image_target, .None)
+        if target is .Review { index } {
+            if s.online() && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) && index < s.net.review_art.len() {
+                s.net.review_art[index].load(bytes, mut window)
+            }
+        } else if s.online() && !s.picture_path(target).is_empty() {
+            if thumbnail(bytes, target is .Portrait) is .Some(small) {
+                s.show_picture(target, small, mut window)
+                let key = s.art_key(target)
+                s.artwork.save(key, small, bytes)
+            } else { let _ = s.net.absent.insert(s.picture_path(target)) }
+        }
+    }
+    // Present warm hits before waiting for a slow server. Bound work per frame.
+    let start = std.sys.Clock.now()
+    while (try s.net.lookup.pop()) is .Ok(target) {
+        if !s.cached_picture(target, mut window) { s.net.covers.push(target.clone()) }
+        if s.net.lookup.is_empty() { s.net.covers.reverse(); break }
+        if std.sys.Clock.now() - start > 6000000 { break }
+    }
+}

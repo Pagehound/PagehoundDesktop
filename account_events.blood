@@ -206,6 +206,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         if s.can_refresh_library() {
             if s.current.is_some() { s.return_to_shelf(.Shelf, mut cmds) }
             if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
+            s.artwork.refresh = true
             s.net.reload = true
             s.schedule()
         }
@@ -345,7 +346,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if msg is .BrowsePage { offset } {
-        if offset <= s.books.len() && offset % PAGE_SIZE == 0 { s.browser.offset = offset }
+        if offset % PAGE_SIZE == 0 { s.browser.offset = offset }
         s.queue_covers()
         return true
     }
@@ -353,7 +354,13 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     // never receive commands for server records.
     if msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
         msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear {
-        s.browser.offset = 0
+        if msg is .Group { id } {
+            if !id.is_empty() { s.browser.directory_offset = s.browser.offset }
+            s.browser.offset = if id.is_empty() { s.browser.directory_offset } else { 0 }
+        } else {
+            if !(msg is .Order) { s.browser.directory_offset = 0 }
+            s.browser.offset = 0
+        }
         return false
     }
     !(msg is .Settings || msg is .OpenPolicy || msg is .Filters || msg is .ViewAs ||
@@ -389,8 +396,8 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let prior = if cancel { s.appearance.clone() } else { Appearance {} }
     if !handled && !s.account_event(msg, mut cmds) && !(msg is .RefreshLook) { on(mut s, move msg, mut cmds) }
     if cancel { s.appearance = move prior }
-    if old != 0 && old != s.net.request { HTTPS.drop(old) }
     if s.online() && reindex { s.queue_covers() }
+    if old != 0 && old != s.net.request { HTTPS.drop(old) }
     s.pump(poll)
     s.align_reader()
     if s.net.transfer.focus {
@@ -428,57 +435,11 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if refresh || previous != s.style_mode() { s.device.refresh(s.style_mode(), s.zones) }
 }
 
-fn State.evict_candidate(s: State, books: Vec<Book>) -> Option<u64> {
+fn evict_candidate(visible: Vec<u64>, books: Vec<Book>) -> Option<u64> {
     for i in 0..books.len() {
-        if !books[i].cover.is_none() && s.current != .Some(i) && !s.net.visible.contains(i) {
+        if !books[i].cover.is_none() && !visible.contains(i) {
             return .Some(i)
         }
     }
     .None
-}
-
-fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
-    for id in s.net.release { window.release_image(id) }
-    s.net.release.clear()
-    if s.net.image.is_empty() { return }
-    let bytes = std.mem.take(mut s.net.image)
-    let i = s.net.image_index
-    if s.net.review_image {
-        s.net.review_image = false
-        if s.online() && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) && i < s.net.review_art.len() {
-            s.net.review_art[i].load(bytes, mut window)
-        }
-        return
-    }
-    if !s.online() || i >= s.books.len() || !s.net.visible.contains(i) { return }
-    if s.projecting() {
-        if !s.net.shelf[i].cover.is_none() { return }
-    } else if !s.books[i].cover.is_none() { return }
-    let .Ok(raw) = try image.decode(bytes, image.Caps { max_pixels: 4194304 }) else { return }
-    if raw.w == 0 || raw.h == 0 || raw.w > 4096 || raw.h > 4096 { return }
-    // Keep the jacket's proportions, including square audiobook artwork.
-    let scale = std.num.min<f32>(1.0, std.num.min(384.0 / raw.w.to_f32(), 576.0 / raw.h.to_f32()))
-    let w = std.num.max<u32>(1, (raw.w.to_f32() * scale).to_u32())
-    let h = std.num.max<u32>(1, (raw.h.to_f32() * scale).to_u32())
-    let .Ok(small) = try image.resize(raw, w, h) else { return }
-    let count: u64 = 0
-    if s.projecting() {
-        for b in s.net.shelf { if !b.cover.is_none() { count += 1 } }
-        if count >= 72 {
-            let .Some(j) = s.evict_candidate(s.net.shelf) else { return }
-            window.release_image(s.net.shelf[j].cover)
-            s.net.shelf[j].cover = ui.ImageId.none()
-        }
-        s.net.shelf[i].cover_ratio = raw.w.to_f32() / raw.h.to_f32()
-        s.net.shelf[i].cover = window.upload_image(small.pixels, w.to_u64(), h.to_u64())
-        return
-    }
-    for b in s.books { if !b.cover.is_none() { count += 1 } }
-    if count >= 72 {
-        let .Some(j) = s.evict_candidate(s.books) else { return }
-        window.release_image(s.books[j].cover)
-        s.books[j].cover = ui.ImageId.none()
-    }
-    s.books[i].cover_ratio = raw.w.to_f32() / raw.h.to_f32()
-    s.books[i].cover = window.upload_image(small.pixels, w.to_u64(), h.to_u64())
 }

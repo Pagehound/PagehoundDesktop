@@ -151,6 +151,8 @@ fn State.invalidate_cover(mut s: State) {
     if s.net.retry == .Cover { s.net.retry = .NoResume }
     s.net.image.clear()
     s.net.covers.clear()
+    s.net.lookup.clear()
+    s.net.target = .None
     s.net.visible.clear()
 }
 
@@ -163,9 +165,12 @@ fn State.set_scope(mut s: State, scope: str) {
         } else if !scope.starts_with("id:") || a.library_name(scope[3..scope.len()]).is_empty() { return }
     }
     s.invalidate_cover()
+    s.net.clear_faces()
     s.drop_shelf()
+    for b in mut s.books { if !b.cover.is_none() { s.net.release.push(b.cover); b.cover = ui.ImageId.none() } }
     s.browser.scope = scope.clone()
     s.browser.offset = 0
+    s.browser.directory_offset = 0
     s.browser.group = ""
     if !scope.is_empty() {
         for b in s.books { s.net.shelf.push(b.project(scope)) }

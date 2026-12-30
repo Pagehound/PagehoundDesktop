@@ -63,7 +63,7 @@ struct Connection {
     parked_upload: Option<Transfer> = .None
     review_art: Vec<ReviewArt> = []
     review_next: u64 = 0
-    review_image: bool = false
+    image_target: Picture = .None
     confirm_path: str = ""
     confirm_stored: str = ""
     confirm_clear: bool = false
@@ -109,15 +109,18 @@ struct Connection {
     notice: str = ""
     conflict: bool = false
     update_look: bool = false
-    image_index: u64 = 0
     foreground: bool = true
     usage: SessionUse = SessionUse {}
     look_supported: bool = false
     save: Option<LookChange> = .None
-    covers: Vec<u64> = []
+    covers: Vec<Picture> = []
+    lookup: Vec<Picture> = []
+    portraits: Vec<Face> = []
+    absent: std.Set<str> = std.Set.new<str>()
+    remove_art: Vec<str> = []
     visible: Vec<u64> = []
     image: Vec<u8> = []
-    target: u64 = 0
+    target: Picture = .None
     release: Vec<ui.ImageId> = []
     request: u64 = 0
     offline: Option<Offline> = .None
@@ -206,6 +209,11 @@ fn State.clear_remote(mut s: State) {
     if !s.online() { return }
     for b in s.books { if !b.cover.is_none() { s.net.release.push(b.cover) } }
     s.drop_shelf()
+    s.net.clear_faces()
+    s.net.absent = std.Set.new<str>()
+    s.net.lookup.clear()
+    s.net.target = .None
+    s.net.image_target = .None
     s.books = []
     s.lists = []
     s.clock = 0
@@ -224,6 +232,7 @@ fn State.clear_remote(mut s: State) {
     s.net.confirm_clear = false
     s.net.check_media = ""
     s.net.catalog_ready = false
+    s.artwork.purge = true
     s.net.personal = PersonalSettings {}
     s.net.marker_save = .None
     s.net.reading = .None
@@ -293,6 +302,8 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.lists = move library.lists
     s.clock = library.clock
     s.net.catalog_ready = true
+    s.artwork.reconcile = true
+    s.artwork.purge = false
     s.settings = back
     s.net.notice = ""
     s.net.pages.clear()
@@ -308,27 +319,4 @@ fn State.publish(mut s: State, catalog: Catalog) {
         }
     }
     s.queue_covers()
-}
-
-fn State.queue_covers(mut s: State) {
-    s.net.covers.clear()
-    s.net.visible.clear()
-    if !s.online() || s.settings != .Closed { return }
-    if s.current is .Some(i) {
-        s.net.visible.push(i)
-        if s.books[i].cover.is_none() { s.net.covers.push(i) }
-        return
-    }
-    if s.browser.section != .Books && s.browser.group.is_empty() { return }
-    for g in directory(s) {
-        if g.id != s.browser.group { continue }
-        let matches = sorted_books(s, g)
-        let end = std.num.min(s.browser.offset + PAGE_SIZE, matches.len())
-        for j in s.browser.offset..end {
-            let i = matches[end - 1 - (j - s.browser.offset)]
-            s.net.visible.push(i)
-            let missing = if s.projecting() { s.net.shelf[i].cover.is_none() } else { s.books[i].cover.is_none() }
-            if missing && !s.shelf_path(i).is_empty() { s.net.covers.push(i) }
-        }
-    }
 }

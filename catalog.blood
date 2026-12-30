@@ -1,7 +1,7 @@
 namespace pagehound_desktop
 
 @derive(std.Json, Eq)
-struct Person { id: str, name: str, visibility: str = "" }
+struct Person { id: str, name: str, visibility: str = "", portrait: str = "" }
 
 @derive(std.Json)
 struct Series { id: str, name: str, number: str }

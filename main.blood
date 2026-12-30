@@ -138,6 +138,7 @@ struct State {
     local_files: Vec<u64> = []
     from_login: bool = false
     net: Connection = Connection {}
+    artwork: Artwork = Artwork {}
     folds: Map<u32, str> = Map.new<u32, str>()
     decoder: bool = false
     stream: Stream = Stream {}
@@ -203,7 +204,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
-    if s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || s.net.reload || s.net.load_book {
+    if s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(45), .Poll)
     }
     if s.online() && s.panel == .Marks && s.current is .Some(i) {
@@ -422,6 +423,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
             if n > 0 && n <= prefix.len() { root = prefix[0..n].to_str()? }
         }
         let state = samples(root)?
+        let home = data_folder()
+        if !home.is_empty() { state.artwork.root = "${home}artwork" }
         state.decoder = Media.available() != 0
         state.settings = .Account
         state.policy = std.sys.Fs.read_text("${root}PRIVACY.md") ?? ""
@@ -453,7 +456,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
             s.update_client(move msg, mut cmds)
         }) {
             state.measure_reader(mut app)
-            if !state.net.image.is_empty() || !state.net.release.is_empty() {
+            state.sync_art()
+            if !state.net.image.is_empty() || !state.net.lookup.is_empty() || !state.net.release.is_empty() {
                 let _ = app.with_window(1) { mut w => state.images(mut w) }
                 app.invalidate(1)
             }

@@ -77,11 +77,7 @@ fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
             settings_link(mut v, t, "activity", "Activity", .Activity, .Jobs)
         }
     }
-    v.row("server", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        if c.loading() || c.reload { v.text("busy", "Refreshing…", v.style(type_style(t.ink, 16.0))) }
-        else if !c.personal_busy() && c.save.is_none() && c.edits.free() && c.collections.free() && c.work.free() && c.progress.pending.is_none() { action(mut v, t, "Refresh library", .Reload) }
 
-    }
 }
 
 fn account_notice(mut v: ui.View<Msg>, c: Connection, t: Palette) {

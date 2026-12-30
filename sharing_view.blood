@@ -22,7 +22,7 @@ fn ReviewArt.load(mut art: ReviewArt, bytes: [u8], mut window: ui.Window) needs 
 fn Connection.clear_review_art(mut c: Connection) {
     if c.job == .ShareCover { c.job = .Idle; c.request = 0 }
     if c.retry == .ShareCover { c.retry = .NoResume }
-    if c.review_image { c.image.clear(); c.review_image = false }
+    if c.image_target is .Review { c.image.clear(); c.image_target = .None }
     for entry in c.review_art { if !entry.id.is_none() { c.release.push(entry.id) } }
     c.review_art.clear()
     c.review_next = 0
