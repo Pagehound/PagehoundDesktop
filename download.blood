@@ -1,0 +1,161 @@
+namespace pagehound_desktop
+
+// The account pump and decoder keep their own handles. A download cannot
+// hold up a checkpoint and is never part of the account's retry queue.
+struct Download {
+    handle: u64 = 0
+    output: str = ""
+    format: str = ""
+    percent: u64 = 0
+}
+
+fn copy_save_id(q: Conversion) -> ui.Id {
+    let root = ui.key("window").child("page").child("conversion")
+    if q.section >= q.sections.len() { return root.child("top").child("Back") }
+    if q.job.is_empty() { root = root.child(q.sections[q.section].output) }
+    root.child("actions").child("Save as…")
+}
+
+fn copy_filename(title: str, format: str) -> str {
+    let stem = ""
+    for ch in title.chars() {
+        if stem.len() >= 132 { break }
+        if ch < 32 || ch == 127 || (ch >= 8234 && ch <= 8238) || (ch >= 8294 && ch <= 8297) { continue }
+        if ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' {
+            stem.push("-")
+        } else if ch != '.' || !stem.is_empty() { std.text.push_char(mut stem, ch) }
+    }
+    stem = stem.trim()
+    if stem.is_empty() || stem.starts_with(".") { stem = "Audiobook" }
+    let base = std.text.upper(std.text.split(stem, ".")[0].trim())
+    let reserved: Vec<str> = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    if reserved.contains(base) ||
+        ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4) {
+        stem = "_$stem"
+    }
+    if format == "m4b" { "$stem.m4b" } else { "$stem - ${std.text.upper(format)}.zip" }
+}
+
+fn State.ready_copy(s: State, section: u64, output: str) -> bool {
+    let q = s.net.conversion
+    if !(q.page == .Options || q.page == .Exporting) || section >= q.sections.len() || !q.bound(s) { return false }
+    let row = q.sections[section]
+    safe_item(output) && row.output == output && conversion_kind(row.format) && row.controls(output, row.format)
+}
+
+fn State.start_export(mut s: State, section: u64, output: str, path: str) needs { HTTPS } {
+    if s.download.handle != 0 || s.net.conversion.page != .Options || !s.ready_copy(section, output) { return }
+    let format = s.net.conversion.sections[section].format.clone()
+    let archive = format != "m4b"
+    let extension = if archive { ".zip" } else { ".m4b" }
+    if path.starts_with("\\\\") {
+        s.net.conversion.message = "Choose a folder on a local drive."
+        return
+    }
+    if !std.text.lower(path).ends_with(extension) {
+        s.net.conversion.message = "Choose a filename ending in $extension."
+        return
+    }
+    let handle = HTTPS.export_copy(std.bytes.of_str("${s.net.origin}/v1/output/$output"),
+        std.bytes.of_str(s.net.tokens.accessToken), std.bytes.of_str(output), std.bytes.of_str(path), if archive { 1 } else { 0 })
+    if handle == 0 {
+        s.net.conversion.message = "Couldn’t create the file. Choose another folder."
+        return
+    }
+    s.net.conversion.message = ""
+    s.net.conversion.section = section
+    s.net.conversion.page = .Exporting
+    s.download = Download { handle, output: output.clone(), format }
+}
+
+fn State.choose_copy(mut s: State, section: u64, output: str, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs } {
+    if s.net.conversion.page != .Options || !s.ready_copy(section, output) || s.download.handle != 0 { return }
+    let q = s.net.conversion
+    let name = copy_filename(q.sections[0].title, q.sections[section].format)
+    let data = Vec.filled<u8>(131072, 0)
+    // Native save sheets run a modal loop. Do not starve the decoder while
+    // the user chooses a destination or let the narration lose its place.
+    let resume = s.mini.is_some() && s.player.playing
+    if resume { s.finish_stream(.Retain) }
+    let n = HTTPS.save_as(std.bytes.of_str(name), mut data)
+    if resume && s.mini.is_some() { s.play_stream() }
+    if n == 0 { return }
+    if n > 1 && n.to_u64() <= data.len() && data[n.to_u64()-1] == 0 &&
+        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) {
+        s.start_export(section, output, path)
+    } else { s.net.conversion.message = "Couldn’t open the save dialog." }
+    let root = ui.key("window").child("page").child("conversion")
+    s.form_target(if s.download.handle != 0 { root.child("Cancel") } else { root.child("top").child("Back") }, mut cmds)
+}
+
+fn State.cancel_download(mut s: State) needs { HTTPS } {
+    if s.download.handle != 0 { HTTPS.drop(s.download.handle) }
+    s.download = Download {}
+}
+
+fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let handle = s.download.handle
+    if handle == 0 { return }
+    let q = s.net.conversion
+    if q.page != .Exporting || !s.ready_copy(q.section, s.download.output) || q.sections[q.section].format != s.download.format {
+        s.cancel_download()
+        if s.net.conversion.page == .Exporting { s.net.conversion.reload("") }
+        return
+    }
+    let code = HTTPS.status(handle)
+    if code == 0 {
+        s.download.percent = HTTPS.export_progress(handle).to_u64()
+        return
+    }
+    // A successful worker owns a private file until this final decision.
+    if code == 200 && (s.net.job == .Renew || s.net.loading() || s.net.reload) { return }
+    let result = if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
+    s.cancel_download()
+    if code == 403 || code == 426 {
+        // An item lookup can still succeed after download permission is lost.
+        // A renewal may already have rotated the token. Keep its reply,
+        // but never retry an operation from before the grant change.
+        let rotating = code == 403 && s.net.job == .Renew && s.net.request != 0
+        if code == 426 && s.mini.is_some() {
+            s.finish_stream()
+            if s.net.progress.dirty { s.prepare_places() }
+        }
+        if !rotating {
+            HTTPS.drop(s.net.request)
+            s.net.request = 0
+        }
+        if code == 426 { s.disconnect("The server’s library settings have changed. Sign in again to continue.") }
+        else {
+            s.net.reload = false
+            s.clear_remote()
+            s.settings = .Appearance
+            s.network_error("Access changed. Refresh the library to check your permissions.")
+            if rotating { s.net.job = .Renew; s.net.retry = .NoResume }
+        }
+        return
+    }
+    if code == 401 || code == 404 || code == 410 {
+        s.net.conversion.reload("Couldn’t save this copy. Checking available copies.")
+        if code != 401 { s.net.conversion.page = .Verify; return }
+    } else {
+        s.net.conversion.page = .Options
+        s.net.conversion.message = if result == 1 { "Copy saved." }
+            else if code == -6 { "This folder can’t save copies safely. Choose another folder." }
+            else if result == -1 { "That file already exists. Choose another name." }
+            else { "Couldn’t finish saving. Check the connection and free space." }
+    }
+    s.form_target(ui.key("window").child("page").child("conversion").child("top").child("Back"), mut cmds)
+}
+
+fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let title = s.net.conversion.sections[0].title
+    v.text_box("name", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+    let progress = s.download.percent
+    account_text(mut v, t, "saving", "Saving copy · $progress%")
+    v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>
+        v.rect("done", ui.Box { w: .Fixed { pt: width * progress.to_f32() / 100.0 }, h: .Fill,
+            style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.5 }) })
+    }
+    v.decorative()
+    action(mut v, t, "Cancel", .Convert { event: .Back })
+}

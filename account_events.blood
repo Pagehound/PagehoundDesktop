@@ -452,6 +452,19 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
     }
+    if msg is .Convert { event: .Save { section, output } } {
+        s.choose_copy(section, output, mut cmds)
+        return
+    }
+    if s.net.conversion.page == .Exporting {
+        if msg is .Convert { event: .Back } {
+            s.cancel_download()
+            s.net.conversion.page = .Options
+            s.form_target(copy_save_id(s.net.conversion), mut cmds)
+            return
+        }
+        if msg is .Convert { .. } { return }
+    }
     if s.net.conversion.page != .Closed && !(msg is .Convert || msg is .Poll || msg is .Quit || msg is .Tick ||
         (s.mini.is_some() && (msg is .Play || msg is .Skip))) { return }
     if s.net.curation.page != .Closed && !(msg is .Curate || msg is .Poll || msg is .Quit || msg is .Tick) { return }
@@ -638,7 +651,12 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
+    let verifying = s.net.conversion.page == .Verify
     s.pump(poll)
+    if verifying && s.net.conversion.page == .Error {
+        s.form_target(ui.key("window").child("page").child("conversion").child("top").child("Back"), mut cmds)
+    }
+    if s.download.handle != 0 { s.poll_export(mut cmds) }
     s.align_reader()
     if s.net.transfer.focus {
         s.net.transfer.focus = false

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Serve only synthetic bytes to the native Save As worker. Linux, loopback TLS."""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import os
+import json
+import ssl
+import subprocess
+
+hits = Counter()
+renewing = Event()
+done = Event()
+block = b"x" * 65536
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/refresh" and not renewing.is_set()
+        renewing.set()
+        body = json.dumps(dict(product="Pagehound", version=1, generation=9007199254740993,
+                               instance="one", userId="a", username="reader", libraries=[],
+                               download=True, nativeManage=True, convert=True,
+                               accessToken="second", refreshToken="rotated")).encode()
+        done.wait(.35)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        job = self.path.removeprefix("/v1/output/")
+        hits[job] += 1
+        assert self.headers.get("Authorization") == "Bearer first"
+        if job == "rotating":
+            assert renewing.wait(4)
+        if job in ("rotating", "expired", "refused", "changed", "missing", "redirect"):
+            self.send_response({"expired": 401, "refused": 403, "changed": 426, "rotating": 403, "missing": 404, "redirect": 302}[job])
+            if job == "redirect":
+                self.send_header("Location", "/v1/output/large")
+            self.end_headers()
+            return
+        count = 560 if job == "large" else 2
+        size = dict(huge=2**34 + 1, empty=0, short=2*len(block)+1).get(job, count*len(block))
+        self.send_response(206 if job == "partial" else 200)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Type", "text/html" if job == "mime" else "audio/mp4")
+        self.send_header("ETag", dict(wrong='"other"', weak='W/"weak"').get(job, f'"{job}"'))
+        if job == "duplicate":
+            self.send_header("ETag", f'"{job}"')
+        if job == "mixed":
+            self.send_header("Content-Range", f"bytes 0-{size - 1}/{size + 100}")
+        if job == "encoding":
+            self.send_header("Content-Encoding", "gzip")
+        self.end_headers()
+        if size:
+            try:
+                for _ in range(count):
+                    self.wfile.write(block)
+                    if job == "cancel":
+                        done.wait(25)
+                        return
+            except OSError:
+                pass
+
+
+os.chdir(Path(__file__).resolve().parents[1])
+with TemporaryDirectory(dir=".blood") as folder:
+    root = Path(folder).resolve()
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    # Exercise the filesystem fallback without a special mount or a real drive.
+    probe = root / "volume"
+    subprocess.run(["cc", "-I.blood/linux/include", "-I.", "-x", "c", "-", "-L.blood/linux/lib",
+                    "-lSDL2", "-o", probe], input=r"""
+#define _GNU_SOURCE
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <assert.h>
+#include "upload_file.h"
+#define renameat2(...) (errno=ENOTSUP, -1)
+static int links;
+#define linkat(...) (links ? linkat(__VA_ARGS__) : (errno=ENOTSUP,-1))
+#include "save_file.h"
+int main(int argc, char **argv) {
+    for (links=0; links<2; ++links) {
+        SaveFile *s = calloc(1,sizeof *s);
+        s->file = s->parent = -1;
+        assert(save_open(s, argv[1], strlen(argv[1])) == (links ? 1 : -2));
+        if (links) assert(save_publish(s) == 1);
+        save_release(s);
+    }
+}
+""", text=True, check=True)
+    subprocess.run([probe, root / "linked"], check=True,
+                   env=dict(os.environ, LD_LIBRARY_PATH=str(Path(".blood/linux/lib").resolve())))
+    assert (root / "linked").is_file() and not list(root.glob("*.part"))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        Thread(target=server.serve_forever, daemon=True).start()
+        env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
+                   SDL_AUDIODRIVER="dummy", PAGEHOUND_EXPORT_HOME=str(root),
+                   PAGEHOUND_EXPORT_PORT=str(server.server_port))
+        try:
+            subprocess.run(["bwrap", "--bind", "/", "/", "--dev", "/dev", "--ro-bind", cert,
+                            "/etc/ssl/certs/ca-certificates.crt", "--", "tools/blood-linux",
+                            "test", "-k", "disposable HTTPS native copy", "--timeout", "40"], env=env, check=True)
+        finally:
+            done.set()
+            server.shutdown()
+    assert len(hits) == 20 and set(hits.values()) == {1}, hits
+    assert not list(root.glob("*.part"))
+    assert sorted(x.name for x in root.glob("*.m4b")) == ["large.m4b", "race.m4b"]
+    assert (root / "race.m4b").read_bytes() == b"guard"
+    with (root / "large.m4b").open("rb") as f:
+        for _ in range(560):
+            assert f.read(len(block)) == block
+        assert not f.read(1)
+print("Verified 35 MiB streaming, no overwrite, cancellation, permission loss and malformed responses.")

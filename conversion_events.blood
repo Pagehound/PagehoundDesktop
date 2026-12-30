@@ -3,6 +3,7 @@ namespace pagehound_desktop
 enum CopyEvent {
     Open { item: str }
     Inspect { id: str }
+    Save { section: u64, output: str }
     Pick { key: str, value: str, label: str }
     Review { section: u64, command: u64 }
     Confirm

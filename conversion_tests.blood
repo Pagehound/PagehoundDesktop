@@ -153,7 +153,7 @@ test "audio conversion refuses unknown fields, missing defaults and cross-job co
 }
 
 
-priv fn run_conversion(mut s: State, kind: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+priv fn run_conversion(mut s: State, kind: str) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let audio = s.books[0].audio.clone()
     let .Some(j) = s.books[0].edition_index(audio) else { assert false; return }
     let place = s.books[0].editions[j].revision()
@@ -187,6 +187,19 @@ priv fn run_conversion(mut s: State, kind: str) needs { HTTPS, std.sys.Clock, st
     copy_action(mut s, .Inspect { id: ready.clone() })
     exchange(mut s)
     assert s.net.conversion.page == .Options && s.net.conversion.sections[0].output == ready
+    let suffix = if kind == "m4b" { "m4b" } else { "zip" }
+    let target = "${s.login.home}copy.$suffix"
+    for i in 0..2 {
+        s.start_export(0, ready, target)
+        assert s.download.handle != 0 && s.net.conversion.page == .Exporting
+        for _ in 0..1000 {
+            s.poll_export(mut cmds)
+            if s.download.handle == 0 { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        assert s.net.conversion.page == .Options && s.download.handle == 0
+        assert s.net.conversion.message == (if i == 0 { "Copy saved." } else { "That file already exists. Choose another name." })
+    }
     if kind == "m4b" {
         copy_action(mut s, .Back)
         s.net.work.leave_feed()
@@ -393,6 +406,136 @@ test "audio conversion missing from a successful Activity response checks the re
         } else {
             reply(mut s, 404)
             assert s.net.conversion.page == .Closed && s.books.is_empty() && !s.net.catalog_ready
+        }
+    }
+}
+
+priv fn ready_example(job: str) -> State {
+    let s = conversion_example()
+    open_copy(mut s)
+    let row = control_section(job, "discard", "Remove copy")
+    row.output = job.clone()
+    row.format = "m4b"
+    s.net.conversion.sections.push(move row)
+    move s
+}
+
+test "Save as uses a single suggested filename and requires a ready copy of the current recording" {
+    assert copy_filename("../../Night: Mail", "m4b") == "-..-Night- Mail.m4b"
+    assert copy_filename("aux.txt", "m4b") == "_aux.txt.m4b"
+    assert copy_filename("", "opus") == "Audiobook - OPUS.zip"
+    assert copy_filename("L'été", "mp3") == "L'été - MP3.zip"
+    let s = ready_example("job")
+    assert !s.ready_copy(0, "job") && s.ready_copy(1, "job") && !s.ready_copy(1, "other")
+    s.browser.scope = "private"
+    assert !s.ready_copy(1, "job")
+    s.browser.scope = ""
+    s.net.conversion.sections[1].actions[0].values.job = "other"
+    assert !s.ready_copy(1, "job")
+}
+
+priv fn wait_for_save(mut s: State, job: str, mut cmds: ui.Cmds<Msg>)
+    needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..1500 {
+        if job == "lost" {
+            let code = HTTPS.status(s.download.handle)
+            if code == 0 { std.time.sleep(std.time.millis(5)); continue }
+            assert code == 200
+            let .Some(a) = s.net.account.clone() else { assert false; return }
+            a.download = false
+            s.net.account = .Some(move a)
+        }
+        if job == "cancel" && s.download.percent > 0 {
+            assert s.download.percent < 100
+            s.update_client(.Convert { event: .Back }, mut cmds)
+            break
+        }
+        s.poll_export(mut cmds)
+        if s.download.handle == 0 { break }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+test "disposable HTTPS native copy downloads honor cancellation, exact response headers and no overwrite" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let idle = ready_example("ready")
+        idle.start_export(1, "ready", "wrong.zip")
+        assert idle.download.handle == 0 && idle.net.conversion.message.ends_with(".m4b.")
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        for job in ["cancel", "race", "lost", "short", "duplicate", "wrong", "weak", "partial", "mixed", "mime",
+            "encoding", "huge", "empty", "expired", "refused", "rotating", "changed", "missing", "redirect", "large"] {
+            let s = ready_example(job)
+            s.net.origin = "https://localhost:$n"
+            let path = "$root/$job.m4b"
+            let cmds = ui.Cmds.new<Msg>()
+            s.start_export(1, job, path)
+            assert s.download.handle != 0 && s.net.conversion.page == .Exporting
+            if job == "rotating" {
+                s.net.get_reading = false
+                s.net.job = .Renew
+                s.net.retry = .Cover
+                s.pump(false)
+                assert s.net.request != 0
+            }
+            if job == "race" { std.sys.Fs.write_atomic(path, std.bytes.of_str("guard"))? }
+            wait_for_save(mut s, job, mut cmds)
+            assert s.download.handle == 0
+            let q = s.net.conversion
+            match job {
+                "cancel" => { assert q.page == .Options && q.message.is_empty() }
+                "race" => { assert q.message.starts_with("That file already exists") }
+                "lost" | "expired" => { assert q.page == .Load }
+                "missing" => { assert q.page == .Verify }
+                "rotating" => {
+                    assert s.net.job == .Renew && s.net.request != 0 && s.net.retry == .NoResume
+                    assert q.page == .Closed && s.books.is_empty() && !s.net.catalog_ready
+                    exchange(mut s)
+                    assert s.online() && s.net.tokens.refreshToken == "rotated" && s.net.job == .Idle
+                    assert s.books.is_empty() && s.net.conversion.page == .Closed && s.download.handle == 0
+                }
+                "refused" => {
+                    assert q.page == .Closed && !s.net.catalog_ready && s.settings == .Appearance && s.books.is_empty()
+                    s.schedule()
+                    assert s.net.job != .Conversion
+                }
+                "changed" => { assert !s.online() && s.settings == .Account && q.page == .Closed }
+                "large" => { assert q.page == .Options && q.message == "Copy saved." }
+                _ => { assert q.page == .Options && q.message.starts_with("Couldn’t finish saving") }
+            }
+        }
+    }
+}
+
+test "Cancel returns to the same Save as button on a short book or Activity screen" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for activity in [false, true] {
+            let s = ready_example("done")
+            s.net.conversion.section = 1
+            if activity {
+                s.current = .None
+                s.settings = .Jobs
+                s.panel = .None
+                s.net.conversion.job = "done"
+                let _ = s.net.conversion.sections.remove(0)?
+                s.net.conversion.section = 0
+            }
+            let id = copy_save_id(s.net.conversion)
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(320.0, 400.0)
+            let shell = ui.FakeShell {}
+            let root = ui.key("window").child("page").child("conversion")
+            let cmds = ui.Cmds.new<Msg>()
+            s.net.conversion.page = .Exporting
+            s.form_target(root.child("Cancel"), mut cmds)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, root.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.conversion.page == .Options
+            expect_in_view(scene, root, id)
+            scene.close()
         }
     }
 }

@@ -165,3 +165,85 @@ int32_t ph_pick(char *out, size_t cap) {
     return result;
 }
 #endif
+
+// The suggested name is one short, sanitized component. The export worker
+// checks again at publication that the chosen file does not already exist.
+static int choose_save(const char *name, char *out, size_t cap) {
+#ifdef _WIN32
+    WCHAR path[32768];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, path, 32768)) return -1;
+    OPENFILENAMEW picker = {0};
+    picker.lStructSize = sizeof picker;
+    picker.hwndOwner = GetActiveWindow();
+    picker.lpstrFile = path;
+    picker.nMaxFile = 32768;
+    picker.lpstrTitle = L"Save a copy";
+    WCHAR extension[16];
+    const WCHAR *suffix = wcsrchr(path,L'.');
+    if (!suffix || wcslen(suffix) >= 16) return -1;
+    wcscpy(extension, suffix+1);
+    picker.lpstrDefExt = extension;
+    picker.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_NOTESTFILECREATE;
+    if (!GetSaveFileNameW(&picker)) return CommDlgExtendedError() ? -1 : 0;
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, out, (int)cap, NULL, NULL);
+    return n > 0 ? n : -1;
+#elif defined(__APPLE__)
+    id pool = SEND(id, objc_getClass("NSAutoreleasePool"), "new");
+    id panel = SEND(id, objc_getClass("NSSavePanel"), "savePanel");
+    id suggestion = ((id (*)(id,SEL,const char *))objc_msgSend)(
+        (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), name);
+    int result = -1;
+    if (panel && suggestion) {
+        ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setNameFieldStringValue:"),suggestion);
+        result = 0;
+        if (SEND(long, panel, "runModal") == 1) {
+            id url = SEND(id, panel, "URL");
+            size_t used = 0;
+            result = SEND(BOOL, url, "isFileURL") &&
+                add_path(out, cap, &used, SEND(const char *, url, "fileSystemRepresentation")) ? (int)used : -1;
+        }
+    }
+    SEND(void, pool, "drain");
+    return result;
+#else
+    static void *gtk;
+    if (!gtk) gtk = dlopen("libgtk-3.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (!gtk) return -1;
+    GTK(int, gtk_init_check, (int *, char ***));
+    GTK(void *, gtk_file_chooser_native_new, (const char *, void *, int, const char *, const char *));
+    GTK(void, gtk_file_chooser_set_current_name, (void *, const char *));
+    GTK(int, gtk_native_dialog_run, (void *));
+    GTK(void, gtk_native_dialog_destroy, (void *));
+    GTK(char *, gtk_file_chooser_get_filename, (void *));
+    GTK(void, g_object_unref, (void *));
+    GTK(void, g_free, (void *));
+    GTK(void *, gdk_display_get_default, (void));
+    GTK(void, gdk_display_flush, (void *));
+    GTK(int, g_main_context_iteration, (void *, int));
+    if (!gtk_init_check(NULL, NULL)) return -1;
+    void *picker = gtk_file_chooser_native_new("Save a copy", NULL, 1, "Save", "Cancel");
+    if (!picker) return -1;
+    gtk_file_chooser_set_current_name(picker, name);
+    int result = 0;
+    if (gtk_native_dialog_run(picker) == -3) {
+        char *file = gtk_file_chooser_get_filename(picker);
+        size_t used = 0;
+        result = add_path(out, cap, &used, file) ? (int)used : -1;
+        g_free(file);
+    }
+    gtk_native_dialog_destroy(picker);
+    g_object_unref(picker);
+    for (int i=0; i<64 && g_main_context_iteration(NULL, 0); ++i) {}
+    gdk_display_flush(gdk_display_get_default());
+    return result;
+#endif
+}
+
+int32_t ph_save_as(const char *name, size_t n, char *out, size_t cap) {
+    char suggested[256];
+    if (!n || n >= sizeof suggested || !memchr(name, '.', n) || memchr(name, 0, n) ||
+        memchr(name,'/',n) || memchr(name,'\\',n)) return -1;
+    memcpy(suggested, name, n);
+    suggested[n] = 0;
+    return choose_save(suggested, out, cap);
+}

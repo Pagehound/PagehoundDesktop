@@ -131,6 +131,17 @@ python3 tools/catalog-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir
 mkdir "$dir/m4b" "$dir/mp3" "$dir/opus"
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound audio conversion' --timeout 110
+python3 - "$dir" <<'VERIFY'
+import json, pathlib, subprocess, sys, zipfile
+root = pathlib.Path(sys.argv[1])
+audio = subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", root / "m4b/copy.m4b"])
+assert any(s["codec_type"] == "audio" for s in json.loads(audio)["streams"])
+for kind in ("mp3", "opus"):
+    with zipfile.ZipFile(root / kind / "copy.zip") as archive:
+        assert archive.testzip() is None
+        assert len(archive.namelist()) == 2 and all(x.endswith("." + kind) for x in archive.namelist()), archive.namelist()
+assert not list(root.glob("*/.pagehound-*.part"))
+VERIFY
 # Run last. These clients intentionally split, rejoin and rename the seeded work.
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound edition management' --timeout 90

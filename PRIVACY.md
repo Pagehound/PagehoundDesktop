@@ -28,6 +28,8 @@ Searches and filters run on your computer. Desktop sends your reading and listen
 
 Before sending a position, Desktop writes the pending change to your user account’s Pagehound data folder. This record includes edition identifiers, revisions, the position, a request ID and any choice to move the other edition. If you resolve a listening conflict, return to a previous place, mark a book finished, reset or undo a change, this record can also include the action, the other session’s identifier and the places you confirmed. It contains no password, token, book text or recording. A confirmed save clears the record. An unconfirmed save can survive quitting or signing out so Desktop can retry it when you sign back in to the same account. Desktop asks before retrying a position or progress change from an earlier session.
 
+When you choose Save as, Desktop downloads the converted audiobook to the folder you select. It writes a temporary file there while saving. A crash may leave a partial file. Saved files stay on your computer when you sign out or remove the copy from the server. Anyone with access to those files can open them.
+
 Desktop sends your switching, highlighting and completion preferences to your server when you save them. Account settings can show library totals, private storage usage and the number of other sessions. Confirming sign-out of other sessions sends the server a reference to the group of sessions you reviewed.
 
 Desktop sends ratings, changes to how you switch formats, bookmarks and private notes to your Pagehound server. Notes are personal to your account. Like other library data, they can be visible to the server operator.

@@ -43,7 +43,7 @@ Use **Filters** to view Private or a shared library. A lock beside an ebook or a
 
 Choose **••• → Read Along analysis** to match narration with text. Depending on your permissions, you can start analysis or request it for a shared book. Open **Settings → Activity** to check progress. Choose a job to see its controls.
 
-With download and conversion permissions, choose **••• → Convert audio** on an audiobook. The server can make an M4B copy or, for books with multiple chapters, a ZIP of MP3 or Opus files. Check progress in **Settings → Activity**. You can remove a finished copy from the book. Use the web client to download it.
+With download and conversion permissions, choose **••• → Convert audio** on an audiobook. The server can make an M4B copy or, for books with multiple chapters, a ZIP of MP3 or Opus files. Check progress in **Settings → Activity**. Open a finished copy in Activity or on the book and choose **Save as…**. Removing a copy from the server leaves your saved file in place.
 
 In **Settings → Reading and listening**, choose what happens when you switch formats, highlight the narrated paragraph or mark the ebook read when you finish listening. Theme and Style sync separately.
 

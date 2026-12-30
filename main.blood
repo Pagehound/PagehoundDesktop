@@ -169,6 +169,7 @@ struct State {
     local_files: Vec<u64> = []
     from_login: bool = false
     net: Connection = Connection {}
+    download: Download = Download {}
     artwork: Artwork = Artwork {}
     fans: Fans = Fans {}
     login: LoginStore = LoginStore {}
@@ -257,7 +258,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
+    if s.download.handle != 0 || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
@@ -549,6 +550,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         let app = ui.app.Runner.open<u8, Msg>()
         defer app.close()
         defer HTTPS.drop(state.net.request)
+        defer HTTPS.drop(state.download.handle)
         defer state.stop_stream()
         defer Audio.close(state.player.device)
         shell(state, mut app.sh)
@@ -592,6 +594,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        state.cancel_download()
         state.close_login()
         if !state.online() && state.local.loaded {
             state.finish_stream()

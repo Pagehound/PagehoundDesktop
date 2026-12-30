@@ -47,7 +47,7 @@ struct StartCopy { area: str = "convert", id: str, action: str = "start", revisi
 struct ControlCopy { area: str, id: str, action: str, values: AudioTarget }
 
 @derive(Copy, Eq)
-enum CopyPage { Closed, Load, Verify, Options, Review, Saving, Done, Error }
+enum CopyPage { Closed, Load, Verify, Exporting, Options, Review, Saving, Done, Error }
 
 struct Conversion {
     page: CopyPage = .Closed

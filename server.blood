@@ -3,6 +3,10 @@ namespace pagehound_desktop
 extern service HTTPS {
     fn vault_start(operation: i32, data: [u8]) -> i32 = "ph_vault_start"
     fn vault_finish(mut out: [u8]) -> i32 = "ph_vault_finish"
+    fn save_as(name: [u8], mut out: [u8]) -> i32 = "ph_save_as"
+    fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
+    fn export_progress(handle: u64) -> i32 = "ph_export_progress"
+    fn publish(handle: u64) -> i32 = "ph_publish"
     fn pick(mut out: [u8]) -> i32 = "ph_pick"
     fn open_file(path: [u8]) -> u64 = "ph_open_file"
     fn file_size(handle: u64) -> u64 = "ph_file_size"

@@ -45,11 +45,11 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] AUTH-02 · [Sign-in tests](../login_tests.blood) cover address entry, restore cancellation and sign-out with pending changes. A [seven-second outage](../tools/test-login) checks catalog retries and logout after token expiry.
 - [x] AUTH-03 · [Activity tests](../session_use_tests.blood) cover input, focus, renewal, sleep and closing. [Disposable playback checks](../stream_tests.blood) verify which ranges count toward recent use.
 - [x] PREF-01 · [Account tests](../personal_tests.blood) verify switching, highlighting, finish defaults, storage and library totals, and revoking other sessions. Linux checks covered a stale session count, drafts and confirmation at 320–1440 px.
-- [ ] MGMT-01 · [Activity and analysis](../analysis_tests.blood) cover active jobs, retry, pause, cancel, requests and expired results. [Conversion tests](../conversion_tests.blood) check server choices, job controls and removal for three output formats. Verify successful speech processing, approval and downloading ready copies.
+- [ ] MGMT-01 · [Activity and analysis](../analysis_tests.blood) cover active jobs, retry, pause, cancel, requests and expired results. [Conversion tests](../conversion_tests.blood) check server choices, job controls and removal for three output formats. [Save As tests](../tools/test-server) validate M4B and both chapter archives. Verify successful speech processing and approval.
 - [x] MGMT-03 · [Manage editions](../edition_views.blood) matches an ebook and audiobook, separates them and edits metadata. [Tests](../curation_tests.blood) cover permissions, recovery and keyboard review. Two clients on a disposable server verified the split, join, six edited fields and a stale save that kept the newer title.
-- [ ] NET-02 · Use native file, folder and save dialogs on all targets.
+- [ ] NET-02 · Native file and save dialogs use GTK, AppKit and Windows common dialogs. Verify Save As on macOS and Windows and add folder selection.
 - [ ] MGMT-02 · Cover permitted administration, invitation, theme, matching, portrait, artwork, conversion and EPUB inspection workflows.
-- [ ] MGMT-04 · Upload, preview, cancel and recover interrupted transfers. Export original and converted files explicitly.
+- [ ] MGMT-04 · Upload, preview, cancel and recover interrupted transfers. [Converted file exports](../download.blood) support cancellation and never replace the destination. Add original file exports.
 - [ ] OFFLINE-01 · Verify automatic and manual downloads, storage limits, checksums, offline lease expiry and sign-out cleanup.
 - [ ] OFFLINE-02 · Compare device and server positions after reconnecting. Keep the chosen place for the correct account.
 - [x] OFFLINE-03 · Bound the account artwork cache and invalidate changed or revoked items.
