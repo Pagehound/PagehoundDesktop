@@ -1,110 +1,33 @@
-// Minimal libmpv v2 client/stream ABI. Only the block requested by the
-// decoder crosses this boundary. Blood owns HTTPS, authorization and timing.
+// Pagehound's native audiobook adapter. Decoders have no URL protocols.
+// Blood supplies one verified block at a time and owns the playback session.
 #define SDL_MAIN_HANDLED
-#if __has_include(<SDL2/SDL.h>)
 #include <SDL2/SDL.h>
-#else
-#include <SDL.h>
-#endif
-#include <stdint.h>
-#include <stdio.h>
-#include <locale.h>
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
+#include <libavutil/opt.h>
+#include <math.h>
 #include <string.h>
 
-typedef struct mpv_handle MPV;
-typedef struct {
-    void *cookie;
-    int64_t (*read)(void *, char *, uint64_t);
-    int64_t (*seek)(void *, int64_t);
-    int64_t (*size)(void *);
-    void (*close)(void *);
-    void (*cancel)(void *);
-} IO;
-typedef struct { int id, error; uint64_t tag; void *data; } Event;
-typedef struct { const char *name; int format; void *data; } Property;
-typedef struct {
-    unsigned long (*version)(void);
-    MPV *(*create)(void);
-    int (*option)(MPV *, const char *, const char *);
-    int (*init)(MPV *);
-    int (*add)(MPV *, const char *, void *, int (*)(void *, char *, IO *));
-    int (*observe)(MPV *, uint64_t, const char *, int);
-    int (*command)(MPV *, uint64_t, const char **);
-    Event *(*event)(MPV *, double);
-    void (*destroy)(MPV *);
-} API;
-static API api;
-static void *library;
-
-// Called on the application thread only. Keep the module resident while
-// worker threads can be shutting down. Never look for a DLL in the cwd.
 #ifdef _WIN32
-#include <windows.h>
-static void *load_player(void) {
-    return (void *)LoadLibraryExW(L"libmpv-2.dll", NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
-                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
-}
+#define API __declspec(dllexport)
 #else
-static void *load_player(void) {
-#ifdef __APPLE__
-    const char *names[] = { "@executable_path/../Frameworks/libmpv.2.dylib",
-        "/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib", NULL };
-#else
-    const char *names[] = { "libmpv.so.2", NULL };
+#define API __attribute__((visibility("default")))
 #endif
-    for (int i=0; names[i]; ++i) {
-        void *lib = SDL_LoadObject(names[i]);
-        if (lib) return lib;
-    }
-    return NULL;
-}
-#endif
-int32_t ph_stream_available(void) {
-    static int checked, ready;
-    if (checked) return ready;
-    checked = 1;
-    // libmpv and its numeric options require the C radix. Set once on startup.
-    if (!setlocale(LC_NUMERIC, "C")) return 0;
-    library = load_player();
-    if (!library) return 0;
-#define RESOLVE(field, symbol) do { \
-    void *ptr = SDL_LoadFunction(library, "mpv_" #symbol); \
-    if (!ptr) return 0; \
-    memcpy(&api.field, &ptr, sizeof ptr); \
-} while (0)
-    RESOLVE(version, client_api_version);
-    if ((api.version() >> 16) != 2) return 0;
-    RESOLVE(create, create);
-    RESOLVE(option, set_option_string);
-    RESOLVE(init, initialize);
-    RESOLVE(add, stream_cb_add_ro);
-    RESOLVE(observe, observe_property);
-    RESOLVE(command, command_async);
-    RESOLVE(event, wait_event);
-    RESOLVE(destroy, terminate_destroy);
-#undef RESOLVE
-    ready = 1;
-    return 1;
-}
-
+static const char *const formats[] = {"mp3", "mov", "ogg", "flac", "wav", "aac"};
 typedef struct {
-    MPV *player;
     SDL_mutex *mutex;
     SDL_cond *available;
-    uint64_t size, cursor, start, count, wanted;
-    int waiting, cancelled, opened, running, end, tail;
-    double seconds, duration;
+    SDL_Thread *worker;
+    SDL_AudioDeviceID device;
+    int codec, waiting, cancelled, end, tail;
+    uint64_t size, cursor, start, count, wanted, queued;
+    double offset, duration, speed;
     unsigned char bytes[262144];
 } Stream;
 
-static void cancel(void *user) {
-    Stream *s = user;
-    SDL_LockMutex(s->mutex);
-    s->cancelled = 1;
-    SDL_CondBroadcast(s->available);
-    SDL_UnlockMutex(s->mutex);
-}
-static int64_t read_block(void *user, char *out, uint64_t n) {
+static int read_block(void *user, uint8_t *out, int n) {
     Stream *s = user;
     SDL_LockMutex(s->mutex);
     while (!s->cancelled && s->cursor < s->size &&
@@ -113,87 +36,262 @@ static int64_t read_block(void *user, char *out, uint64_t n) {
         s->wanted = s->cursor;
         SDL_CondWait(s->available, s->mutex);
     }
-    int64_t result = -1;
-    if (!s->cancelled) {
-        if (s->cursor == s->size) result = 0;
-        else {
-            uint64_t offset = s->cursor - s->start;
-            if (n > s->count - offset) n = s->count - offset;
-            memcpy(out, s->bytes + offset, n);
-            s->cursor += n;
-            if (n && s->cursor == s->size) s->tail = 1;
-            result = (int64_t)n;
-        }
+    if (s->cancelled) n = AVERROR_EXIT;
+    else if (s->cursor == s->size) n = AVERROR_EOF;
+    else {
+        uint64_t offset = s->cursor - s->start;
+        if ((uint64_t)n > s->count - offset) n = (int)(s->count - offset);
+        memcpy(out, s->bytes + offset, n);
+        s->cursor += n;
+        if (s->cursor == s->size) s->tail = 1;
     }
     SDL_UnlockMutex(s->mutex);
-    return result;
+    return n;
 }
-static int64_t seek_block(void *user, int64_t pos) {
+
+static int64_t seek_block(void *user, int64_t pos, int whence) {
     Stream *s = user;
-    if (pos < 0 || (uint64_t)pos > s->size) return -1;
-    SDL_LockMutex(s->mutex);
-    if ((uint64_t)pos < s->size) s->tail = 0;
-    s->cursor = (uint64_t)pos;
-    SDL_UnlockMutex(s->mutex);
-    return pos;
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return (int64_t)s->size;
+    if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) return -1;
+    int64_t base = whence == SEEK_SET ? 0 : (int64_t)(whence == SEEK_CUR ? s->cursor : s->size);
+    if (pos < -base || pos > (int64_t)s->size - base) return -1;
+    s->cursor = base + pos;
+    if (s->cursor < s->size) s->tail = 0;
+    return (int64_t)s->cursor;
 }
-static int64_t media_size(void *user) { return (int64_t)((Stream *)user)->size; }
-static void closed(void *user) { (void)user; }
-static int open_stream(void *user, char *uri, IO *io) {
-    Stream *s = user;
-    if (strcmp(uri, "pagehound://track") || s->opened) return -1;
-    s->opened = 1;
-    *io = (IO){ s, read_block, seek_block, media_size, closed, cancel };
+
+typedef struct {
+    AVIOContext *io;
+    AVFormatContext *file;
+    AVCodecContext *decoder;
+    AVFilterGraph *graph;
+    AVFilterContext *src, *sink;
+    AVFrame *input, *output;
+    AVPacket *packet;
+    AVRational timebase;
+    int64_t origin, samples;
+    double position;
+} Reader;
+
+static void dispose(Reader *r) {
+    avfilter_graph_free(&r->graph);
+    av_packet_free(&r->packet);
+    av_frame_free(&r->input);
+    av_frame_free(&r->output);
+    avcodec_free_context(&r->decoder);
+    avformat_close_input(&r->file);
+    if (r->io) av_freep(&r->io->buffer);
+    avio_context_free(&r->io);
+}
+
+static int open_input(Reader *r, int codec, void *user, int (*read_fn)(void *,uint8_t *,int),
+                      int64_t (*seek_fn)(void *,int64_t,int)) {
+    if (codec < 0 || codec >= 6) return -1;
+    av_log_set_level(AV_LOG_QUIET);
+    const AVInputFormat *fmt = av_find_input_format(formats[codec]);
+    AVFormatContext *f = r->file = avformat_alloc_context();
+    if (!f || !fmt) return -1;
+    uint8_t *buf = av_malloc(32768);
+    if (!buf) return -1;
+    r->io = avio_alloc_context(buf, 32768, 0, user, read_fn, NULL, seek_fn);
+    if (!r->io) { av_free(buf); return -1; }
+    f->pb = r->io;
+    f->flags |= AVFMT_FLAG_CUSTOM_IO;
+    f->max_streams = 32;
+    f->probesize = 65536;
+    f->max_analyze_duration = 300000;
+    if (avformat_open_input(&r->file, NULL, fmt, NULL) < 0 ||
+        avformat_find_stream_info(f, NULL) < 0) return -1;
+    return av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+}
+
+static int append(Reader *r, AVFilterContext **last, const char *name, const char *options) {
+    AVFilterContext *next;
+    const AVFilter *filter = avfilter_get_by_name(name);
+    if (!filter || avfilter_graph_create_filter(&next, filter, NULL, options, NULL, r->graph) < 0 ||
+        (*last && avfilter_link(*last, 0, next, 0) < 0)) return -1;
+    *last = next;
     return 0;
 }
 
-void ph_stream_close(uint64_t id) {
+// Resample and change tempo without transposing the narration.
+static int configure(Reader *r, AVFrame *frame, double speed) {
+    char layout[128], options[320];
+    const char *fmt = av_get_sample_fmt_name(frame->format);
+    if (!fmt || frame->ch_layout.nb_channels < 1 || frame->ch_layout.nb_channels > 8) return -1;
+    if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&frame->ch_layout, frame->ch_layout.nb_channels);
+    int len = av_channel_layout_describe(&frame->ch_layout, layout, sizeof layout);
+    if (len < 0 || len >= (int)sizeof layout) return -1;
+    snprintf(options, sizeof options, "time_base=1/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
+             frame->sample_rate, frame->sample_rate, fmt, layout);
+    r->graph = avfilter_graph_alloc();
+    if (!r->graph) return -1;
+    r->graph->nb_threads = 1;
+    AVFilterContext *last = NULL;
+    if (append(r, &last, "abuffer", options)) return -1;
+    r->src = last;
+    if (speed > 2) {
+        if (append(r, &last, "atempo", "2")) return -1;
+        speed /= 2;
+    }
+    if (speed != 1) {
+        int n = (int)(speed * 1000 + 0.5);
+        snprintf(options, sizeof options, "%d.%03d", n/1000, n%1000);
+        if (append(r, &last, "atempo", options)) return -1;
+    }
+    if (append(r, &last, "aformat", "sample_fmts=s16:sample_rates=48000:channel_layouts=stereo") ||
+        append(r, &last, "abuffersink", NULL)) return -1;
+    r->sink = last;
+    return avfilter_graph_config(r->graph, NULL);
+}
+
+static int cancelled(Stream *s) {
+    SDL_LockMutex(s->mutex);
+    int stop = s->cancelled;
+    SDL_UnlockMutex(s->mutex);
+    return stop;
+}
+static int output(Reader *r, Stream *s, AVFrame *input) {
+    if (av_buffersrc_add_frame_flags(r->src, input, 0) < 0) return -1;
+    for (;;) {
+        int ret = av_buffersink_get_frame(r->sink, r->output);
+        if (ret == (input ? AVERROR(EAGAIN) : AVERROR_EOF)) return 0;
+        if (ret < 0) return -1;
+        while (SDL_GetQueuedAudioSize(s->device) > 96000) {
+            if (cancelled(s)) return -1;
+            SDL_Delay(5);
+        }
+        uint32_t bytes = (uint32_t)r->output->nb_samples * 4;
+        SDL_LockMutex(s->mutex);
+        int ok = !s->cancelled && SDL_QueueAudio(s->device, r->output->data[0], bytes) == 0;
+        if (ok) s->queued += bytes;
+        SDL_UnlockMutex(s->mutex);
+        av_frame_unref(r->output);
+        if (!ok) return -1;
+    }
+}
+
+static int decode(Reader *r, Stream *s, AVPacket *packet) {
+    if (avcodec_send_packet(r->decoder, packet) < 0) return -1;
+    AVFrame *f = r->input;
+    for (;;) {
+        int ret = avcodec_receive_frame(r->decoder, f);
+        if (ret == (packet ? AVERROR(EAGAIN) : AVERROR_EOF)) return 0;
+        if (ret < 0 || f->sample_rate <= 0 || cancelled(s)) return -1;
+        if (f->best_effort_timestamp != AV_NOPTS_VALUE)
+            r->position = ((double)f->best_effort_timestamp - r->origin) * av_q2d(r->timebase);
+        double skip = (s->offset - r->position) * f->sample_rate;
+        r->position += (double)f->nb_samples / f->sample_rate;
+        if (skip < f->nb_samples) {
+            if (!r->graph && configure(r, f, s->speed) < 0) return -1;
+            if (skip >= 1) {
+                int planes = av_sample_fmt_is_planar(f->format) ? f->ch_layout.nb_channels : 1;
+                int step = av_get_bytes_per_sample(f->format) * (planes == 1 ? f->ch_layout.nb_channels : 1);
+                for (int i = 0; i < planes; ++i) f->extended_data[i] += (int)skip * step;
+                f->nb_samples -= (int)skip;
+            }
+            f->pts = r->samples;
+            r->samples += f->nb_samples;
+            if (output(r, s, f)) return -1;
+        }
+        av_frame_unref(f);
+    }
+}
+
+static int play(Reader *r, Stream *s) {
+    int index = open_input(r, s->codec, s, read_block, seek_block);
+    if (index < 0) return -1;
+    AVStream *stream = r->file->streams[index];
+    const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
+    r->decoder = avcodec_alloc_context3(codec);
+    r->input = av_frame_alloc();
+    r->output = av_frame_alloc();
+    r->packet = av_packet_alloc();
+    if (!codec || !r->decoder || !r->input || !r->output || !r->packet ||
+        avcodec_parameters_to_context(r->decoder, stream->codecpar) < 0) return -1;
+    r->decoder->thread_count = 1;
+    r->decoder->pkt_timebase = r->timebase = stream->time_base;
+    if (avcodec_open2(r->decoder, codec, NULL) < 0) return -1;
+    r->origin = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+    if (s->offset > 0.25) {
+        int64_t at = av_rescale_q((int64_t)((s->offset - 0.25)*AV_TIME_BASE), AV_TIME_BASE_Q, r->timebase);
+        if (at < 0 || r->origin > INT64_MAX - at ||
+            av_seek_frame(r->file, index, r->origin + at, AVSEEK_FLAG_BACKWARD) < 0) return -1;
+        avcodec_flush_buffers(r->decoder);
+        r->position = s->offset - 0.25;
+    }
+    int rc;
+    while (!cancelled(s) && (rc = av_read_frame(r->file, r->packet)) >= 0) {
+        if (r->packet->stream_index == index && decode(r, s, r->packet)) return -1;
+        av_packet_unref(r->packet);
+    }
+    if (cancelled(s) || rc != AVERROR_EOF || decode(r, s, NULL)) return -1;
+    return r->graph ? output(r, s, NULL) : 0;
+}
+
+static int SDLCALL worker(void *user) {
+    Stream *s = user;
+    Reader r = {0};
+    int rc = play(&r, s);
+    dispose(&r);
+    SDL_LockMutex(s->mutex);
+    double played = s->offset + s->queued * s->speed / 192000.0;
+    // A headerless VBR file can outlast or undershoot the server estimate.
+    int complete = s->queued ? (s->tail || played + 0.75 >= s->duration) : s->offset + 0.10 >= s->duration;
+    s->end = !rc && complete ? -3 : -2;
+    SDL_UnlockMutex(s->mutex);
+    return 0;
+}
+
+API int32_t ph_stream_available(void) { return 1; }
+API void ph_stream_close(uint64_t id) {
     Stream *s = (Stream *)(uintptr_t)id;
     if (!s) return;
-    if (s->mutex && s->available) cancel(s);
-    if (s->player) api.destroy(s->player);
+    if (s->worker) {
+        SDL_LockMutex(s->mutex);
+        s->cancelled = 1;
+        SDL_CondBroadcast(s->available);
+        SDL_UnlockMutex(s->mutex);
+        SDL_WaitThread(s->worker, NULL);
+    }
+    if (s->device) SDL_CloseAudioDevice(s->device);
     if (s->available) SDL_DestroyCond(s->available);
     if (s->mutex) SDL_DestroyMutex(s->mutex);
     SDL_memset(s->bytes, 0, sizeof s->bytes);
     SDL_free(s);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent) {
-    const char *formats[] = {"mp3", "mov", "ogg", "flac", "wav", "aac"};
-    if (codec < 0 || codec >= 6 || !size || size > INT64_MAX || !ph_stream_available()) return 0;
+API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent) {
+    if (codec < 0 || codec >= 6 || !size || size > INT64_MAX ||
+        !(start >= 0 && start <= duration && duration < 1e9 && speed >= 0.5 && speed <= 4)) return 0;
+    SDL_SetMainReady();
+    if (silent && !SDL_SetHintWithPriority("SDL_AUDIODRIVER", "dummy", SDL_HINT_OVERRIDE)) return 0;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
     Stream *s = SDL_calloc(1, sizeof *s);
-    if (!s) return 0;
+    if (!s) { SDL_QuitSubSystem(SDL_INIT_AUDIO); return 0; }
     s->size = size;
-    s->seconds = start;
+    s->offset = start;
     s->duration = duration;
+    s->speed = speed;
+    s->codec = codec;
     s->mutex = SDL_CreateMutex();
     s->available = SDL_CreateCond();
-    MPV *m = s->player = api.create();
-    if (!m || !s->mutex || !s->available) goto fail;
-#define SET(k,v) do { if (api.option(m, k, v) < 0) goto fail; } while (0)
-    SET("config","no"); SET("load-scripts","no"); SET("ytdl","no");
-    SET("terminal","no"); SET("video","no"); SET("audio-display","no");
-    SET("sub-auto","no"); SET("audio-file-auto","no"); SET("autoload-files","no");
-    SET("cache","no"); SET("demuxer-max-bytes","2097152"); SET("demuxer-readahead-secs","3");
-    SET("demuxer","+lavf"); SET("demuxer-lavf-format",formats[codec]);
-    SET("demuxer-lavf-o","protocol_whitelist=pagehound");
-    SET("audio-pitch-correction","yes");
-    if (silent) SET("ao","null");
-    char value[64];
-    SDL_snprintf(value,sizeof value,"%.6f", start); SET("start",value);
-    SDL_snprintf(value,sizeof value,"%.2f", speed); SET("speed",value);
-#undef SET
-    if (api.init(m) < 0 || api.add(m, "pagehound", s, open_stream) < 0 ||
-        api.observe(m, 1, "time-pos", 5) < 0) goto fail;
-    const char *args[] = { "loadfile", "pagehound://track", NULL };
-    if (api.command(m, 2, args) < 0) goto fail;
-    return (uintptr_t)s;
+    SDL_AudioSpec spec = { .freq=48000, .format=AUDIO_S16SYS, .channels=2, .samples=512 };
+    if (!s->mutex || !s->available || (silent && (!SDL_GetCurrentAudioDriver() ||
+        strcmp(SDL_GetCurrentAudioDriver(), "dummy")))) goto fail;
+    s->device = SDL_OpenAudioDevice(NULL, 0, &spec, NULL, 0);
+    if (!s->device) goto fail;
+    SDL_PauseAudioDevice(s->device, 0);
+    s->worker = SDL_CreateThread(worker, "audiobook", s);
+    if (s->worker) return (uintptr_t)s;
 fail:
     ph_stream_close((uintptr_t)s);
     return 0;
 }
-
-int64_t ph_stream_wanted(uint64_t id) {
+API int64_t ph_stream_wanted(uint64_t id) {
     Stream *s = (Stream *)(uintptr_t)id;
     SDL_LockMutex(s->mutex);
     int64_t result = s->waiting && !s->cancelled ? (int64_t)s->wanted : -1;
@@ -201,7 +299,7 @@ int64_t ph_stream_wanted(uint64_t id) {
     return result;
 }
 
-void ph_stream_feed(uint64_t id, uint64_t at, const unsigned char *buf, size_t n) {
+API void ph_stream_feed(uint64_t id, uint64_t at, const unsigned char *buf, size_t n) {
     Stream *s = (Stream *)(uintptr_t)id;
     SDL_LockMutex(s->mutex);
     if (s->waiting && s->wanted == at && !s->cancelled && n && n <= sizeof s->bytes && n <= s->size - at) {
@@ -214,30 +312,14 @@ void ph_stream_feed(uint64_t id, uint64_t at, const unsigned char *buf, size_t n
     SDL_UnlockMutex(s->mutex);
 }
 
-// -1 loading, -2 failure, -3 genuine EOF. Never report an initial seek as
-// playback or infer completion from an empty network buffer.
-double ph_stream_clock(uint64_t id) {
+// A stalled download cannot advance this clock. EOF waits for the device.
+API double ph_stream_clock(uint64_t id) {
     Stream *s = (Stream *)(uintptr_t)id;
-    Event *e;
-    while ((e = api.event(s->player, 0))->id) {
-        if (e->id == 21) s->running = 1; // MPV_EVENT_PLAYBACK_RESTART
-        if (e->id == 22 && e->data) {
-            Property *p = e->data;
-            if (s->running && p->format == 5 && p->data) s->seconds = *(double *)p->data;
-        }
-        if (e->id == 7) { // MPV_EVENT_END_FILE, first field is reason
-            // A truncated stream is not completion. A very late start
-            // inside encoder padding can reach EOF before playback starts.
-            int at_end = s->seconds + (s->running ? 0.75 : 0.10) >= s->duration;
-            // Headerless VBR MP3 duration may be a bitrate estimate.
-            // A clean decoder EOF after consuming the verified final byte
-            // also closes a playing track, even when its estimate is long.
-            SDL_LockMutex(s->mutex);
-            int consumed = s->tail && !s->cancelled;
-            SDL_UnlockMutex(s->mutex);
-            s->end = (at_end || (s->running && consumed)) && e->data && *(int *)e->data == 0 ? -3 : -2;
-        }
-        if (e->id == 5 && e->error < 0) s->end = -2;
-    }
-    return s->end ? s->end : s->running ? s->seconds : -1;
+    SDL_LockMutex(s->mutex);
+    uint32_t pending = SDL_GetQueuedAudioSize(s->device);
+    uint64_t played = s->queued - pending;
+    double time = s->end && !pending ? s->end :
+        played ? s->offset + played * s->speed / 192000.0 : -1;
+    SDL_UnlockMutex(s->mutex);
+    return time;
 }

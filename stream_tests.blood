@@ -59,7 +59,7 @@ priv fn cross_tracks(mut s: State, i: u64) needs { Media, HTTPS, std.sys.Clock, 
     assert to_frame(s.books[i].editions[0].saved().seconds) == s.books[i].frame
 }
 
-// Only invoked inside tools/test-server. libmpv uses the silent null sink.
+// Only invoked inside tools/test-server. SDL uses the silent test device.
 fn server_audio(mut s: State, download: bool) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     assert Media.available() != 0
     s.decoder = true

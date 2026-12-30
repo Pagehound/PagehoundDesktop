@@ -26,6 +26,15 @@ if [ ! -f "$sdk/SDL2-2.32.10-LICENSE.txt" ] || [ ! -f "$sdk/lib/$lib" ]; then
 fi
 for arch in arm64 x86_64; do lipo "$sdk/lib/$lib" -verify_arch "$arch"; done
 export BLOOD_CC="$PWD/tools/macos-clang" MACOSX_DEPLOYMENT_TARGET=15.0
+audio=libPagehoundAudio.dylib
+for arch in arm64 x86_64; do
+    cpu=$arch
+    if [ "$arch" = arm64 ]; then cpu=aarch64; fi
+    tools/build-audio "$out/ff-$arch" --arch="$cpu" --cc=clang --target-os=darwin --enable-cross-compile \
+        --extra-cflags="-arch $arch" --extra-ldflags="-arch $arch" --disable-asm --disable-audiotoolbox --disable-videotoolbox
+    CC=clang tools/audio-library "$out/ff-$arch" "$sdk" "$work/$arch.dylib" -arch "$arch" -Wl,-exported_symbol,'_ph_*'
+done
+lipo -create "$work/arm64.dylib" "$work/x86_64.dylib" -output "$sdk/lib/$audio"
 blood pkg fetch
 blood --frozen check
 blood --frozen test
@@ -50,16 +59,18 @@ done
 iconutil -c icns "$work/Pagehound.iconset" -o "$resources/Pagehound.icns"
 cp -R assets fixtures "$resources"
 cp LICENSE NOTICE PRIVACY.md "$sdk/SDL2-2.32.10-LICENSE.txt" "$resources"
-cp "$sdk/lib/$lib" "$contents/Frameworks"
+cp "$sdk/lib/$lib" "$sdk/lib/$audio" "$contents/Frameworks"
+tools/release/audio-source "$out/ff-arm64" "$resources"
 lipo -create "$work/arm64" "$work/x86_64" -output "$exe"
 install_name_tool -rpath "$sdk/lib" @executable_path/../Frameworks "$exe"
 # Reject a host-only dependency or a search path into the build machine.
 for arch in arm64 x86_64; do
     lipo "$exe" -verify_arch "$arch"
-    for binary in "$exe" "$contents/Frameworks/$lib"; do
+    for binary in "$exe" "$contents/Frameworks/$lib" "$contents/Frameworks/$audio"; do
         vtool -arch "$arch" -show-build "$binary" | grep -Eq 'minos 15\.0$'
         otool -arch "$arch" -L "$binary" | awk -v sdl="@rpath/$lib" '
             NR == 1 || /^\t\/(System\/Library|usr\/lib)\// { next }
+            $1 == "@rpath/libPagehoundAudio.dylib" { next }
             $1 == sdl { found = 1; next }
             { print "Unexpected dependency", $0; exit 1 }
             END { if (!found) exit 1 }'
@@ -67,7 +78,7 @@ for arch in arm64 x86_64; do
     paths=$(otool -arch "$arch" -l "$exe" "$contents/Frameworks/$lib" | awk '$1 == "path" { print $2 }')
     test "$paths" = @executable_path/../Frameworks
 done
-codesign --force --sign - "$contents/Frameworks/$lib"
+codesign --force --sign - "$contents"/Frameworks/*.dylib
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 if [ -d "$out/Pagehound.app" ]; then mv "$out/Pagehound.app" "$work/previous.app"; fi

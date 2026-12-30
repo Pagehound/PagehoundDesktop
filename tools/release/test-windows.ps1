@@ -22,7 +22,7 @@ foreach ($path in @($shortcut, $key, "$app\assets\pagehound.png", "$app\fixtures
     if (!(Test-Path $path)) { throw "Missing $path" }
 }
 $expected = if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
-foreach ($file in @('Pagehound.exe', 'SDL2.dll')) {
+foreach ($file in @('Pagehound.exe', 'PagehoundAudio.dll', 'SDL2.dll')) {
     $bytes = [IO.File]::ReadAllBytes("$app\$file")
     $offset = [BitConverter]::ToInt32($bytes, 0x3c)
     if ([BitConverter]::ToUInt16($bytes, $offset + 4) -ne $expected) { throw "Wrong architecture for $file" }

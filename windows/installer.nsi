@@ -69,6 +69,8 @@ Section "Uninstall"
     Abort
   Delete "$SMPROGRAMS\Pagehound.lnk"
   DeleteRegKey HKCU "${KEY}"
+  Delete "$INSTDIR\PagehoundAudio.dll"
+  RMDir /r "$INSTDIR\audio-source"
   Delete "$INSTDIR\SDL2.dll"
   Delete "$INSTDIR\Pagehound.ico"
   Delete "$INSTDIR\VCRUNTIME140.dll"

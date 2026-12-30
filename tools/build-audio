@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# A static, audio-only decoder. All input comes through Pagehound's own IO.
+cd "$(dirname "$0")/.." || exit 1
+source tools/release/common.sh
+prefix=$1
+shift
+archive=$(fetch https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac)
+stamp=$(shasum -a 256 "$0" | cut -d' ' -f1)
+[[ ! -f "$prefix/$stamp" ]] || exit 0
+tmp=$(mktemp -d "$work/decoder.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+tar -xJf "$archive" --strip-components=1 -C "$tmp"
+mkdir -p "$prefix"
+cd "$tmp"
+./configure --prefix="$prefix" --disable-everything --disable-programs --disable-doc --disable-debug \
+    --disable-autodetect --disable-network --disable-x86asm --disable-avdevice --disable-swscale \
+    --disable-shared --enable-static --enable-pic --disable-iconv --disable-securetransport \
+    --enable-decoder=mp3float,mp3,aac,aac_fixed,alac,vorbis,opus,flac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f32le \
+    --enable-demuxer=mp3,mov,ogg,flac,wav,aac --enable-parser=mpegaudio,aac,flac,opus,vorbis \
+    --enable-filter=abuffer,abuffersink,aresample,aformat,atempo "$@"
+make -s -j "${AUDIO_JOBS:-4}"
+make -s install
+cp COPYING.LGPLv2.1 "$prefix/FFmpeg-LICENSE.txt"
+touch "$prefix/$stamp"

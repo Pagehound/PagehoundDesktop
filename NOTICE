@@ -14,7 +14,10 @@ for Blood's MIT license, Unicode license and third-party notices. The
 desktop packages include SDL2 under the zlib license. See
 SDL2-2.32.10-LICENSE.txt. Linux includes the AppImage runtime and wgpu-native
 under the MIT license (AppImage-LICENSE and wgpu-native-LICENSE).
-Windows ARM64 includes LLVM and MinGW-w64 notices in llvm-mingw-licenses.
+PagehoundAudio includes FFmpeg 8.1.4 under the GNU Lesser General Public
+License version 2.1 or later. The audio-source directory contains FFmpeg's
+license, original source and the scripts for rebuilding the shared library.
+Windows includes LLVM and MinGW-w64 notices in llvm-mingw-licenses.
 Windows x64 includes the Microsoft Visual C++ runtime.
 
 The time zone coordinates in fixtures/zones.json come from Pagehound Web's

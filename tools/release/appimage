@@ -11,9 +11,12 @@ tmp=$(mktemp -d "$work/image.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 app=$tmp/Pagehound.AppDir
 mkdir -p "$app/usr/bin" "$app/usr/lib"
-for binary in "$runtime" "$2" "$3" "$4"; do
+decoder="$(dirname "$3")/libPagehoundAudio.so"
+for binary in "$decoder" "$runtime" "$2" "$3" "$4"; do
     readelf -h "$binary" | grep -F "Machine:" | grep -q "$machine"
 done
+cp "$decoder" "$app/usr/lib/"
+tools/release/audio-source "$(dirname "$3")/../audio" "$app"
 cp "$2" "$app/usr/bin/Pagehound"
 cp -L "$3" "$app/usr/lib/libwgpu_native.so"
 cp -L "$4" "$app/usr/lib/libSDL2-2.0.so.0"

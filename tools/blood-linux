@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 sdk="$PWD/.blood/linux"
 test -e "$sdk/lib/libwgpu_native.so" || { echo "Run tools/setup-linux first." >&2; exit 1; }
+if [ ! -f "$sdk/lib/libPagehoundAudio.so" ] || [ stream.c -nt "$sdk/lib/libPagehoundAudio.so" ] ||
+    [ tools/audio-library -nt "$sdk/lib/libPagehoundAudio.so" ] || [ tools/build-audio -nt "$sdk/lib/libPagehoundAudio.so" ]; then
+    tools/build-audio "$sdk/audio"
+    tools/audio-library "$sdk/audio" "$sdk" "$sdk/lib/libPagehoundAudio.so"
+fi
 export BLOOD_CC="$PWD/tools/wgpu-clang"
 exec bwrap --bind / / --dev /dev \
     --ro-bind "$sdk/include" /usr/local/include \

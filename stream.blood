@@ -281,7 +281,7 @@ fn State.periodic_audio(mut s: State, now: u64) {
     if s.stream.sampled.is_some() && s.stream.sampled_frame == s.books[i].frame { return }
     let prior = std.mem.replace(mut s.stream.sampled, .Some(now))
     let frame = std.mem.replace(mut s.stream.sampled_frame, s.books[i].frame)
-    // mpv can repeat the last timestamp while waiting for another range.
+    // The audio device can repeat the last timestamp while waiting for another range.
     // Bound a long stall by the time actually played at the selected speed.
     if prior is .Some(last) && now > last && s.books[i].frame > frame {
         let heard = std.num.min<u64>(s.books[i].frame - frame, 45 * RATE)

@@ -12,6 +12,7 @@ ldd "$app/usr/bin/Pagehound" > deps
 cat deps
 if grep -E 'not found|[.]blood/' deps; then exit 1; fi
 grep -F 'libwgpu_native.so =>' deps | grep -F "$app/"
+grep -F 'libPagehoundAudio.so =>' deps | grep -F "$app/"
 grep -F 'libSDL2-2.0.so.0 =>' deps | grep -F "$app/"
 export XDG_DATA_HOME="$tmp/data" SDL_AUDIODRIVER=dummy APPIMAGE_EXTRACT_AND_RUN=1
 unset WAYLAND_DISPLAY

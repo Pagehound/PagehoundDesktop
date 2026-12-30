@@ -21,6 +21,8 @@ fi
 cp -R "$build/sdl/include/SDL2" "$build/include/"
 mkdir -p "$build/include/clang"
 cp -R "$(clang-19 -print-resource-dir)/include" "$build/include/clang/"
+tools/build-audio "$build/audio"
+tools/audio-library "$build/audio" "$build/sdl" "$build/lib/libPagehoundAudio.so"
 export BLOOD_CC="$root/tools/release/linux-clang"
 with_headers "$build/include" bash -ec '
     blood --frozen lint

@@ -24,7 +24,7 @@ Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-ar
 $sdl = "$build\sdl\SDL2-2.32.10"
 $env:Path = "$build\compiler\bin;$env:ProgramFiles\LLVM\bin;$env:Path"
 $env:INCLUDE = "$sdl\include;$env:INCLUDE"
-$env:LIB = "$sdl\lib\x64;$env:LIB"
+$env:LIB = "$build;$sdl\lib\x64;$env:LIB"
 $env:BLOOD_CPU = 'generic'
 $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
 blood --version
@@ -39,7 +39,7 @@ Copy-Item "$sdl\LICENSE.txt" "$app\SDL2-2.32.10-LICENSE.txt"
 $runtime = @(Get-Item "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\vcruntime140.dll")
 if ($runtime.Count -ne 1) { throw 'Expected one x64 VC runtime' }
 Copy-Item $runtime[0].FullName $app
-foreach ($dep in (dumpbin /dependents "$app\Pagehound.exe" "$app\SDL2.dll")) {
+foreach ($dep in (dumpbin /dependents "$app\PagehoundAudio.dll" "$app\Pagehound.exe" "$app\SDL2.dll")) {
     if ($dep -match '^\s*((?:vcruntime|msvcp).*\.dll)\s*$' -and !(Test-Path "$app\$($Matches[1])")) {
         throw "Missing redistributable $dep"
     }

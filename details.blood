@@ -200,7 +200,7 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
         }
         if !listen && !b.audio.is_empty() {
             account_text(mut v, t, "audio", if s.decoder { "This recording has an unsupported track or format." }
-                else { "Install libmpv 2 and restart Pagehound to listen to server audiobooks." })
+                else { "Audio playback is unavailable." })
         }
     }
 }

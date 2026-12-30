@@ -14,7 +14,25 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  windows-audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: tools/release/windows audio-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: audio-x64
+          path: |
+            .blood/release/windows-x64/PagehoundAudio.lib
+            .blood/release/windows-x64/app/
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: windows-audio
     name: Build ${{ matrix.package }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -59,6 +77,11 @@ jobs:
       - name: Build ARM64 installer
         if: matrix.package == 'Windows-arm64'
         run: tools/release/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.package == 'Windows-x64'
+        with:
+          name: audio-x64
+          path: .blood/release/windows-x64
       - name: Build x64 installer
         if: matrix.package == 'Windows-x64'
         run: |
@@ -133,6 +156,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: '{package-*,checksums}'
           merge-multiple: true
       - name: Publish verified installers on GitHub Releases
         env:
@@ -146,6 +170,6 @@ jobs:
           if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" \
             --title "Pagehound Desktop $GITHUB_REF_NAME" \
-            --notes 'Choose the package for your processor. These builds are unsigned on Windows and ad hoc signed on macOS without notarization. Server audio requires libmpv 2. See the [installation instructions](https://github.com/Pagehound/PagehoundDesktop/blob/'"$GITHUB_REF_NAME"'/docs/Build.md).' \
+            --notes 'Choose the package for your processor. These builds are unsigned on Windows and ad hoc signed on macOS without notarization. Audiobook playback is built in. See the [installation instructions](https://github.com/Pagehound/PagehoundDesktop/blob/'"$GITHUB_REF_NAME"'/docs/Build.md).' \
             Pagehound-* SHA256SUMS.txt
           gh release edit "$GITHUB_REF_NAME" --draft=false

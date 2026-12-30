@@ -6,7 +6,7 @@ case "$1" in
         [[ $2 == -o ]]
         exec "$WIN_CPU-w64-mingw32-clang" "$1" "$WIN_BUILD/icon.o" -o "$3" \
             -mwindows -Wl,--stack,8388608 -Wl,--gc-sections -L"$WIN_BUILD/sdl/lib" \
-            -lSDL2 -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 \
+            -lPagehoundAudio -lSDL2 -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 \
             -ldxguid -luser32 -lgdi32 -lkernel32 -lsynchronization -lbcrypt -lws2_32 \
             -lwinhttp -ladvapi32 -lcomdlg32 ;;
     -v|--version) exec clang "$@" ;;
