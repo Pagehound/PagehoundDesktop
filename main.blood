@@ -510,8 +510,12 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
                 std.time.sleep(std.time.millis(15))
             }
         }
-        for wait in 0..2700 {
-            if wait >= 200 && state.net.job != .Renew && state.login.worker == 1 { break }
+        let waiting: u64 = 0
+        for _ in 0..3100 {
+            if state.net.job != .Renew {
+                waiting += 1
+                if waiting > (if state.login.worker == 2 { 500u64 } else { 200u64 }) { break }
+            }
             if state.net.job == .Renew { state.pump(true) }
             state.sync_login()
             if state.login.worker == 0 && !state.login.forget && state.net.job != .Renew { break }

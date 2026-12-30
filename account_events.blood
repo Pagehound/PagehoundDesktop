@@ -6,6 +6,7 @@ fn State.begin_login(mut s: State) {
         s.net.notice = "Enter an HTTPS server address without a path."
         return
     }
+    s.login.failed = false
     s.net.username = s.net.username.trim()
     if s.net.username.is_empty() || s.net.username.len() > 512 || s.net.password.is_empty() {
         s.net.notice = "Enter your username and password."

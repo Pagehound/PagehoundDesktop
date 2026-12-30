@@ -682,3 +682,17 @@ test "restore publishes only a verified catalog and handles revocation and upgra
     reply(mut q, 401)
     assert q.login.forget && !q.online() && q.net.tokens.accessToken.is_empty()
 }
+
+test "unavailable system vault stays disabled through cleanup until a new login" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        s.login.home = "disabled-vault"
+        s.login.failed = true
+        s.login.forget = true
+        s.net.notice = "Unsaved"
+        for _ in 0..30 { s.sync_login() }
+        assert s.login.failed && s.login.worker == 0 && s.net.notice == "Unsaved" && !s.login.forget
+    }
+}

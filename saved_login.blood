@@ -85,11 +85,9 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
     if s.login.forget {
         if s.login.worker == 0 && s.login.marker.is_empty() && s.login.record.is_none() {
             s.login.forget = false
-            s.login.failed = false
             return
         }
         s.login.record = .None
-        s.login.failed = false
         s.net.saved = false
         if !s.login.marker.is_empty() && (try std.sys.Fs.write_atomic(path, [])) is .Ok { s.login.marker = "" }
     }
@@ -101,8 +99,8 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
         s.net.opening_store = false
         if op == 3 {
             s.login.forget = false
-            if n < 0 {
-                s.net.notice = "Couldn’t clear the login from secure storage. Unlock it and try again."
+            if n < 0 && !s.login.failed {
+                s.net.notice = "The system keyring couldn’t remove the saved login."
                 s.net.delete_failed = !s.login.marker.is_empty()
             } else { s.login.marker = "" }
             return
