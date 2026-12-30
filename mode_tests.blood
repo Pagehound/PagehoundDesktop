@@ -8,6 +8,7 @@ priv fn draw_modes(b: Book, mut v: ui.View<Msg>) {
 }
 
 priv fn choose_mode(mut b: Book, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .FocusControl { id } { cmds.focus(id); return move cmds }
     assert msg is .Select
     if msg is .Select { mode } { b.resume = mode }
     move cmds
@@ -64,6 +65,11 @@ test "a focused mode survives resize and takes Space before the player" {
         scene.input_with(mut b, .Resize { width: 290.0, height: 120.0 }, draw_modes, choose_mode)
         let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_modes)
         assert scene.focused() == before
+        let prior = b.resume
+        scene.input_with(mut b, .Key { key: .Right }, draw_modes, choose_mode)
+        assert b.resume == prior && scene.focused() != before
+        scene.input_with(mut b, .Key { key: .Left }, draw_modes, choose_mode)
+        assert b.resume == prior && scene.focused() == before
         scene.input_with(mut b, .Key { key: .Space }, draw_modes, choose_mode)
         assert b.resume == .Along
         scene.input_with(mut b, .Key { key: .Tab }, draw_modes, choose_mode)
@@ -272,6 +278,7 @@ test "Listen and Read Along have named playback targets across sizes" {
 }
 
 priv fn choose_speed(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Audio } {
+    if msg is .FocusControl { id } { cmds.focus(id); return move cmds }
     assert msg is .SpeedMenu || msg is .Speed
     on(mut s, move msg, mut cmds)
     move cmds
@@ -299,6 +306,10 @@ test "focused speed button handles Space, Tab, Enter and Escape without starting
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
         let .Some(player) = s.player.speed_menu else { assert false; return }
         assert scene.focused() == speed_option(player, 4)
+        scene.input_with(mut s, .Key { key: .Down }, draw_book_window, choose_speed)
+        assert scene.focused() == speed_option(player, 8) && s.player.quarters == 4
+        scene.input_with(mut s, .Key { key: .Up }, draw_book_window, choose_speed)
+        assert scene.focused() == speed_option(player, 4) && s.player.quarters == 4
         scene.input_with(mut s, .Resize { width: 320.0, height: 600.0 }, draw_book_window, choose_speed)
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
         scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, choose_speed)

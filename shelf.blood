@@ -10,8 +10,7 @@ fn search_box(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let spec = field_style(mut v, t)
     v.row("search", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
         let search = Msg.FocusControl { id: v.scope_id().child("library-search") }
-        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, search.clone())
-        v.key(.Char { ch: 'f' }, ui.Mods { ctrl: true }, search)
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, search)
         v.field("library-search", "Search library", s.browser.query, spec, |move x| { .Query { text: move x } })
         if !s.browser.query.is_empty() { action(mut v, t, "Clear", .ClearQuery) }
     }
@@ -87,8 +86,12 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, count: u6
             }
         } else { shelf_title(mut v, title) }
         v.row("sections", segments(mut v, t)) { mut v =>
-            for section in areas {
+            let ids: Vec<ui.Id> = []
+            for section in areas { ids.push(v.scope_id().child(section_name(section))) }
+            for i in 0..areas.len() {
+                let section = areas[i]
                 choice(mut v, t, section_name(section), .Navigate { section }, s.browser.section == section, tabs <= room)
+                focus_keys(mut v, ids, i)
             }
         }
         if !beside_title {

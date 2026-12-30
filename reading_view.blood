@@ -119,9 +119,14 @@ fn reading_tools(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         if s.online() { action(mut v, t, if v.width() < 460.0 { "Back" } else { "Back to book" }, .Show { panel: .None }) }
     }
     v.row("tools", segments(mut v, t)) { mut v =>
-        choice(mut v, t, "Contents", .ReaderTab { tab: .Contents }, s.reading_tab == .Contents)
-        choice(mut v, t, "Find", .ReaderTab { tab: .Find }, s.reading_tab == .Find)
-        choice(mut v, t, "Text", .ReaderTab { tab: .Text }, s.reading_tab == .Text)
+        let root = v.scope_id()
+        let ids: Vec<ui.Id> = [root.child("Contents"), root.child("Find"), root.child("Text")]
+        let tabs = [ReadingTab.Contents, .Find, .Text]
+        let labels = ["Contents", "Find", "Text"]
+        for i in 0..tabs.len() {
+            choice(mut v, t, labels[i], .ReaderTab { tab: tabs[i] }, s.reading_tab == tabs[i])
+            focus_keys(mut v, ids, i)
+        }
     }
     if s.reading_tab == .Contents { contents(mut v, s, b, t) }
     else if s.reading_tab == .Find {

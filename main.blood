@@ -9,6 +9,7 @@ enum Filter { All, Ebooks, Audio, Both, MissingAudio, MissingText }
 enum Msg {
     ReadingControls { keyboard: bool }
     OpenText
+    OpenFind
     BookView { target: BookPage }
     Upload
     PickFiles
@@ -453,7 +454,14 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     s.find_passages(q)
                 }
                 .Find { query } => s.find_passages(query)
-                .FindPage { start } => { if start < s.hits.len() { s.hit_start = start } }
+                .FindPage { start } => {
+                    if start >= s.hits.len() { return }
+                    let next = start == 0 || (start > s.hit_start && start + PASSAGE_BATCH < s.hits.len())
+                    s.hit_start = start
+                    if s.panel == .Reading && s.hits.len() > PASSAGE_BATCH {
+                        s.form_target(s.reading_panel(i).child("batch").child(if next { "Next" } else { "Previous" }), mut cmds)
+                    }
+                }
                 .Passage { paragraph } => {
                     if paragraph >= s.books[i].text.len() { return }
                     if paragraph == s.books[i].unmapped_paragraph { s.flow.rows.anchor.within = 0 }

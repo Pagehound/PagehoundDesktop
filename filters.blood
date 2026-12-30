@@ -34,6 +34,12 @@ fn sort_name(value: Sort) -> str {
 
 fn showing_books(b: Browser) -> bool { b.section == .Books || !b.group.is_empty() }
 
+fn filter_toggle(open: bool) -> ui.Id {
+    let shelf = ui.key("window").child("page").child("shelf")
+    let controls = if open { shelf.child("filter-commands") } else { shelf.child("browse").child("navigation").child("commands") }
+    controls.child("toolbar").child("toggle-filters")
+}
+
 fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
     v.row("toolbar", ui.Box { w: .Hug, min_h: 52.0, align: .Center, gap: 4.0 }) { mut v =>
         if s.browser.filters {
@@ -48,8 +54,11 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
             action(mut v, t, "Filters", .Filters, false, .None, s.browser.section == .Home || v.width() >= 400.0)
             if showing_books(s.browser) {
                 v.row("layout", segments(mut v, t)) { mut v =>
+                    let ids: Vec<ui.Id> = [v.scope_id().child("Covers"), v.scope_id().child("List")]
                     choice(mut v, t, "Covers", .ViewAs { rows: false }, !s.browser.rows)
+                    focus_keys(mut v, ids, 0)
                     choice(mut v, t, "List", .ViewAs { rows: true }, s.browser.rows)
+                    focus_keys(mut v, ids, 1)
                 }
             }
         }
@@ -91,25 +100,37 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
     v.col(title, ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         v.text("label", title, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
         v.describe_heading()
-        let cols: u64 = if width >= 860.0 { 6 } else if width >= 485.0 { 3 } else if width >= 334.0 { 2 } else { 1 }
-        for r in 0..((items.len() + cols - 1) / cols) {
-            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
-                for j in r * cols..std.num.min((r + 1) * cols, items.len()) {
-                    let option = items[j]
-                    let label = match option {
-                        .FilterBy { value } => format_name(value)
-                        .Order { value } => sort_name(value)
-                        .Progress { value } => progress_name(value)
-                        _ => ""
-                    }
-                    let selected = match (option, current) {
-                        (.FilterBy { value: x }, .FilterBy { value: y }) => x == y
-                        (.Order { value: x }, .Order { value: y }) => x == y
-                        (.Progress { value: x }, .Progress { value: y }) => x == y
-                        _ => false
-                    }
-                    choice(mut v, t, label, option, selected)
+        let labels: Vec<str> = []
+        let ids: Vec<ui.Id> = []
+        let widest: f32 = 44.0
+        for item in items {
+            let label = match item {
+                .FilterBy { value } => format_name(value)
+                .Order { value } => sort_name(value)
+                .Progress { value } => progress_name(value)
+                _ => ""
+            }
+            widest = std.num.max(widest, action_width(mut v, label, item))
+            ids.push(v.scope_id().child("choices").child(label))
+            labels.push(move label)
+        }
+        let cols: u64 = 1
+        for count in [6u64, 3, 2] {
+            if (widest + 4.0) * count.to_f32() <= width - 12.0 { cols = count; break }
+        }
+        let tracks: Vec<ui.GridTrack> = []
+        for _ in 0..cols { tracks.push(.Fr { n: 1.0 }) }
+        v.grid("choices", ui.Box { gap: 4.0 }, tracks) { mut v =>
+            for j in 0..items.len() {
+                let option = items[j]
+                let selected = match (option, current) {
+                    (.FilterBy { value: x }, .FilterBy { value: y }) => x == y
+                    (.Order { value: x }, .Order { value: y }) => x == y
+                    (.Progress { value: x }, .Progress { value: y }) => x == y
+                    _ => false
                 }
+                choice(mut v, t, labels[j], option, selected)
+                focus_keys(mut v, ids, j, cols)
             }
         }
     }
@@ -158,18 +179,36 @@ fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         v.col("audience", ui.Box { gap: 4.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
             if s.net.private_enabled() {
                 let bar = if width >= 285.0 { v.open_row("scope", segments(mut v, t)) } else { v.open_col("scope", segments(mut v, t)) }
-                for value in ["", "shared", "private"] {
+                let scopes = ["", "shared", "private"]
+                let ids: Vec<ui.Id> = []
+                for value in scopes { ids.push(v.scope_id().child("scope-$value")) }
+                for i in 0..scopes.len() {
+                    let value = scopes[i]
                     choice(mut v, t, scope_label(a, value), .Scope { value: value.clone() }, s.browser.scope == value ||
                         (value == "shared" && s.browser.scope.starts_with("id:")))
+                    focus_keys(mut v, ids, i)
                 }
                 v.end(move bar)
                 if s.browser.scope.is_empty() || s.browser.scope == "private" { return }
-            } else { library_choice(mut v, t, "All books", "", s.browser.scope.is_empty(), s.books.len()) }
+            }
+            let branches: Vec<ui.Id> = []
+            if !s.net.private_enabled() { branches.push(v.scope_id().child("branch-")) }
+            for lib in a.libraries {
+                if lib.visibility != "private" { branches.push(v.scope_id().child("branch-id:${lib.id}")) }
+            }
+            let index: u64 = 0
+            if !s.net.private_enabled() {
+                library_choice(mut v, t, "All books", "", s.browser.scope.is_empty(), s.books.len())
+                focus_keys(mut v, branches, index)
+                index += 1
+            }
             let counts = library_counts(s.books)
             for lib in a.libraries {
                 if lib.visibility == "private" { continue }
                 let key = "id:${lib.id}"
                 library_choice(mut v, t, lib.library_label(), key, key == s.browser.scope, counts.lookup(lib.id) ?? 0)
+                focus_keys(mut v, branches, index)
+                index += 1
             }
         }
     }

@@ -10,6 +10,8 @@ fn speed_option(player: ui.Id, quarters: u64) -> ui.Id {
 
 priv fn speed_choices(mut v: ui.View<Msg>, p: Player, t: Palette) {
     let rates = speeds()
+    let ids: Vec<ui.Id> = []
+    for quarters in rates { ids.push(speed_option(v.scope_id(), quarters)) }
     v.col("rates", ui.Box { h: .Fixed { pt: 88.0 } }) { mut v =>
         for r in 0..2 {
             v.row(if r == 0 { "low" } else { "high" }, ui.Box {}) { mut v =>
@@ -20,11 +22,8 @@ priv fn speed_choices(mut v: ui.View<Msg>, p: Player, t: Palette) {
                         bg: .Some(if active { ui.Color.mix_srgb(t.paper, t.accent, 0.14) } else { ui.Color.clear() }),
                         hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) })
                     v.row("rate-$quarters", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
-                        let msg = Msg.Speed { quarters }
-                        v.on_click(msg.clone())
-                        v.on_key(.Space, ui.Mods {}, msg.clone())
-                        v.on_key(.Enter, ui.Mods {}, msg)
-                        v.describe_label(speed_label(quarters))
+                        activate(mut v, .Speed { quarters }, speed_label(quarters))
+                        focus_keys(mut v, ids, i, 4)
                         v.describe_radio(active)
                         v.text("value", speed_label(quarters), v.style(type_style(t.accent, 16.0, ui.FACE_SEMIBOLD)))
                         v.decorative()

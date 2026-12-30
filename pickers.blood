@@ -236,7 +236,7 @@ fn appearance_dialog(mut v: ui.View<Msg>, s: State, t: Palette, p: Preview) {
                 form_tabs(mut v)
                 v.describe_label(title)
                 v.key(.Escape, ui.Mods {}, .FinishLook { apply: false })
-                v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
+                quit_keys(mut v)
                 v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                     v.text("heading", title, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
                     v.describe_heading()

@@ -124,8 +124,11 @@ fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     v.field("find", if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
     if b.sections > 1 && b.blocked_section.is_none() {
         v.row("scope", segments(mut v, t)) { mut v =>
+            let ids: Vec<ui.Id> = [v.scope_id().child("This section"), v.scope_id().child("Whole book")]
             choice(mut v, t, "This section", .SearchBook { whole: false }, !s.whole_book)
+            focus_keys(mut v, ids, 0)
             choice(mut v, t, "Whole book", .SearchBook { whole: true }, s.whole_book)
+            focus_keys(mut v, ids, 1)
         }
     }
     if s.query.trim().is_empty() { return }
@@ -141,9 +144,12 @@ fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             if end < s.hits.len() { action(mut v, t, "Next", .FindPage { start: end }) }
         }
     }
+    let section: Option<u64> = .None
     for index in s.hit_start..end {
         let i = s.hits[index]
-        if i >= b.text.len() || (s.online() && i >= b.positions.len()) { continue }
+        if i >= b.text.len() || ((s.online() || !b.positions.is_empty()) && i >= b.positions.len()) { continue }
+        let heading = s.whole_book && !b.positions.is_empty() && section != .Some(b.positions[i].spine)
+        if heading { section = .Some(b.positions[i].spine) }
         v.row_ix(i, row_target(mut v, t)) { mut v =>
             v.on_click(.Passage { paragraph: i })
             v.on_key(.Space, ui.Mods {}, .Passage { paragraph: i })
@@ -151,8 +157,12 @@ fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             v.describe_click_label(if !b.positions.is_empty() { location(false, 0.0, .Some(b.positions[i].spine), b.positions[i].paragraph) } else { "Read paragraph ${i + 1}" })
             if !b.positions.is_empty() {
                 v.col("hit", ui.Box { gap: 4.0 }) { mut v =>
-                    if s.whole_book {
-                        v.text("section", "Section ${b.positions[i].spine + 1}", v.style(type_style(t.accent, 15.0)))
+                    if heading {
+                        let name = b.section_label(i)
+                        let label = if name == b.title { "Section ${b.positions[i].spine + 1}" } else { name.clone() }
+                        if search_fold(label) != search_fold(b.text[i]) {
+                            v.text_box("section", label, .Fill, .Hug, v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+                        }
                     }
                     v.text_box("passage", match_excerpt(b.text[i], s.query), .Fill, .Hug, v.style(type_style(t.ink, 17.0,
                         b.type_at(s.options, i))))

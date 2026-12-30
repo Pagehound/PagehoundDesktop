@@ -186,7 +186,7 @@ test "Contents keeps keyboard focus through page and tab changes" {
             for step in 0..starts.len() {
                 let start = starts[step]
                 scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
-                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                settle_form(mut s, mut scene, mut shell)
                 assert s.chapter_list.start == start
                 assert scene.focused() == (if step < 2 || step == 5 { next } else { previous })
                 let .Some(rect) = scene.rect_of(scene.focused()) else { assert false; return }
@@ -194,9 +194,10 @@ test "Contents keeps keyboard focus through page and tab changes" {
             }
             let tools = root.child("tools")
             scene.input_with(mut s, .Focus { id: tools.child("Contents") }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
             for label in ["Find", "Text", "Find", "Contents"] {
                 let back = label == "Contents" || (label == "Find" && s.reading_tab == .Text)
-                scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: back } }, draw_book_window, test_reader_event)
+                form_key(mut s, mut scene, mut shell, .Tab, back)
                 scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
                 let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
                 let expected = if label == "Text" { ReadingTab.Text } else if label == "Find" { ReadingTab.Find } else { ReadingTab.Contents }

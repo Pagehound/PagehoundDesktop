@@ -269,7 +269,10 @@ priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: 
     let cell = (available - 12.0 * (n - 1.0)) / n
     let words = cell >= 152.0 || n == 1.0
     v.row("modes", ui.Box { gap: 12.0 }) { mut v =>
-        for mode in modes {
+        let ids: Vec<ui.Id> = []
+        for mode in modes { ids.push(v.scope_id().child(mode_name(mode))) }
+        for i in 0..modes.len() {
+            let mode = modes[i]
             let primary = mode == preferred
             let bg = if primary { t.primary() } else { t.tint(0.065) }
             let ink = if primary { t.paper } else { t.accent }
@@ -280,6 +283,7 @@ priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: 
             v.row(name, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 56.0 },
                 align: .Center, justify: .Center, gap: 8.0, style: button }) { mut v =>
                 activate(mut v, if connected { if mode == .Along { .AlongBook } else if mode == .Listen { .ListenBook } else { .ReadBook } } else { .Select { mode } }, name)
+                focus_keys(mut v, ids, i)
                 glyph(mut v, "icon", mode_glyph(mode), if mode == .Along { 32.0 } else { 27.0 }, ink)
                 v.decorative()
                 if words {

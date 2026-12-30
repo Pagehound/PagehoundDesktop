@@ -128,7 +128,6 @@ priv fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .Poll { return true }
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
-    if msg is .FocusControl { id } { cmds.focus(id); return true }
     if msg is .Quit { return false }
     if msg is .StopRestore {
         if s.net.restoring && s.net.job == .Catalog { s.restore_error("") }
@@ -444,6 +443,10 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .FocusControl { id } {
+        if s.preview.is_none() { s.form_target(id, mut cmds) }
+        return
+    }
     if msg is .FormTab || msg is .RadioKey {
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
@@ -485,6 +488,11 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         (s.player.drag.is_some() || s.player.speed_menu.is_some()) && s.reading_page() { return }
     // Both entry points use the normal Reading navigation and mini-player.
     let text = msg is .OpenText
+    let find = msg is .OpenFind
+    if find {
+        if !s.can_find() { return }
+        msg = if s.panel == .Reading { .ReaderTab { tab: .Find } } else { .Show { panel: .Reading } }
+    }
     if text {
         if !s.reader_controls || !s.reading_page() { return }
         msg = .Show { panel: .Reading }
@@ -539,7 +547,11 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let prior = s.options
     let loading_login = !s.online() && s.net.loading()
     let before = s.settings
+    let filters = s.browser.filters
     s.dispatch(move msg, mut cmds)
+    if filters != s.browser.filters && s.settings == .Closed && s.current.is_none() {
+        s.form_target(filter_toggle(s.browser.filters), mut cmds)
+    }
     if before != s.settings {
         s.form = FormFocus {}
         if s.settings == .Defaults || s.settings == .Profile {
@@ -556,6 +568,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if s.settings != .Appearance && !s.net.transfer_logout() { s.net.confirm_logout = false }
     if s.panel != .Details { s.book_page = .Summary }
     if text && s.panel == .Reading { s.reading_tab = .Text }
+    if find && s.panel == .Reading && s.current is .Some(i) {
+        s.reading_tab = .Find
+        s.form_target(s.reading_panel(i).child("find"), mut cmds)
+    }
     if s.reader_controls && !s.reading_page() {
         s.hide_reader_tools()
     }

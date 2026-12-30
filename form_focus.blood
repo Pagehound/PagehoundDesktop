@@ -1,7 +1,7 @@
 namespace pagehound_desktop
 
 // The default Tab order in ui 0.0.26 omits controls outside the scroll clip.
-// Keep movement scoped to forms without text fields and the active picker.
+// Walk only the active form or dialog. Editing still belongs to the field.
 @derive(Copy)
 struct FormFocus {
     target: ui.Id = ui.Id.none()
@@ -14,8 +14,10 @@ fn picker_sheet() -> ui.Id { ui.key("window").child("look").child("center").chil
 
 fn State.form_root(s: State) -> ui.Id {
     if s.preview.is_some() { return picker_sheet() }
-    if s.current.is_none() && s.net.transfer.stage == .Closed &&
-        (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
+    if s.net.transfer.stage != .Closed || !(s.edit is .None) { return ui.Id.none() }
+    if s.panel == .Details && s.book_page == .Options { return options_menu() }
+    if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || (s.current.is_none() && s.browser.filters))) ||
+        (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {
         return ui.key("window").child("page")
     }
     ui.Id.none()
@@ -55,17 +57,29 @@ fn State.focus_picker(mut s: State, mut cmds: ui.Cmds<Msg>) {
 @derive(Copy, Eq)
 enum Radio { Theme, Night, Style, Follow }
 
-fn radio_keys(mut v: ui.View<Msg>, group: Radio, root: ui.Id, items: Vec<str>, i: u64, cols: u64 = 1) {
-    let n = items.len()
+fn option_next(key: ui.KeyIn, i: u64, n: u64, cols: u64) -> u64 {
     let first = i % cols
     let last = first + (n - 1 - first) / cols * cols
+    match key {
+        .Up => if i < cols { last } else { i - cols }
+        .Down => if i + cols >= n { first } else { i + cols }
+        .Left => if i == 0 { n - 1 } else { i - 1 }
+        _ => (i + 1) % n
+    }
+}
+
+// Browsing a group must not start playback, seek, or change the library.
+// Enter and Space use the button's usual action.
+fn focus_keys(mut v: ui.View<Msg>, ids: Vec<ui.Id>, i: u64, cols: u64 = 1) {
+    if ids.len() < 2 { return }
     for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
-        let j = match key {
-            .Up => if i < cols { last } else { i - cols }
-            .Down => if i + cols >= n { first } else { i + cols }
-            .Left => if i == 0 { n - 1 } else { i - 1 }
-            _ => (i + 1) % n
-        }
+        v.on_key(key, ui.Mods {}, .FocusControl { id: ids[option_next(key, i, ids.len(), cols)] })
+    }
+}
+
+fn radio_keys(mut v: ui.View<Msg>, group: Radio, root: ui.Id, items: Vec<str>, i: u64, cols: u64 = 1) {
+    for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+        let j = option_next(key, i, items.len(), cols)
         let target = match group {
             .Theme | .Night => root.index(j)
             .Style => root.child(items[j])
@@ -102,9 +116,11 @@ priv fn form_order(scene: ui.Scene<Msg>, root: ui.Id) -> Vec<ui.Id> {
     let .Some(start) = d.find(root) else { return [] }
     let ids: Vec<ui.Id> = []
     for i in start.to_u64()+1..d.end[start.to_u64()].to_u64() {
-        if d.msg[i].is_none() { continue }
         let id = d.id[i]
-        if scene.authority.right(id.bits) is .Some(r) && r.enabled { ids.push(id) }
+        if scene.authority.right(id.bits) is .Some(r) && r.enabled &&
+            (r.target.action == ui.engine.Action.Press.to_u32() || r.target.action == ui.engine.Action.Field.to_u32()) {
+            ids.push(id)
+        }
     }
     move ids
 }
@@ -120,7 +136,7 @@ priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
             let dy = if tile.y < view.y + inset || tile.h >= view.h { tile.y - view.y - inset }
                 else if tile.y + tile.h > view.y + view.h - inset { tile.y + tile.h - view.y - view.h + inset }
                 else { 0.0 }
-            return dy != 0.0 && scene.eph.scroll_by(outer, dy, range.most, scene.now_ns)
+            if dy != 0.0 && scene.eph.scroll_by(outer, dy, range.most, scene.now_ns) { return true }
         }
         parent = scene.slab.v.decl.parent[parent.to_u64()]
     }
@@ -130,7 +146,13 @@ priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
 fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
     if scene.rect_of(ui.key("window")) is .Some(window) &&
         (window.w != s.form_size.w || window.h != s.form_size.h) {
+        let previous = s.form_size.w
         s.form_size = ui.Size.new(window.w, window.h)
+        if s.browser.filters && s.current.is_none() && s.settings == .Closed && s.preview.is_none() &&
+            s.form_keyboard && s.form_cursor == search_field(previous) && search_field(previous) != search_field(window.w) &&
+            scene.rect_of(search_field(window.w)).is_none() && (scene.focused().is_none() || scene.focused() == s.form_cursor) {
+            s.form.target = filter_toggle(true)
+        }
         if s.form.steps == 0 && s.form.target.is_none() {
             // Reparenting a control across a breakpoint can clear native
             // focus even when its ID survives. Never chase a mouse click.
@@ -175,7 +197,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             if ids[i] == p.theme { reveal = options.child("choices").child("lists").child("main").index(i); break }
         }
     }
-    if request.attempts < 2 && reveal_control(mut scene, reveal) {
+    if request.attempts < 3 && reveal_control(mut scene, reveal) {
         s.form = FormFocus { target, attempts: request.attempts + 1 }
         return ui.Id.none()
     }

@@ -96,8 +96,13 @@ Open either picker while an audiobook is playing. You can preview changes withou
 | P | Play or pause in **Listen** and **Read Along**. |
 | Space | Select the focused paragraph or button, or toggle playback when neither has focus. |
 | Esc | Cancel a preview, dismiss the speed choices, close a panel, leave a book, clear a search or go back one level. |
+| Arrow keys, then Enter or Space | Move between filters, reading modes or playback speeds and apply the highlighted choice. |
+| Ctrl+F or ⌘F | Focus the visible library search field or find a passage in the open EPUB. |
+| Ctrl+, or ⌘, | Open Settings from the library. |
+| Ctrl+R or ⌘R | Refresh the server library when Refresh is available. |
+| Alt+Left or ⌘[ | Go back from a book. In a text field, keep using the usual editing keys. |
 | Ctrl+O or ⌘O | Add books to your device library, or start a permitted upload from your server library. |
-| Ctrl+Q or ⌘Q | Quit from anywhere. |
+| Ctrl+Q or ⌘Q | Quit from anywhere. Ctrl+W or ⌘W also closes the window outside the book menu and appearance dialogs. |
 
 </details>
 

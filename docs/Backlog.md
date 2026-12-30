@@ -56,8 +56,8 @@ Private library work added after the audit is tracked in [Private libraries and 
 
 ## Native desktop verification
 
-- [ ] UX-01 · [Keyboard tests](../form_focus_tests.blood) cover Settings, Reading and listening, Profile, and both appearance dialogs. Verified a previously skipped switch and 20 server themes in Linux at 320×480. Still cover other scroll views, radio groups and dialogs.
-- [ ] UX-02 · Cover Enter, Space and Escape on every action and avoid accidental quits.
+- [ ] UX-01 · [Keyboard tests](../form_focus_tests.blood) cover Settings, Reading and listening, Profile, and both appearance dialogs. Verified a previously skipped switch and 20 server themes in Linux at 320×480. [Navigation tests](../keyboard_tests.blood) cover Filters, Find, the book menu and focus after paging. Still cover remaining scroll views, dialogs and radio groups.
+- [x] UX-02 · [Keyboard tests](../keyboard_tests.blood) activate author rows, search matches and paragraphs with Enter and Space. Escape stops at Home. Ctrl+Q or ⌘Q queues the latest reading or audio position or saves the device place before quitting.
 - [ ] UX-03 · Verify contrast, focus, reduced motion, long titles, scaling, copy and screen-reader output.
 - [ ] PLAT-01 · Support Linux, macOS and Windows media controls and audio output changes.
 - [ ] PLAT-02 · Verify window restoration, menus and installable packaging on both architectures for each OS.

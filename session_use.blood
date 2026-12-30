@@ -100,7 +100,7 @@ fn deliberate(msg: Msg) -> bool {
             .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } |
             .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } | .LaterRating { .. } |
             .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |
-            .ReadingControls { .. } | .OpenText | .BookView { .. } | .SectionGap { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
+            .ReadingControls { .. } | .OpenText | .OpenFind | .BookView { .. } | .SectionGap { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
             .FindPage { .. } | .Passage { .. } | .Resize { .. } | .Typography { .. } | .Marker | .Settings { .. } |
             .OpenPolicy | .Pick { .. } | .Split | .ChooseTheme { .. } | .ChooseStyle { .. } | .FinishLook { .. } |
             .Play | .Skip { .. } | .SpeedMenu { .. } | .Speed { .. } | .BookmarkTime | .AddNote { .. } |

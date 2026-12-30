@@ -25,6 +25,14 @@ fn Book.selectable(b: Book, mode: Mode) -> bool {
     b.supports(mode) || (b.switchable && mode != .Along)
 }
 
+fn mode_key(mode: Mode) -> str {
+    match mode {
+        .Read => "mode-read"
+        .Listen => "mode-listen"
+        .Along => "mode-along"
+    }
+}
+
 fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode, width: f32) {
     let choices = [Mode.Read, .Listen, .Along]
     // Include the segmented control inset, each button's padding and its icon gap.
@@ -35,9 +43,16 @@ fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode, width: f32) {
         }
     }
     v.row("modes", segments(mut v, t)) { mut v =>
+        let ids: Vec<ui.Id> = []
+        for item in choices {
+            if b.selectable(item) { ids.push(v.scope_id().child(mode_key(item))) }
+        }
+        let i: u64 = 0
         for item in choices {
             if b.selectable(item) {
                 choice(mut v, t, mode_name(item), .Select { mode: item }, mode == item, width >= needed)
+                focus_keys(mut v, ids, i)
+                i += 1
             }
         }
     }

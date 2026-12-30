@@ -102,13 +102,18 @@ fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         v.text("label", "Typeface", caption)
         let faces = [ReaderFace.Source, .Literata, .Atkinson, .System, .Publisher]
         let cols = if width >= 530.0 { 5u64 } else if width >= 368.0 { 3u64 } else { 2u64 }
-        for i in 0..((faces.len() + cols - 1) / cols) {
-            v.row_ix(i, strip) { mut v =>
-                for j in (i * cols)..std.num.min(faces.len(), (i + 1) * cols) {
-                    let face = faces[j]
-                    let id = if face == .Publisher { (b.publisher_face(row) ?? ReaderFace.Source).native() } else { face.native() }
-                    text_chip(mut v, t, face.label(), .Face { face }, face == r.face, id)
-                }
+        let ids: Vec<ui.Id> = []
+        let tracks: Vec<ui.GridTrack> = []
+        for _ in 0..cols { tracks.push(.Fr { n: 1.0 }) }
+        for face in faces { ids.push(v.scope_id().child("choices").child(face.label())) }
+        let grid = strip
+        grid.w = .Fill
+        v.grid("choices", grid, tracks) { mut v =>
+            for i in 0..faces.len() {
+                let face = faces[i]
+                let id = if face == .Publisher { (b.publisher_face(row) ?? ReaderFace.Source).native() } else { face.native() }
+                text_chip(mut v, t, face.label(), .Face { face }, face == r.face, id)
+                focus_keys(mut v, ids, i, cols)
             }
         }
         if r.face == .Publisher {
@@ -124,16 +129,23 @@ fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     v.col("spacing", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Line spacing", caption)
         v.row("choice", strip) { mut v =>
+            let ids: Vec<ui.Id> = [v.scope_id().child("Normal"), v.scope_id().child("Wide")]
             text_chip(mut v, t, "Normal", .Spacing { wide: false }, !r.wide)
+            focus_keys(mut v, ids, 0)
             text_chip(mut v, t, "Wide", .Spacing { wide: true }, r.wide)
+            focus_keys(mut v, ids, 1)
         }
     }
     v.col("measure", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Page width", caption)
         v.row("choice", strip) { mut v =>
+            let ids: Vec<ui.Id> = [v.scope_id().child("Standard"), v.scope_id().child("Narrow"), v.scope_id().child("Wide")]
             text_chip(mut v, t, "Standard", .Width { measure: .Standard }, r.measure == .Standard)
+            focus_keys(mut v, ids, 0)
             text_chip(mut v, t, "Narrow", .Width { measure: .Narrow }, r.measure == .Narrow)
+            focus_keys(mut v, ids, 1)
             text_chip(mut v, t, "Wide", .Width { measure: .Wide }, r.measure == .Wide)
+            focus_keys(mut v, ids, 2)
         }
     }
     v.end(move group)

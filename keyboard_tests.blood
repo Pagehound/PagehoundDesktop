@@ -1,0 +1,284 @@
+namespace pagehound_desktop
+
+priv fn shortcut(mut s: State, mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell, key: ui.KeyIn)
+    needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    scene.input_with(mut s, .Key { key, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+    settle_form(mut s, mut scene, mut shell)
+}
+
+test "Find reaches the field from a quiet book, preserves the search and scrolls to later matches" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for press in [ui.KeyIn.Enter, .Space] {
+            let s = reader_sample(24, 4)
+            offline_input(mut s)
+            let scene = ui.Scene.new<Msg>(340.0, 440.0)
+            let shell = ui.FakeShell {}
+            layout_text(mut s, mut scene)
+            shortcut(mut s, mut scene, mut shell, .Char { ch: 'f' })
+            let root = s.reading_panel(0)
+            assert !s.reader_controls && s.panel == .Reading && s.reading_tab == .Find
+            expect_in_view(scene, root, root.child("find"))
+            scene.input_with(mut s, .Commit { text: "last train" }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.query == "last train" && s.hits.len() == 24
+            scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } }, draw_book_window, test_reader_event)
+            assert s.panel == .Reading && scene.focused() == root.child("find")
+            for _ in 0..3 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("batch").child("Next"))
+            form_key(mut s, mut scene, mut shell, press)
+            assert s.hit_start == 20
+            expect_in_view(scene, root, root.child("batch").child("Previous"))
+            for _ in 0..4 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.index(23))
+            shortcut(mut s, mut scene, mut shell, .Char { ch: 'f' })
+            expect_in_view(scene, root, root.child("find"))
+            assert s.hit_start == 20 && s.hits.len() == 24 && s.query == "last train"
+            for _ in 0..5 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.index(21))
+            form_key(mut s, mut scene, mut shell, press)
+            assert s.panel == .None && s.books[0].unmapped_paragraph == 21
+            scene.close()
+        }
+    }
+}
+
+test "Find in Read Along keeps audio and the current passage while opening and closing" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = along_sample()
+        offline_input(mut s)
+        s.player.playing = true
+        let scene = ui.Scene.new<Msg>(980.0, 680.0)
+        let shell = ui.FakeShell {}
+        layout_along(mut s, mut scene)
+        let frame = s.books[0].frame
+        shortcut(mut s, mut scene, mut shell, .Char { ch: 'f' })
+        assert s.mini.is_some() && s.player.playing && s.reading_tab == .Find
+        assert !s.net.progress.pending.is_some() && s.books[0].frame == frame
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.panel == .None && s.mode == .Along && s.mini.is_none() && s.player.playing
+        assert s.books[0].frame == frame && s.net.progress.pending.is_none()
+        scene.close()
+    }
+}
+
+test "Filters scroll to offscreen choices and restore focus to Filters after closing" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = samples()?
+        s.browser.section = .Books
+        let scene = ui.Scene.new<Msg>(330.0, 440.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        scene.input_with(mut s, .Focus { id: filter_toggle(false) }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.browser.filters && scene.focused() == filter_toggle(true)
+        let root = s.browser.scroller()
+        let formats = root.child("Format").child("choices")
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, root, formats.child("All formats"))
+        for _ in 0..3 { form_key(mut s, mut scene, mut shell, .Right) }
+        expect_in_view(scene, root, formats.child("Read Along"))
+        assert s.filter == .All
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.filter == .Both
+        for _ in 0..12 { form_key(mut s, mut scene, mut shell, .Tab) }
+        let rating = root.child("Sort by").child("choices").child("Rating")
+        expect_in_view(scene, root, rating)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.browser.order == .Rating
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert !s.browser.filters && scene.focused() == filter_toggle(false)
+        scene.close()
+    }
+}
+
+test "library keyboard navigation opens an author, returns and only quits on a deliberate shortcut" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for press in [ui.KeyIn.Enter, .Space] {
+            let s = samples()?
+            s.browser.section = .Books
+            let scene = ui.Scene.new<Msg>(1060.0, 700.0)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            let root = ui.key("window").child("page").child("shelf").child("browse").child("navigation").child("sections")
+            scene.input_with(mut s, .Focus { id: root.child("Books") }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Right)
+            assert scene.focused() == root.child("Authors") && s.browser.section == .Books
+            form_key(mut s, mut scene, mut shell, press)
+            assert s.browser.section == .Authors && s.browser.group.is_empty()
+            let groups = directory(s)
+            let index = s.rows_for(groups)[0]
+            let first = s.browser.scroller().child("results").index(index)
+            scene.input_with(mut s, .Focus { id: first }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, press)
+            assert !s.browser.group.is_empty() && s.browser.group == groups[index].id
+            for _ in 0..4 { form_key(mut s, mut scene, mut shell, .Escape) }
+            assert !scene.quit && s.browser.section == .Home && s.browser.group.is_empty()
+            shortcut(mut s, mut scene, mut shell, .Char { ch: ',' })
+            assert s.settings == .Appearance
+            scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { ctrl: true } }, draw_book_window, test_reader_event)
+            assert !scene.quit
+            scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+            assert scene.quit
+            scene.close()
+        }
+    }
+}
+
+test "reader activation and a deliberate Quit queue the visible place" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for key in [ui.KeyIn.Enter, .Space] {
+            let s = reader_sample(60, 0)
+            offline_input(mut s)
+            let scene = ui.Scene.new<Msg>(860.0, 580.0)
+            layout_text(mut s, mut scene)
+            scene.input_with(mut s, .Focus { id: s.flow.list_id().index(3) }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key }, draw_book_window, test_reader_event)
+            assert s.books[0].unmapped_paragraph == 3
+            s.scroll_text(280.0, 1)
+            let row = s.books[0].unmapped_paragraph
+            assert row > 3 && s.flow.dirty
+            scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+            assert scene.quit && !s.flow.dirty
+            assert s.net.progress.pending is .Some(p) && (p.request.paragraph == row ||
+                (p.later is .Some(next) && next.paragraph == row))
+            scene.close()
+        }
+    }
+}
+
+test "book options keep Tab in the menu, restore the ellipsis and accept Quit" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = reader_sample(3, 0)
+        offline_input(mut s)
+        s.window_width = 1060.0
+        s.inspect_book(0, ui.Id.none())
+        let scene = ui.Scene.new<Msg>(1060.0, 700.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let _ = s.measure_more(scene, 0)
+        let more = s.detail_controls_id(0).child("modes").child("more")
+        scene.input_with(mut s, .Focus { id: more }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        let first = options_menu().child("Book details")
+        assert scene.focused() == first
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        assert scene.focused() == options_menu().child("Manage editions")
+        form_key(mut s, mut scene, mut shell, .Tab)
+        assert scene.focused() == first
+        shortcut(mut s, mut scene, mut shell, .Char { ch: 'w' })
+        assert !scene.quit && s.book_page == .Options
+        s.books[0].title = std.text.repeat("A very long title ", 14)
+        s.window_width = 320.0
+        scene.input_with(mut s, .Resize { width: 320.0, height: 400.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        let narrow = s.detail_controls_id(0).child("modes").child("more")
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, ui.key("window").child("page").child("details-${s.books[0].id()}"), narrow)
+        assert s.book_page == .Summary
+        form_key(mut s, mut scene, mut shell, .Space)
+        scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+        assert scene.quit
+        scene.close()
+    }
+}
+
+test "device Find and keyboard quit keep the selected place on disk without an account" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let uuid = std.Uuid.v4()?
+        let root = ".blood/test-${uuid.text()}-"
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        s.open_device()
+        assert s.add_device_file("fixtures/mail.epub")
+        s.prepare_device(0)
+        s.current = .Some(0)
+        s.mode = .Read
+        s.align_reader()
+        let scene = ui.Scene.new<Msg>(880.0, 620.0)
+        let shell = ui.FakeShell {}
+        layout_text(mut s, mut scene)
+        shortcut(mut s, mut scene, mut shell, .Char { ch: 'f' })
+        assert scene.focused() == s.reading_panel(0).child("find")
+        scene.input_with(mut s, .Commit { text: "wheels" }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.hits == [1u64]
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.panel == .None && s.books[0].unmapped_paragraph == 1
+        s.books[0].unmapped_paragraph = 2
+        s.flow.dirty = true
+        scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+        assert scene.quit
+        scene.close()
+        let next = State { books: [], login: LoginStore { home: root.clone() } }
+        next.open_device()
+        assert !next.online() && next.books[0].unmapped_paragraph == 2
+    }
+}
+
+test "Settings and Refresh shortcuts leave a library draft untouched" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = samples()?
+        s.browser.section = .Collections
+        s.begin_edit(.Create)
+        s.draft = "Next"
+        let scene = ui.Scene.new<Msg>(960.0, 640.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        shortcut(mut s, mut scene, mut shell, .Char { ch: ',' })
+        shortcut(mut s, mut scene, mut shell, .Char { ch: 'r' })
+        assert s.edit is .Create && s.draft == "Next" && s.settings == .Closed
+        scene.close()
+    }
+}
+
+test "keyboard quit checkpoints advanced audio in Listen and Read Along" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for mode in [Mode.Listen, .Along] {
+            let s = along_sample()
+            offline_input(mut s)
+            s.mode = mode
+            s.player.playing = true
+            s.stream.checkpoint = 9 * RATE
+            let scene = ui.Scene.new<Msg>(880.0, 660.0)
+            let shell = ui.FakeShell {}
+            if mode == .Along { layout_along(mut s, mut scene) }
+            else { settle_form(mut s, mut scene, mut shell) }
+            scene.input_with(mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw_book_window, test_reader_event)
+            assert scene.quit && !s.player.playing
+            assert s.net.progress.pending is .Some(p) && p.request.item == "audio" && p.request.seconds == 12.0
+            scene.close()
+        }
+    }
+}
+
+test "typeface resize reveals the same choice and a matching heading appears once" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = reader_sample(10, 1)
+        offline_input(mut s)
+        s.books[0].toc = ["", "", s.books[0].text[0].clone()]
+        s.panel = .Reading
+        s.reading_tab = .Find
+        s.whole_book = true
+        s.find_passages("train")
+        let scene = ui.Scene.new<Msg>(1060.0, 820.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = s.reading_panel(0)
+        assert scene.rect_of(root.index(0).child("hit").child("section")).is_none()
+        scene.input_with(mut s, .Focus { id: root.child("tools").child("Text") }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        let faces = root.child("face").child("choices")
+        let last = faces.child("Book’s own")
+        scene.input_with(mut s, .Focus { id: faces.child("Source Serif") }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Left)
+        expect_in_view(scene, root, last)
+        scene.input_with(mut s, .Resize { width: 320.0, height: 400.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, last)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.options.face == .Publisher
+        scene.close()
+    }
+}

@@ -18,23 +18,25 @@ fn State.detail_controls_id(s: State, i: u64) -> ui.Id {
     feature.child("controls")
 }
 
+fn options_menu() -> ui.Id { ui.key("window").child("options").child("position").child("menu") }
+
 fn State.change_book_page(mut s: State, target: BookPage, mut cmds: ui.Cmds<Msg>) {
     let .Some(i) = s.current else { return }
     if s.panel != .Details || i >= s.books.len() || s.preview.is_some() || !(s.edit is .None) ||
         s.local.removing || s.net.transfer.stage != .Closed { return }
-    let controls = s.detail_controls_id(i)
-    match target {
-        .Summary => cmds.focus(controls.child("modes").child("more"))
+    let focus = match target {
+        .Summary => s.detail_controls_id(i).child("modes").child("more")
         .Options => {
             if s.book_page != .Summary { return }
-            cmds.focus(ui.key("window").child("options").child("position").child("menu").child("Book details"))
+            options_menu().child("Book details")
         }
         .Information => {
             if s.book_page != .Options { return }
-            cmds.focus(ui.key("window").child("page").child("information-${s.books[i].id()}").child("body").child("Back"))
+            ui.key("window").child("page").child("information-${s.books[i].id()}").child("body").child("Back")
         }
     }
     s.book_page = target
+    s.form_target(focus, mut cmds)
 }
 
 @derive(Copy)
@@ -83,6 +85,8 @@ fn book_options(mut v: ui.View<Msg>, s: State, t: Palette) {
             v.col("menu", ui.Box { w: .Fixed { pt: width }, style: sheet, pad: ui.Insets.all(6.0) }) { mut v =>
                 v.describe_dialog()
                 v.describe_label("More options")
+                form_tabs(mut v)
+                quit_keys(mut v)
                 v.key(.Escape, ui.Mods {}, .BookView { target: .Summary })
                 for (label, icon, msg) in options {
                     v.row(label, ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0),

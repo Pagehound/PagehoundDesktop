@@ -113,12 +113,23 @@ fn ChapterList.page(mut list: ChapterList, forward: bool) {
     } else { list.start -= std.num.min(list.start, CONTENTS_BATCH) }
 }
 
+fn State.reading_panel(s: State, i: u64) -> ui.Id {
+    ui.key("window").child("page").child("panel").child("book-${s.books[i].id()}-${s.panel}")
+}
+
+fn State.can_find(s: State) -> bool {
+    let .Some(i) = s.current else { return false }
+    i < s.books.len() && !s.books[i].positions.is_empty() && s.settings == .Closed &&
+        s.net.transfer.stage == .Closed && s.preview.is_none() && s.edit is .None &&
+        s.player.speed_menu.is_none() && s.player.drag.is_none() && !s.net.opening() &&
+        (s.panel == .Reading || s.reading_page())
+}
+
 fn State.turn_contents(mut s: State, i: u64, forward: bool, mut cmds: ui.Cmds<Msg>) {
     if s.panel != .Reading || s.reading_tab != .Contents || s.chapter_list.rows.len() <= CONTENTS_BATCH { return }
     s.chapter_list.page(forward)
     let next = s.chapter_list.start == 0 || (forward && s.chapter_list.end() < s.chapter_list.rows.len())
-    let parent = ui.key("window").child("page").child("panel").child("book-${s.books[i].id()}-${s.panel}")
-    cmds.focus(parent.child("chapters").child(if next { "Next" } else { "Previous" }))
+    s.form_target(s.reading_panel(i).child("chapters").child(if next { "Next" } else { "Previous" }), mut cmds)
 }
 
 fn Book.current_section(b: Book, mode: Mode) -> Option<u64> {

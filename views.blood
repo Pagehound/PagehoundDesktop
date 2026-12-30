@@ -121,11 +121,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
         color: .Some(fg), font: dims.font
     })
     let key = match msg {
-        .Select { mode } => match mode {
-            .Read => "mode-read"
-            .Listen => "mode-listen"
-            .Along => "mode-along"
-        }
+        .Select { mode } => mode_key(mode)
         .Rate { stars } => "rate-$stars"
         .UndoMark { item } => "undo-$item"
         .Membership { id } => "member-$id"
@@ -271,21 +267,27 @@ fn page_margin(width: f32) -> f32 {
     std.num.max<f32>(if width < 620.0 { 12.0 } else { 48.0 }, (width - 1144.0) / 2.0)
 }
 
+fn quit_keys(mut v: ui.View<Msg>) {
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+}
+
 priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let margin = page_margin(v.width())
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
-    v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
-    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
-    if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() {
+    quit_keys(mut v)
+    if s.preview.is_none() && s.book_page != .Options {
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+    }
+    if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() && s.edit is .None {
+        if s.online() && !s.net.loading() && !s.net.reload && s.can_refresh_library() {
+            v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Reload)
+        }
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { screen: .Appearance })
-        if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) {
+        if !s.online() && s.local.loaded && !s.local.blocked && (s.mini.is_none() || !s.player.playing) {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .AddBooks)
-            v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .AddBooks)
         }
         if s.net.can_upload() && s.transfer_ready() {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Upload)
-            v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .Upload)
         }
     }
     let back: Msg = if s.preview.is_some() { .FinishLook { apply: false } }
@@ -318,10 +320,18 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         else if s.browser.section == .Books { .Navigate { section: .Home } }
         else if s.browser.section != .Home { .Navigate { section: .Books } }
         else { .Poll }
+    if s.can_find() { v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind) }
+    // Keep word navigation and draft cancellation with text fields.
+    if s.current.is_some() && s.edit is .None && s.preview.is_none() && s.player.drag.is_none() &&
+        (s.panel == .None || (s.panel == .Details && s.book_page != .Options && !s.local.removing) ||
+        (s.panel == .Reading && s.reading_tab != .Find)) && s.net.transfer.stage == .Closed && s.settings == .Closed {
+        v.key(.Left, ui.Mods { opt: true }, back.clone())
+        v.key(.Char { ch: '[' }, ui.Mods { cmd: true }, back.clone())
+    }
     if !(back is .Poll) { v.key(.Escape, ui.Mods {}, back) }
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
-        if s.preview.is_none() && !s.form_root().is_none() { form_tabs(mut v) }
+        if s.form_root() == v.scope_id() { form_tabs(mut v) }
         if !s.reading_page() { masthead(mut v, s, t, width) }
         if s.online() && !s.net.work.problem.is_empty() { work_notice(mut v, s, t) }
         if s.online() && !s.net.collections.problem.is_empty() { collection_notice(mut v, s.net.collections, t) }
