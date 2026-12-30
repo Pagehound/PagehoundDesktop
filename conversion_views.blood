@@ -1,0 +1,97 @@
+namespace pagehound_desktop
+
+fn AudioField.selected_label(f: AudioField) -> str {
+    for option in f.choices { if f.value == option.value { return option.label.clone() } }
+    ""
+}
+
+fn copy_choices(mut v: ui.View<Msg>, t: Palette, fields: Vec<AudioField>, width: f32) {
+    for f in fields {
+        let label = match f.key { "format" => "Format", "bitrate" => "Bitrate", _ => "Channels" }
+        if f.choices.len() == 1 {
+            account_text(mut v, t, f.key, f.selected_label())
+            continue
+        }
+        let items: Vec<Msg> = []
+        for option in f.choices {
+            items.push(.Convert { event: .Pick { key: f.key.clone(), value: option.value.clone(), label: option.label.clone() } })
+        }
+        choices(mut v, t, label, items, .Convert { event: .Pick { key: f.key.clone(), value: f.value.clone(), label: "" } }, width)
+    }
+}
+
+fn copy_options(mut v: ui.View<Msg>, t: Palette, q: Conversion, width: f32) {
+    let first = q.sections[0]
+    let single = q.job.is_empty() && first.actions[0].fields[0].key == "format" && first.actions[0].fields[0].choices.len() == 1
+    if !first.detail.is_empty() && !single { account_text(mut v, t, "detail", first.detail) }
+    if q.job.is_empty() {
+        copy_choices(mut v, t, first.actions[0].fields, width)
+        action(mut v, t, "Review", .Convert { event: .Review { section: 0, command: 0 } }, true)
+        if q.sections.len() > 1 { heading(mut v, t, "Saved copies") }
+        for j in 1..q.sections.len() {
+            let copy = q.sections[j]
+            let row = if width >= 490.0 { v.open_row(copy.output, ui.Box { gap: 10.0, align: .Center }) }
+                else { v.open_col(copy.output, ui.Box { gap: 4.0 }) }
+            v.text_box("name", copy.title, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            action(mut v, t, "Remove copy", .Convert { event: .Review { section: j, command: 0 } })
+            v.end(move row)
+        }
+    } else {
+        let row = if width >= 340.0 { v.open_row("actions", ui.Box { gap: 10.0 }) }
+            else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+        for i in 0..first.actions.len() {
+            let a = first.actions[i]
+            action(mut v, t, a.label, .Convert { event: .Review { section: 0, command: i } }, !a.destructive)
+        }
+        v.end(move row)
+    }
+}
+
+fn conversion_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let q = s.net.conversion
+    let page = q.page
+    v.scroll("conversion", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 26.0) }) { mut v =>
+        if page == .Verify { account_text(mut v, t, "checking", "Checking access…"); return }
+        if page == .Saving { account_text(mut v, t, "saving", "Saving…"); v.describe_live_polite(); return }
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            action(mut v, t, "Back", .Convert { event: .Back })
+            if page == .Options || page == .Load {
+                glyph(mut v, "audio", .Headphones, 24.0, t.accent)
+                v.describe_label("Audio conversion")
+            }
+        }
+        if page == .Load { account_text(mut v, t, "checking", "Checking options…"); v.describe_live_polite(); return }
+        if !q.message.is_empty() { account_text(mut v, t, "notice", q.message); v.describe_live_polite() }
+        if page == .Done || page == .Error {
+            if page == .Error && q.bound(s) { action(mut v, t, "Check again", .Convert { event: .Reload }) }
+            if q.job.is_empty() { action(mut v, t, "Activity", .Convert { event: .Activity }, true) }
+            return
+        }
+        let .Some(target) = q.target else { return }
+        let .Some(i) = s.record_index(target.item) else { return }
+        let b = s.books[i]
+        let .Some(j) = b.edition_index(target.item) else { return }
+        let ed = b.editions[j]
+        let title = q.sections[0].title
+        v.col("identity", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("book", title, .Fill, .Hug, v.style(type_style(t.ink, if width < 420.0 { 27.0 } else { 34.0 }, ui.FACE_USER)))
+            v.describe_heading()
+            if title == ed.title && !ed.author.is_empty() { account_text(mut v, t, "credit", ed.author) }
+        }
+        if page == .Options { copy_options(mut v, t, q, width); return }
+        if page == .Review {
+            let section = q.sections[q.section]
+            let a = section.actions[q.command]
+            let detail = if q.job.is_empty() { section.title.clone() } else { section.detail.clone() }
+            if a.id == "start" {
+                let parts: Vec<str> = []
+                for f in a.fields { parts.push(f.selected_label()) }
+                detail = std.text.join(parts, " · ")
+            }
+            account_text(mut v, t, "details", detail)
+            account_text(mut v, t, "confirmation", a.confirmation)
+            action(mut v, if a.destructive { t.for_action("revoke") } else { t },
+                if a.id == "start" { "Convert audio" } else { a.label.clone() }, .Convert { event: .Confirm }, true)
+        }
+    }
+}

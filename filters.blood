@@ -107,6 +107,7 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
             let label = match item {
                 .FilterBy { value } => format_name(value)
                 .Order { value } => sort_name(value)
+                .Convert { event: .Pick { label, .. } } => label.clone()
                 .PerPage { count } => "$count"
                 .Progress { value } => progress_name(value)
                 _ => ""
@@ -130,6 +131,7 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
                 let selected = match (option, current) {
                     (.FilterBy { value: x }, .FilterBy { value: y }) => x == y
                     (.Order { value: x }, .Order { value: y }) => x == y
+                    (.Convert { event: .Pick { value: x, .. } }, .Convert { event: .Pick { value: y, .. } }) => x == y
                     (.PerPage { count: x }, .PerPage { count: y }) => x == y
                     (.Progress { value: x }, .Progress { value: y }) => x == y
                     _ => false

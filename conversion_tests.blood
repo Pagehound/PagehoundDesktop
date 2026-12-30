@@ -1,0 +1,398 @@
+namespace pagehound_desktop
+
+priv fn conversion_example() -> State {
+    let s = curator(false, false)
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.convert = true
+    a.nativeManage = true
+    s.net.account = .Some(move a)
+    s.current = s.record_index("voice")
+    s.panel = .Details
+    s.book_page = .Options
+    move s
+}
+
+priv fn option_field(key: str, values: Vec<str>) -> AudioField {
+    let choices: Vec<AudioChoice> = []
+    for x in values { choices.push(AudioChoice { value: x.clone(), label: x.clone() }) }
+    AudioField { key: key.clone(), value: values[0].clone(), choices, kind: "choice" }
+}
+
+priv fn conversion_form() -> ConversionResponse {
+    let a = AudioCommand { id: "start", label: "Convert audio", confirmation: "Make a copy?", fields: [
+        option_field("format", ["m4b", "opus", "mp3"]), option_field("bitrate", ["source", "96"]), option_field("channels", ["2", "1"])] }
+    ConversionResponse { changed: false, revision: "old", sections: [CopySection { title: "Train", actions: [a] }] }
+}
+
+priv fn copy_action(mut s: State, event: CopyEvent) {
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.account_event(.Convert { event: event.clone() }, mut cmds)
+}
+
+priv fn open_copy(mut s: State) {
+    copy_action(mut s, .Open { item: "voice" })
+    s.schedule()
+    assert s.net.job == .Conversion && s.book_page == .Summary
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.method == 1 && req.path == "/v1/manage" && req.body == "{\"area\":\"convert\",\"id\":\"voice\"}"
+    reply(mut s, 200, std.json.encode(conversion_form()))
+    assert s.net.conversion.page == .Options
+}
+
+test "audio conversion honors scope, grants and the exact recording being reviewed" {
+    for i in 0..4 {
+        let s = conversion_example()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        if i == 0 { a.convert = false }
+        if i == 1 { a.download = false }
+        if i == 2 { a.nativeManage = false }
+        if i == 3 { s.browser.scope = "private" }
+        s.net.account = .Some(move a)
+        copy_action(mut s, .Open { item: "voice" })
+        assert s.net.conversion.page == .Closed
+    }
+    let s = conversion_example()
+    open_copy(mut s)
+    copy_action(mut s, .Review { section: 0, command: 0 })
+    let .Some(i) = s.current else { assert false; return }
+    s.books[i].editions[0].generation = "changed"
+    copy_action(mut s, .Confirm)
+    s.schedule()
+    assert s.net.job != .Conversion && s.net.conversion.page != .Saving
+    s.clear_remote()
+    assert s.net.conversion.page == .Closed
+}
+
+test "audio conversion never queues a second copy on lost response conflict or token rotation" {
+    for code in [401i32, -1, 409, 403, 200] {
+        let s = conversion_example()
+        open_copy(mut s)
+        copy_action(mut s, .Pick { key: "channels", value: "1", label: "Mono" })
+        copy_action(mut s, .Pick { key: "format", value: "opus", label: "Opus" })
+        copy_action(mut s, .Pick { key: "bitrate", value: "0", label: "Invalid" })
+        copy_action(mut s, .Review { section: 0, command: 0 })
+        assert s.net.conversion.page == .Review
+        copy_action(mut s, .Confirm)
+        s.schedule()
+        let .Some(req) = s.request_for() else { assert false; return }
+        let body = std.json.decode<StartCopy>(req.body)?
+        assert body.id == "voice" && body.revision == "old" && body.values.bitrate == "source" &&
+            body.values.format == "opus" && body.values.channels == "1"
+        reply(mut s, code, "{}")
+        if code == 403 { assert s.net.conversion.page == .Closed && !s.net.catalog_ready; continue }
+        if code == 401 {
+            assert s.net.job == .Renew && s.net.conversion.page == .Load
+            reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"nativeManage\":true,\"convert\":true,\"accessToken\":\"again\",\"refreshToken\":\"two\"}")
+        } else {
+            assert s.net.conversion.page == .Error && s.net.conversion.sections.is_empty()
+            copy_action(mut s, .Confirm)
+            assert s.net.conversion.page == .Error
+            copy_action(mut s, .Reload)
+            s.schedule()
+        }
+        assert s.request_for() is .Some(r) && r.body == "{\"area\":\"convert\",\"id\":\"voice\"}"
+    }
+}
+
+priv fn control_section(job: str, op: str, label: str) -> CopySection {
+    let action = AudioCommand { id: op.clone(), label: label.clone(), confirmation: "For everyone?",
+        destructive: op == "cancel" || op == "discard", values: AudioTarget { job: job.clone(), revision: "worker" } }
+    CopySection { title: "Night Mail", actions: [action] }
+}
+
+test "audio conversion isolates Activity jobs and sends the nested revision for each confirmed action" {
+    for (op, label) in [("pause", "Pause"), ("resume", "Resume"), ("resume", "Retry"), ("cancel", "Cancel conversion"), ("discard", "Remove copy")] {
+        let s = conversion_example()
+        s.current = .None
+        s.panel = .None
+        s.book_page = .Summary
+        s.settings = .Jobs
+        let row = WorkRow { kind: "mp3", state: "running", id: "wanted", item: "voice", progress: 10 }
+        s.net.work.rows = [row]
+        copy_action(mut s, .Inspect { id: "wanted" })
+        s.schedule()
+        assert s.request_for() is .Some(query) && query.body == "{\"area\":\"activity\"}"
+        let section = control_section("wanted", op, label)
+        if op == "discard" { section.output = "wanted"; section.format = "mp3" }
+        reply(mut s, 200, std.json.encode(ConversionResponse {
+            changed: false, sections: [control_section("other", "resume", "Approve"), section] }))
+        assert s.net.conversion.sections.len() == 1 && s.net.conversion.sections[0].actions[0].label == label
+        copy_action(mut s, .Review { section: 0, command: 0 })
+        copy_action(mut s, .Back)
+        assert s.net.conversion.page == .Options && s.net.job == .Idle
+        copy_action(mut s, .Review { section: 0, command: 0 })
+        copy_action(mut s, .Confirm)
+        s.schedule()
+        let .Some(req) = s.request_for() else { assert false; return }
+        let wire = std.json.decode<ControlCopy>(req.body)?
+        assert wire.action == op && wire.area == "activity" && wire.id.is_empty() &&
+            wire.values.job == "wanted" && wire.values.revision == "worker"
+        reply(mut s, 200, "{\"changed\":true,\"sections\":[]}")
+        assert s.net.conversion.page == .Done && s.net.work.feed
+    }
+}
+
+test "audio conversion refuses unknown fields, missing defaults and cross-job controls" {
+    let q = Conversion {}
+    let bad = conversion_form()
+    bad.sections[0].actions[0].fields[1].value = "0"
+    assert !q.read(move bad)
+    let extra = conversion_form()
+    extra.sections[0].actions[0].fields[1].key = "unknown"
+    assert !q.read(move extra)
+    let retained = conversion_form()
+    let row = control_section("other", "discard", "Remove copy")
+    row.format = "opus"
+    row.output = "copy"
+    retained.sections.push(move row)
+    assert !q.read(move retained)
+    q.job = "wanted"
+    q.kind = "opus"
+    assert !q.read(ConversionResponse { changed: false, sections: [control_section("wanted", "resume", "Approve")] })
+    assert !q.read(ConversionResponse { changed: false, sections: [control_section("other", "pause", "Pause")] })
+}
+
+
+priv fn run_conversion(mut s: State, kind: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let audio = s.books[0].audio.clone()
+    let .Some(j) = s.books[0].edition_index(audio) else { assert false; return }
+    let place = s.books[0].editions[j].revision()
+    s.inspect_book(0, ui.Id.none())
+    let cmds = ui.Cmds.new<Msg>()
+    s.change_book_page(.Options, mut cmds)
+    copy_action(mut s, .Open { item: audio.clone() })
+    exchange(mut s)
+    assert s.net.conversion.page == .Options
+    let format = s.net.conversion.sections[0].actions[0].fields[0]
+    assert format.key == "format" && format.choices.len() == (if kind == "m4b" { 1 } else { 3 }) && format.supports(kind)
+    copy_action(mut s, .Pick { key: "format", value: kind.clone(), label: "" })
+    copy_action(mut s, .Review { section: 0, command: 0 })
+    copy_action(mut s, .Confirm)
+    exchange(mut s)
+    assert s.net.conversion.page == .Done
+    copy_action(mut s, .Activity)
+    exchange(mut s)
+    assert s.settings == .Jobs
+    let ready = ""
+    for _ in 0..90 {
+        for job in s.net.work.rows {
+            if job.item == audio && job.kind == kind && !job.expired && job.state == "complete" { ready = job.id.clone(); break }
+        }
+        if !ready.is_empty() { break }
+        std.time.sleep(std.time.millis(250))
+        assert s.account_event(.RefreshJobs, mut cmds)
+        exchange(mut s)
+    }
+    assert !ready.is_empty()
+    copy_action(mut s, .Inspect { id: ready.clone() })
+    exchange(mut s)
+    assert s.net.conversion.page == .Options && s.net.conversion.sections[0].output == ready
+    if kind == "m4b" {
+        copy_action(mut s, .Back)
+        s.net.work.leave_feed()
+        s.settings = .Closed
+        s.inspect_book(0, ui.Id.none())
+        s.change_book_page(.Options, mut cmds)
+        copy_action(mut s, .Open { item: audio.clone() })
+        exchange(mut s)
+        assert s.net.conversion.sections.len() == 2 && s.net.conversion.sections[1].output == ready
+    }
+    copy_action(mut s, .Review { section: if kind == "m4b" { 1 } else { 0 }, command: 0 })
+    copy_action(mut s, .Confirm)
+    exchange(mut s)
+    assert s.net.conversion.page == .Done && s.net.conversion.message == "Copy removed."
+    copy_action(mut s, .Back)
+    assert s.books[0].editions[j].revision() == place && s.books[0].audio == audio
+}
+
+test "disposable Pagehound audio conversion makes M4B and chapter archives then discards only copies" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        // A retained output must also bind to the original job without Activity.
+        let copy = control_section("wanted", "discard", "Remove copy")
+        copy.format = "m4b"
+        copy.output = "wanted"
+        assert copy.controls("wanted", "m4b") && !copy.controls("other", "m4b")
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        for (kind, user) in [("m4b","matched"), ("opus","exporter"), ("mp3","exporter")] {
+            let s = State { books: [], settings: .Account, login: LoginStore { home: "$root/$kind/" } }
+            defer HTTPS.drop(s.net.request)
+            s.net.origin = "https://localhost:$n"
+            login_client(mut s, user)
+            run_conversion(mut s, kind)
+            s.net.job = .Logout
+            exchange(mut s)
+        }
+    }
+}
+
+
+test "audio conversion opens from the actual book menu and stays keyboard accessible on short screens" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 920.0] {
+            let s = conversion_example()
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(width, 420.0)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            let menu = options_menu().child("Convert audio")
+            assert scene.control(menu).is_some()
+            scene.input_with(mut s, .Focus { id: menu }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.book_page == .Summary && s.net.conversion.page == .Load
+            s.conversion_result(200, std.json.encode(conversion_form()))
+            settle_form(mut s, mut scene, mut shell)
+            let root = ui.key("window").child("page").child("conversion")
+            assert scene.focused() == root.child("top").child("Back")
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Right)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.net.conversion.sections[0].actions[0].fields[0].value == "opus"
+            for _ in 0..6 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("Review"))
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.net.conversion.page == .Review
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.conversion.page == .Options
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.conversion.page == .Closed && s.panel == .Details
+            scene.close()
+        }
+    }
+}
+
+test "audio conversion keeps pause available without abandoning the reviewed request" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = conversion_example()
+        open_copy(mut s)
+        copy_action(mut s, .Review { section: 0, command: 0 })
+        let .Some(i) = s.current else { assert false; return }
+        s.net.request = 1
+        s.books[i].duration = 60 * RATE
+        s.mini = .Some(MiniPlayer { index: i, item: "voice", generation: s.books[i].editions[0].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        s.player.playing = true
+        let scene = ui.Scene.new<Msg>(320.0, 406.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = ui.key("window").child("page").child("mini-player")
+        assert scene.control(root.child("toggle")).is_some()
+        scene.input_with(mut s, .Focus { id: root.child("toggle") }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert !s.player.playing && s.net.conversion.page == .Review
+        scene.close()
+    }
+}
+
+test "audio conversion can abandon a read and refresh an expired job without losing the catalog" {
+    let s = conversion_example()
+    copy_action(mut s, .Open { item: "voice" })
+    s.schedule()
+    assert s.net.job == .Conversion
+    s.net.request = 123
+    copy_action(mut s, .Back)
+    assert s.net.job == .Idle && s.net.request == 0
+    s.book_page = .Options
+    open_copy(mut s)
+    copy_action(mut s, .Back)
+    s.settings = .Jobs
+    s.current = .None
+    s.panel = .None
+    s.net.work.rows = [WorkRow { id: "job", kind: "m4b", item: "voice", state: "complete", progress: 100 }]
+    copy_action(mut s, .Inspect { id: "job" })
+    s.schedule()
+    reply(mut s, 404)
+    assert s.net.conversion.page == .Verify
+    s.schedule()
+    assert s.request_for() is .Some(check) && check.path == "/v1/items/voice"
+    let .Some(i) = s.record_index("voice") else { assert false; return }
+    let recording = std.json.encode(s.books[i].editions[0])
+    reply(mut s, 200, recording)
+    assert s.net.conversion.page == .Error && s.net.work.feed && s.net.catalog_ready && s.books.len() == 2
+    assert s.settings == .Jobs
+}
+
+test "audio conversion missing job with revoked access clears the stale book after the item check" {
+    let s = conversion_example()
+    copy_action(mut s, .Open { item: "voice" })
+    s.schedule()
+    reply(mut s, 404)
+    copy_action(mut s, .Back)
+    s.schedule()
+    assert s.net.conversion.page == .Verify && s.net.job == .Conversion
+    reply(mut s, 404)
+    assert !s.net.catalog_ready && s.books.is_empty() && s.net.conversion.page == .Closed
+}
+
+test "audio conversion Activity reveals older jobs by keyboard and returns to the right row" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = conversion_example()
+        s.current = .None
+        s.panel = .None
+        s.settings = .Jobs
+        s.book_page = .Summary
+        s.net.request = 1
+        for i in 0..12 {
+            s.net.work.rows.push(WorkRow { id: "job-$i", kind: "m4b", item: "voice", state: "running", progress: 15 })
+        }
+        let scene = ui.Scene.new<Msg>(320.0, 412.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = ui.key("window").child("page").child("activity").child("jobs")
+        scene.input_with(mut s, .Focus { id: root.child("top").child("Refresh") }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        assert scene.focused() == root.child("top").child("Refresh")
+        for _ in 0..11 { form_key(mut s, mut scene, mut shell, .Tab) }
+        expect_in_view(scene, root, root.child("job-10"))
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.net.conversion.job == "job-10" && s.net.conversion.page == .Load
+        let row = control_section("job-10", "pause", "Pause")
+        row.title = "Renamed recording"
+        s.conversion_result(200, std.json.encode(ConversionResponse { changed: false, sections: [row] }))
+        settle_form(mut s, mut scene, mut shell)
+        assert s.net.conversion.page == .Options
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, root, root.child("job-10"))
+        scene.close()
+    }
+}
+
+test "audio conversion Activity releases loaded text on leaving the book" {
+    let s = conversion_example()
+    open_copy(mut s)
+    let .Some(i) = s.current else { assert false; return }
+    s.books[i].text = ["Retained paragraph"]
+    s.books[i].timing.id = "map"
+    s.net.conversion.page = .Done
+    copy_action(mut s, .Activity)
+    assert s.settings == .Jobs && s.current.is_none() && s.books[i].text.is_empty() && s.books[i].timing.id.is_empty()
+}
+
+test "audio conversion missing from a successful Activity response checks the recording before returning" {
+    for authorized in [true, false] {
+        let s = conversion_example()
+        s.settings = .Jobs
+        s.current = .None
+        s.panel = .None
+        s.book_page = .Summary
+        s.net.work.rows = [WorkRow { id: "old", kind: "m4b", item: "voice", state: "complete", progress: 100 }]
+        copy_action(mut s, .Inspect { id: "old" })
+        s.schedule()
+        let row = if authorized { control_section("other", "pause", "Pause") }
+            else { CopySection { title: "No jobs yet", actions: [] } }
+        reply(mut s, 200, std.json.encode(ConversionResponse { changed: false, sections: [row] }))
+        s.schedule()
+        assert s.net.conversion.page == .Verify && s.request_for() is .Some(r) && r.path == "/v1/items/voice"
+        if authorized {
+            let .Some(i) = s.record_index("voice") else { assert false; return }
+            let data = std.json.encode(s.books[i].editions[0])
+            reply(mut s, 200, data)
+            assert s.net.conversion.page == .Error && s.net.work.feed && s.net.catalog_ready
+        } else {
+            reply(mut s, 404)
+            assert s.net.conversion.page == .Closed && s.books.is_empty() && !s.net.catalog_ready
+        }
+    }
+}

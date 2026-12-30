@@ -86,6 +86,8 @@ pagehound init
 pagehound library-add Books "$dir/books"
 pagehound library-add Variable "$dir/vbr"
 printf '%s\n' sample-local-127 | pagehound user-add variable --library Variable
+printf '%s\n' sample-local-127 | pagehound user-add exporter --library Variable --download
+pagehound promote-admin exporter
 pagehound library-add Match "$dir/match"
 printf '%s\n' sample-local-127 | pagehound user-add matched --library Match --download
 pagehound promote-admin matched
@@ -126,6 +128,9 @@ python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/c
 # against the reader and two-client sync scenarios.
 python3 tools/catalog-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound library filters' --timeout 90
+mkdir "$dir/m4b" "$dir/mp3" "$dir/opus"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound audio conversion' --timeout 110
 # Run last. These clients intentionally split, rejoin and rename the seeded work.
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound edition management' --timeout 90

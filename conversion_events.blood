@@ -1,0 +1,182 @@
+namespace pagehound_desktop
+
+enum CopyEvent {
+    Open { item: str }
+    Inspect { id: str }
+    Pick { key: str, value: str, label: str }
+    Review { section: u64, command: u64 }
+    Confirm
+    Reload
+    Back
+    Activity
+}
+
+fn Conversion.waiting(q: Conversion) -> bool { q.page == .Load || q.page == .Verify || q.page == .Saving }
+
+fn Conversion.reload(mut q: Conversion, note: str) {
+    q.page = .Load
+    q.sections.clear()
+    q.revision = ""
+    q.section = 0
+    q.command = 0
+    q.message = note.clone()
+}
+
+fn State.open_conversion(mut s: State, event: CopyEvent) {
+    if !s.can_manage_book() || s.net.transfer.stage != .Closed || s.net.job == .Conversion ||
+        s.net.retry == .Conversion || s.preview.is_some() || !(s.edit is .None) { return }
+    let item = ""
+    let job = ""
+    let kind = ""
+    if event is .Open { item: id } && s.current is .Some(i) && s.panel == .Details && s.book_page == .Options {
+        if s.books[i].audio != id || s.net.busy_book(s.books[i]) { return }
+        item = id.clone()
+    } else if event is .Inspect { id } && s.current.is_none() && s.settings == .Jobs {
+        for row in s.net.work.rows {
+            if row.id != id { continue }
+            let .Some(i) = s.record_index(row.item) else { return }
+            if !s.job_controls(s.books[i], row) { return }
+            item = row.item.clone()
+            job = row.id.clone()
+            kind = row.kind.clone()
+            break
+        }
+    }
+    let .Some(i) = s.record_index(item) else { return }
+    if !s.can_convert(s.books[i]) { return }
+    let .Some(j) = s.books[i].edition_index(item) else { return }
+    let target = s.books[i].editions[j].stamp(s.net.advertised)
+    s.net.conversion = Conversion { page: .Load, target: .Some(move target), job, kind }
+    s.book_page = .Summary
+}
+
+fn State.copy_event(mut s: State, event: CopyEvent, mut cmds: ui.Cmds<Msg>) {
+    let root = ui.key("window").child("page")
+    let back = root.child("conversion").child("top").child("Back")
+    let q = s.net.conversion
+    if q.page == .Closed {
+        s.open_conversion(event)
+        if s.net.conversion.page == .Load { s.form_target(back, mut cmds) }
+        return
+    }
+    if q.page == .Saving || q.page == .Verify { return }
+    if event is .Back && q.page == .Review {
+        s.net.conversion.page = .Options
+        s.form_target(back, mut cmds)
+        return
+    }
+    if event is .Back || (event is .Activity && (q.page == .Done || q.page == .Error)) {
+        let job = q.job.clone()
+        let changed = q.page == .Done || q.page == .Error
+        // Only abandon the read. A token rotation may also serve playback.
+        if q.page == .Load {
+            if s.net.job == .Conversion {
+                s.net.request = 0
+                s.net.job = .Idle
+                s.net.retry = .Idle
+            } else if s.net.job == .Renew && s.net.retry == .Conversion {
+                s.net.retry = .NoResume
+            }
+        }
+        s.net.conversion = Conversion {}
+        if event is .Activity {
+            if s.current.is_some() {
+                if s.mini.is_some() && s.audio_index() == s.current { s.leave_book(.Shelf, mut cmds) }
+                else { s.return_to_shelf(.Shelf, mut cmds) }
+                s.shelf_focus = ShelfFocus {}
+            }
+            s.work_event(.Settings { screen: .Jobs }, mut cmds)
+            s.form_target(root.child("activity").child("jobs").child("top").child("Refresh"), mut cmds)
+        } else if s.current is .Some(i) {
+            s.form_target(s.detail_controls_id(i).child("modes").child("more"), mut cmds)
+        } else {
+            let jobs = root.child("activity").child("jobs")
+            s.form_target(if changed { jobs.child("top").child("Refresh") } else { jobs.child(job) }, mut cmds)
+        }
+        return
+    }
+    if !q.bound(s) { return }
+    if event is .Reload && q.page == .Error {
+        s.net.conversion.reload("")
+        s.form_target(back, mut cmds)
+    } else if event is .Pick { key, value, .. } && q.page == .Options && q.job.is_empty() {
+        let fields = q.sections[0].actions[0].fields
+        for i in 0..fields.len() {
+            if fields[i].key == key && fields[i].supports(value) {
+                s.net.conversion.sections[0].actions[0].fields[i].value = value.clone()
+                return
+            }
+        }
+    } else if event is .Review { section, command } && q.page == .Options &&
+        section < q.sections.len() && command < q.sections[section].actions.len() {
+        s.net.conversion.section = section
+        s.net.conversion.command = command
+        s.net.conversion.message = ""
+        s.net.conversion.page = .Review
+        s.form_target(back, mut cmds)
+    } else if event is .Confirm && q.page == .Review {
+        s.net.conversion.page = .Saving
+    }
+}
+
+fn State.conversion_result(mut s: State, code: i32, data: str) {
+    if !s.net.conversion.waiting() { return }
+    // A missing job can mean expiration or loss of library access.
+    // Do not expose the old catalog until the recording is verified.
+    if s.net.conversion.page == .Verify {
+        if code == 200 && s.net.conversion.target is .Some(target) &&
+            (try std.json.decode<Edition>(data)) is .Ok(ed) && ed.id == target.item && ed.kind == "audio" && s.same_audience(data) {
+            s.net.conversion.page = .Error
+            s.net.conversion.message = "This conversion is no longer available."
+            if s.settings == .Jobs { s.net.work.feed = true }
+        } else {
+            s.clear_remote()
+            s.settings = .Appearance
+            s.network_error("Couldn’t verify access to the recording. Refresh your library.")
+        }
+        return
+    }
+    let saving = s.net.conversion.page == .Saving
+    let failed = "Couldn’t load conversion options."
+    if saving {
+        if s.settings == .Jobs { s.net.work.feed = true }
+        failed = if code == 409 { "This job or book changed. Check the latest options." }
+            else { "The server didn’t confirm the change. Check Activity before trying again." }
+    } else if !s.net.conversion.job.is_empty() { failed = "This job is no longer available. Check Activity." }
+    if code == 404 {
+        s.net.conversion.reload("")
+        s.net.conversion.page = .Verify
+        return
+    }
+    if !s.net.conversion.bound(s) {
+        failed = "Your access to this recording changed."
+    } else if code == 200 && (try std.json.decode<ConversionResponse>(data)) is .Ok(reply) {
+        if !saving {
+            let activity = !reply.changed && !s.net.conversion.job.is_empty()
+            if s.net.conversion.read(move reply) { return }
+            // Activity is a list, so a vanished job normally means a 200
+            // page with no actions for it, even when access was revoked.
+            if activity {
+                s.net.conversion.reload("")
+                s.net.conversion.page = .Verify
+                return
+            }
+        } else if reply.changed && reply.sections.is_empty() {
+            let q = s.net.conversion
+            let label = q.sections[q.section].actions[q.command].id
+            s.net.conversion.message = match label {
+                "start" => "Conversion queued."
+                "pause" => "Pause requested."
+                "resume" => "Conversion restarted."
+                "cancel" => "Cancellation requested."
+                _ => "Copy removed."
+            }
+            s.net.conversion.page = .Done
+            s.net.conversion.sections.clear()
+            return
+        }
+    }
+    s.net.conversion.sections.clear()
+    s.net.conversion.page = .Error
+    s.net.conversion.message = failed
+}

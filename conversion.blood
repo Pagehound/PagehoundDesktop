@@ -1,0 +1,200 @@
+namespace pagehound_desktop
+
+// Only the selected recording or job enters the form. The activity feed
+// supplies identity and progress, never permission to operate on a job.
+@derive(std.Json)
+struct AudioChoice { value: str, label: str }
+
+@derive(std.Json)
+struct AudioField { key: str, kind: str, value: str, choices: Vec<AudioChoice> }
+
+@derive(std.Json)
+struct AudioTarget { job: str = "", revision: str = "" }
+
+@derive(std.Json)
+struct AudioCommand {
+    id: str
+    label: str
+    confirmation: str = ""
+    values: AudioTarget = AudioTarget {}
+    fields: Vec<AudioField> = []
+    destructive: bool = false
+}
+
+@derive(std.Json)
+struct CopySection {
+    title: str
+    detail: str = ""
+    output: str = ""
+    format: str = ""
+    actions: Vec<AudioCommand>
+}
+
+@derive(std.Json)
+struct ConversionResponse {
+    changed: bool
+    revision: str = ""
+    sections: Vec<CopySection>
+}
+
+@derive(std.Json)
+struct AudioOptions { format: str, bitrate: str, channels: str }
+
+@derive(std.Json)
+struct StartCopy { area: str = "convert", id: str, action: str = "start", revision: str, values: AudioOptions }
+
+@derive(std.Json)
+struct ControlCopy { area: str, id: str, action: str, values: AudioTarget }
+
+@derive(Copy, Eq)
+enum CopyPage { Closed, Load, Verify, Options, Review, Saving, Done, Error }
+
+struct Conversion {
+    page: CopyPage = .Closed
+    target: Option<EditionStamp> = .None
+    job: str = ""
+    kind: str = ""
+    revision: str = ""
+    sections: Vec<CopySection> = []
+    section: u64 = 0
+    command: u64 = 0
+    message: str = ""
+}
+
+fn conversion_kind(kind: str) -> bool { kind == "m4b" || kind == "mp3" || kind == "opus" }
+
+fn State.can_convert(s: State, b: Book) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let .Some(j) = b.edition_index(b.audio) else { return false }
+    a.nativeManage && a.download && a.convert && s.online() && s.net.catalog_ready &&
+        b.editions[j].kind == "audio" && s.curator_sees(b.editions[j])
+}
+
+fn State.job_controls(s: State, b: Book, row: WorkRow) -> bool {
+    conversion_kind(row.kind) && !row.expired && row.ebook.is_empty() && safe_item(row.id) && b.audio == row.item &&
+        (row.state == "queued" || row.state == "running" || row.state == "paused" || row.state == "complete" ||
+            row.state == "failed") && s.can_convert(b)
+}
+
+fn Conversion.bound(q: Conversion, s: State) -> bool {
+    let .Some(target) = q.target else { return false }
+    let .Some(i) = s.record_index(target.item) else { return false }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(target.item) else { return false }
+    s.can_convert(b) && b.editions[j].stamp(s.net.advertised) == target &&
+        (if q.job.is_empty() { s.current == .Some(i) && s.panel == .Details } else { s.current.is_none() && s.settings == .Jobs })
+}
+
+fn AudioField.supports(f: AudioField, value: str) -> bool {
+    for option in f.choices { if option.value == value { return true } }
+    false
+}
+
+fn AudioField.valid(f: AudioField) -> bool {
+    if f.kind != "choice" || !f.supports(f.value) { return false }
+    let values = std.Set.new<str>()
+    let labels = std.Set.new<str>()
+    for c in f.choices {
+        if !values.insert(c.value.clone()) || !labels.insert(c.label.clone()) || c.label.is_empty() || c.label.len() > 48 { return false }
+        let ok = match f.key {
+            "format" => conversion_kind(c.value)
+            "bitrate" => match c.value { "source" | "48" | "64" | "96" | "128" | "192" => true, _ => false }
+            "channels" => c.value == "1" || c.value == "2"
+            _ => false
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+fn AudioCommand.options(a: AudioCommand) -> Option<AudioOptions> {
+    if a.id != "start" || a.destructive || a.fields.len() != 3 || !a.values.job.is_empty() { return .None }
+    let values = AudioOptions { format: "", bitrate: "", channels: "" }
+    for f in a.fields {
+        if !f.valid() { return .None }
+        match f.key {
+            "format" => values.format = f.value.clone()
+            "bitrate" => values.bitrate = f.value.clone()
+            "channels" => values.channels = f.value.clone()
+            _ => return .None
+        }
+    }
+    if values.format.is_empty() || values.bitrate.is_empty() || values.channels.is_empty() { return .None }
+    .Some(move values)
+}
+
+fn CopySection.controls(row: CopySection, job: str, kind: str) -> bool {
+    if !safe_item(job) || row.actions.is_empty() || row.actions.len() > 2 { return false }
+    let seen = std.Set.new<str>()
+    for a in row.actions {
+        if a.values.job != job || !valid_token(a.values.revision) || a.values.revision.len() > 256 ||
+            a.values.revision != row.actions[0].values.revision || !a.fields.is_empty() || !seen.insert(a.id.clone()) { return false }
+        if a.destructive != (a.id == "cancel" || a.id == "discard") { return false }
+        let valid = match a.id {
+            "pause" => a.label == "Pause"
+            "resume" => a.label == "Resume" || a.label == "Retry"
+            "cancel" => a.label == "Cancel conversion"
+            "discard" => a.label == "Remove copy" && row.output == job && row.format == kind && conversion_kind(kind) && row.actions.len() == 1
+            _ => false
+        }
+        if !valid || ((a.id == "discard") != !row.output.is_empty()) { return false }
+    }
+    true
+}
+
+fn CopySection.displayable(row: CopySection) -> bool {
+    if row.title.is_empty() || row.title.len() > 2048 || row.detail.len() > 4096 { return false }
+    for a in row.actions { if a.confirmation.is_empty() || a.confirmation.len() > 1024 { return false } }
+    true
+}
+
+fn Conversion.read(mut q: Conversion, move reply: ConversionResponse) -> bool {
+    if reply.changed || reply.sections.is_empty() { return false }
+    if q.job.is_empty() {
+        if !valid_token(reply.revision) || reply.revision.len() > 256 { return false }
+        let first = reply.sections[0]
+        if !first.displayable() || first.actions.len() != 1 || first.actions[0].options().is_none() || !first.output.is_empty() { return false }
+        let seen = std.Set.new<str>()
+        for i in 1..reply.sections.len() {
+            let copy = reply.sections[i]
+            if !copy.displayable() || !copy.controls(copy.output, copy.format) || !seen.insert(copy.output.clone()) { return false }
+        }
+        q.revision = reply.revision.clone()
+        q.sections = move reply.sections
+    } else {
+        let found: Option<u64> = .None
+        for i in 0..reply.sections.len() {
+            let row = reply.sections[i]
+            for a in row.actions {
+                if a.values.job != q.job { continue }
+                if found.is_some() || !row.displayable() || !row.controls(q.job, q.kind) { return false }
+                found = .Some(i)
+                break
+            }
+        }
+        let .Some(i) = found else { return false }
+        q.sections = [reply.sections[i].clone()]
+    }
+    q.page = .Options
+    true
+}
+
+fn Conversion.request(q: Conversion, s: State, token: str) -> Option<Request> {
+    let .Some(target) = q.target else { return .None }
+    if !q.bound(s) { return .None }
+    let item = target.item
+    if q.page == .Verify { return .Some(Request { path: "/v1/items/$item", token: token.clone(), limit: 8388608 }) }
+    let book = q.job.is_empty()
+    let body = if book { "{\"area\":\"convert\",\"id\":\"$item\"}" } else { "{\"area\":\"activity\"}" }
+    if q.page == .Saving {
+        let a = q.sections[q.section].actions[q.command]
+        if a.id == "start" {
+            let .Some(values) = a.options() else { return .None }
+            body = std.json.encode(StartCopy { id: item.clone(), revision: q.revision.clone(), values })
+        } else {
+            body = std.json.encode(ControlCopy { area: if book { "convert" } else { "activity" },
+                id: if book { item.clone() } else { "" }, action: a.id.clone(), values: a.values.clone() })
+        }
+    } else if q.page != .Load { return .None }
+    .Some(Request { method: 1, path: "/v1/manage", token: token.clone(), body: move body })
+}

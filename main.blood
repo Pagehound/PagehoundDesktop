@@ -68,6 +68,7 @@ enum Msg {
     RetryPlace
     UseServer
     MoreOptions
+    Convert { event: CopyEvent }
     Curate { event: EditionEvent }
     ManageEdition { value: Filter }
     PreviewAction { item: str, verb: str }
@@ -256,7 +257,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
+    if s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
@@ -615,7 +616,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 let listing = state.net.collections.pending.is_some() && state.net.collections.problem.is_empty()
                 let draft = state.net.transfer.stage
                 let reporting = state.net.usage.pending || state.net.job == .Activity || state.net.retry == .Activity
-                if state.net.job != .Renew && !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && state.net.curation.page != .Saving && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
+                if state.net.job != .Renew && !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && state.net.conversion.page != .Saving && state.net.curation.page != .Saving && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
                 state.pump(true)
                 std.time.sleep(std.time.millis(15))
             }

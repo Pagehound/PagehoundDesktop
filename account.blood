@@ -51,7 +51,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
@@ -71,6 +71,7 @@ struct Connection {
     ranged: Option<RangeBook> = .None
     transfer: Transfer = Transfer {}
     reauthenticate: bool = false
+    conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}
     collections: ListSync = ListSync {}
@@ -292,6 +293,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.progress = ProgressSync {}
     s.net.edits = BookEdits {}
     s.net.collections = ListSync {}
+    s.net.conversion = Conversion {}
     s.net.curation = Curation {}
     s.net.work = WorkQueue {}
     s.cancel_edit()

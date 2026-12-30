@@ -78,7 +78,7 @@ struct ButtonSize {
 }
 
 priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
-    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
+    let filter = msg is .Convert { event: .Pick } || msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let compact = (width < 460.0 && (msg is .ReadAt || msg is .SectionGap || msg is .FinishText)) || (width < 500.0 && (msg is .Navigate || msg is .ManageEdition || filter)) ||
         (width < 360.0 && (msg is .Show || msg is .OpenText || msg is .Shelf || msg is .Settings))
     let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
@@ -104,7 +104,7 @@ fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
 priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
     selection: Option<bool> = .None, words: bool = true) {
     let selected = selection ?? false
-    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
+    let filter = msg is .Convert { event: .Pick } || msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let dims = button_size(v.width(), msg)
     if msg is .PreviewAction { dims.pad = 0.0 }
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
@@ -277,6 +277,16 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let margin = page_margin(v.width())
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     quit_keys(mut v)
+    if s.net.conversion.page != .Closed {
+        v.key(.Escape, ui.Mods {}, .Convert { event: .Back })
+        v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
+            style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+            form_tabs(mut v)
+            conversion_page(mut v, s, t, std.num.min<f32>(width, 696.0))
+            if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+        }
+        return
+    }
     if s.net.curation.page != .Closed {
         v.key(.Escape, ui.Mods {}, .Curate { event: .Back })
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
@@ -399,7 +409,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
     v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
         let surface = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) })
         v.row("return", ui.Box { w: .Fill, style: surface, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-            if s.can_return_audio() {
+            if s.net.conversion.page == .Closed && s.can_return_audio() {
                 v.on_click(.ReturnAudio)
                 v.on_key(.Space, ui.Mods {}, .ReturnAudio)
                 v.on_key(.Enter, ui.Mods {}, .ReturnAudio)
@@ -422,7 +432,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
         if skip { transport_button(mut v, t, "back", "Back 15 seconds", .Skip { forward: false }, p, 48.0) }
         if !p.changed_recording() { transport_button(mut v, t, "toggle", if p.playing { "Pause" } else if p.failed && p.failure == .Connection { "Retry playback" } else { "Play" }, .Play, p, 44.0) }
         if skip { transport_button(mut v, t, "forward", "Forward 15 seconds", .Skip { forward: true }, p, 48.0) }
-        action(mut v, t, "Close player", .CloseAudio, false, .None, false)
+        if s.net.conversion.page == .Closed { action(mut v, t, "Close player", .CloseAudio, false, .None, false) }
     }
 }
 

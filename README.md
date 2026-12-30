@@ -43,6 +43,8 @@ Use **Filters** to view Private or a shared library. A lock beside an ebook or a
 
 Choose **••• → Read Along analysis** to match narration with text. Depending on your permissions, you can start analysis or request it for a shared book. Open **Settings → Activity** to check progress. Choose a job to see its controls.
 
+With download and conversion permissions, choose **••• → Convert audio** on an audiobook. The server can make an M4B copy or, for books with multiple chapters, a ZIP of MP3 or Opus files. Check progress in **Settings → Activity**. You can remove a finished copy from the book. Use the web client to download it.
+
 In **Settings → Reading and listening**, choose what happens when you switch formats, highlight the narrated paragraph or mark the ebook read when you finish listening. Theme and Style sync separately.
 
 Select your name in **Settings** to see storage and library totals or sign out other sessions. Desktop saves your server address and session in your computer’s credential store and reconnects when you reopen it. Your password is never saved. If the store is unavailable, you can still sign in for this session. Choose **Sign out** to forget the login and revoke it on the server.

@@ -41,6 +41,7 @@ fn State.request_for(s: State) -> Option<Request> {
             c.transfer.request(bearer, c.advertised)
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs => s.work_request(bearer)
+        .Conversion => c.conversion.request(s, bearer)
         .SaveEdition => s.curation_request(bearer)
         .SaveCollection => c.collections.request(bearer)
         .RefreshLists => .Some(Request { path: "/v1/catalog", token: bearer.clone(), limit: 8388608 })
@@ -160,6 +161,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
         s.net.job = .SaveAnalysis
+    } else if s.net.conversion.waiting() {
+        s.net.job = .Conversion
     } else if s.net.transfer.running() {
         s.net.job = .Transfer
     } else if s.net.reload {
@@ -446,6 +449,10 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     let job = s.net.job
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
+        // A manage write has no idempotency key. Renew only to read a new form.
+        if job == .Conversion && s.net.conversion.page == .Saving {
+            s.net.conversion.reload("Your session changed. Review the latest options.")
+        }
         s.net.retry = job
         s.net.job = .Renew
         return
@@ -480,6 +487,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .Conversion { s.conversion_result(-1, ""); return }
             if job == .SaveEdition { s.curation_result(-1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
@@ -535,7 +543,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     }
     if job == .Ebook && code == 404 && s.current is .Some(i) { s.check_missing(s.books[i].ebook.clone()); return }
     let protected = job == .CheckFollow || job == .CheckDecisions || edit_job(job) || checks_position(job) || job == .Ebook || job == .SavePlace
-    if (protected && (code == 403 || code == 404)) || ((job == .Cover || job == .Biography || job == .LoadTiming) && code == 403) {
+    if (protected && (code == 403 || code == 404)) || ((job == .Conversion || job == .Cover || job == .Biography || job == .LoadTiming) && code == 403) {
         s.clear_remote()
         s.settings = .Appearance
         s.network_error("Access changed. Refresh the library to check your permissions.")
@@ -545,6 +553,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }
+    if job == .Conversion { s.conversion_result(code, bytes.to_str() ?? ""); return }
     if code == 200 && (job == .CheckFollow || job == .CheckDecisions || job == .RefreshEdit || checks_position(job)) &&
         !s.same_audience(bytes.to_str() ?? "") {
         s.clear_remote()

@@ -65,6 +65,9 @@ fn book_options(mut v: ui.View<Msg>, s: State, t: Palette) {
             (a.analyze || b.private_count() == 0 || b.editions[j].analysis.is_some()) {
             options.push(("Read Along analysis", .Narration, .Show { panel: .Analysis }))
         }
+        if s.can_convert(b) {
+            options.push(("Convert audio", .Headphones, .Convert { event: .Open { item: b.audio.clone() } }))
+        }
         options.push(("Manage editions", .Book, .MoreOptions))
     }
     let width = std.num.min<f32>(v.width() - 24.0, 238.0)

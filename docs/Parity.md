@@ -15,7 +15,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, and quick metadata edits | Artwork edits, conversions, exports and administration |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits and audio conversion | Artwork edits, exports and administration |
 
 ## Home and book details
 
@@ -98,7 +98,9 @@ If the server rejects the previous snapshot (HTTP 410), Desktop hides the old li
 
 **Settings → Reading and listening** uses one versioned save for all three choices on servers with native management. Earlier servers can save switching and paragraph marking through `reading`. [Account tests](../personal_tests.blood) verify conflicting edits, a lost reply, and a session added after confirmation. Only a new confirmation signs out the two other disposable logins.
 
-**Settings → Activity** shows recent analysis and conversion jobs. **••• → Read Along analysis** checks both current editions before showing available actions. The [analysis tests](../analysis_tests.blood) exercise reader requests, a lost response, a second account, administrator cancellation, private book restrictions, rejection and replacement of an old timing map. On a Linux test server with no speech model, Desktop displayed the server error, retried, paused and canceled a job. A newer server can also let the requester cancel a pending job. Desktop checks the job ID and revision on opening, keeps the same job selected across refreshes and honors explicit denials. Conversion output is read-only here. A full analysis run with a speech model still needs verification.
+**Settings → Activity** shows recent analysis and conversion jobs. **••• → Read Along analysis** checks both current editions before showing available actions. The [analysis tests](../analysis_tests.blood) exercise reader requests, a lost response, a second account, administrator cancellation, private book restrictions, rejection and replacement of an old timing map. On a Linux test server with no speech model, Desktop displayed the server error, retried, paused and canceled a job. A newer server can also let the requester cancel a pending job. Desktop checks the job ID and revision on opening, keeps the same job selected across refreshes and honors explicit denials. A full analysis run with a speech model still needs verification.
+
+**••• → Convert audio** shows the formats, bitrates and channels the server offers for that recording. Activity opens the current controls for a job. The book also lists retained copies outside the latest 80 jobs. [Tests](../conversion_tests.blood) cover pause, resume, retry, cancellation, removal, stale revisions, lost responses, token rotation and keyboard access to conversion options. The disposable HTTPS server produced M4B and both MP3 and Opus chapter archives. Desktop can remove copies. Saving them to disk is still pending.
 
 The [collection tests](../collection_tests.blood) use the disposable upload server. They drop both replies to **Create and add**, switch accounts before each retry, then add an audiobook from the shared library and remove both formats from All books. The server supplies the new membership order and revision after each edit. The book stays open during a collection refresh.
 
