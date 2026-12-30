@@ -6,7 +6,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 | Area | Available in Desktop | Still needed |
 | --- | --- | --- |
-| Home and library | Continue the latest unfinished edition, browse other active and recently added books, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Large-library scrolling and incremental refresh |
+| Home and library | Continue the latest unfinished edition, browse other active and recently added books, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Large-library scrolling |
 | Authors, series and genres | Show server portraits, biographies and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes | Find and change portraits with permission |
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, rate a finished book, dismiss the prompt, set and clear stars | Bulk membership changes |
 | Reading | Open supported EPUBs, browse contents, search paragraphs, adjust type, size, spacing and page width, show or hide the marker | Images and richer layout |
@@ -70,7 +70,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | Native v1 API | Desktop today | Next test or implementation |
 | --- | --- | --- |
 | `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, credential-store restore, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Offline server access |
-| `catalog`, `covers`, `authors`, `portraits` | Full refresh, complete pages, account and grant checks, authenticated artwork, search, filters and groups | Incremental changes and larger libraries |
+| `catalog`, `changes`, `covers`, `authors`, `portraits` | Full and incremental refresh, account and grant checks, authenticated artwork, search, filters and groups | Large-library scrolling and memory use |
 | `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Keyboard scrolling for longer server theme lists |
 | `files` | Verify permitted downloads or request selected byte ranges, search and navigate by section | Loading one chapter at a time and inline images |
 | `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with the bundled decoder | Device controls and offline playback |
@@ -79,7 +79,11 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | `change`, `catalog` | Create, rename and delete personal collections. Add a visible edition or remove the visible members of a book. Recover interrupted edits. | Bulk collection edits |
 | `activity`, `manage`, uploads and output | Native uploads, sharing, Activity and Read Along analysis controls | Matching, metadata, conversion controls, library management and administration |
 
-The [session client](../server.blood) requests the complete catalog on sign-in and on the library toolbar’s **Refresh** action. When a snapshot expires (HTTP 410), Desktop discards partial pages and starts over after 0.3, 0.6, 1.2 and 2.4 seconds. It skips retries that would start 15 seconds or more after the first request. A 410 can indicate revoked access, so Desktop hides the old library until the replacement is complete. Changed permissions have a separate one-restart limit. A temporary connection failure alone keeps the previous complete library. Each snapshot is limited to 512 pages and 32 MiB of JSON. Desktop displays 24 books at a time.
+The [session client](../server.blood) loads the full library at sign-in. **Refresh** requests changes since the last confirmed snapshot. [Desktop](../catalog_changes.blood) keeps that snapshot in memory for the current connection, separate from pending edits. It replaces changed editions, removes deleted editions and updates collections together after the last page. Recovery, unsupported servers and incomplete pairs use a full load.
+
+[Refresh tests](../catalog_change_tests.blood) cover changed bookmarks, token rotation, failed pages, conflicting IDs and revoked access. A [disposable server](../scope_tests.blood) changed 53 titles and removed one book across two pages. All 57 original books stayed visible through page one. The final shelf had 56. [Individual edition checks](../analysis_tests.blood) refresh analysis and timing map IDs without interrupting playback or changing a saved place.
+
+If the server rejects the previous snapshot (HTTP 410), Desktop hides the old library and immediately starts a full load. If a cursor expires during a load, Desktop discards partial pages and retries after 0.3, 0.6, 1.2 and 2.4 seconds. It skips retries that would start 15 seconds or more after the first request. Changed permissions have a separate one-restart limit. A temporary connection failure alone keeps the previous complete library. Each snapshot is limited to 512 pages and 32 MiB of JSON. Desktop displays 24 books at a time.
 
 **Settings → Reading and listening** uses one versioned save for all three choices on servers with native management. Earlier servers can save switching and paragraph marking through `reading`. [Account tests](../personal_tests.blood) verify conflicting edits, a lost reply, and a session added after confirmation. Only a new confirmation signs out the two other disposable logins.
 
@@ -136,7 +140,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 ## Next steps
 
 1. Recover interrupted uploads after quitting.
-2. Add incremental library refresh, offline server media and management of downloaded data.
+2. Make server books available offline and add controls for managing downloads.
 3. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

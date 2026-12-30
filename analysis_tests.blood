@@ -350,3 +350,73 @@ fn connected_analysis(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, st
     assert s.net.work.free() && s.books[0].editions[owner].analysis is .Some(last) &&
         last.id == own.id && last.state == "canceled" && last.canCancel == .Some(false)
 }
+
+test "a two-edition analysis check keeps timing and position with both player owners" {
+    for mini in [false, true] {
+        let s = State { books: [] }
+        job_example(mut s)
+        let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+        let a = s.books[0].editions[j].clone()
+        let e = s.books[0].editions[k].clone()
+        a.mapId = .Some("ready")
+        e.mapId = .Some("ready")
+        a.analysis = .Some(Analysis { id: "newjob", revision: 3, state: "complete", progress: 100 })
+        e.analysis = a.analysis.clone()
+        s.books[0].frame = 581
+        s.books[0].duration = RATE * 30
+        s.books[0].switchable = true
+        assert observation(s.books[0], .Along, false) is .Some(op) && op.mapId == "prior"
+        s.books[0].editions[k].place = .Some(Place { revision: 5, paragraph: 88 })
+        s.net.work.inspect(a.id)
+        s.panel = .None
+        s.mode = .Along
+        s.player.playing = true
+        if mini {
+            s.mini = .Some(MiniPlayer { index: 0, item: a.id.clone(), generation: a.generation.clone(),
+                mode: .Along, trigger: ui.Id.none() })
+            s.current = .None
+        }
+        assert s.audio_index() == .Some(0)
+        s.net.job = .CheckAnalysis
+        assert s.request_for() is .Some(req) && req.path == "/v1/items/a"
+        reply(mut s, 200, std.json.encode(a))
+        assert s.books[0].editions[j].mapId == .Some("prior")
+        s.net.job = .CheckAnalysis
+        assert s.request_for() is .Some(req) && req.path == "/v1/items/e"
+        if mini {
+            assert s.queue_for(0, .Along, false)
+            let .Some(first) = s.net.progress.pending.clone() else { assert false; return }
+            first.request.id = "791b4894-a8f4-46d1-8012-1eead75b819a"
+            assert first.request.mapId == "prior"
+            s.net.progress.pending = .Some(first.clone())
+            // A job command can also become ready during the second GET.
+            // The job scheduler no longer picks CheckAnalysis first.
+            let .Some(account) = s.net.account else { assert false; return }
+            s.net.work.pending = analysis_change(account, s.books[0], "start")
+            assert s.net.work.next() == .SaveAnalysis
+            reply(mut s, 200, std.json.encode(e))
+            assert s.analysis_waits_for_place()
+            s.net.work.pending = .None
+            assert s.analysis_waits_for_place() && s.net.work.fetch() == "a"
+            assert s.books[0].editions[k].mapId == .Some("prior")
+            s.books[0].frame = RATE * 2
+            assert s.queue_for(0, .Along, false)
+            let .Some(p) = s.net.progress.pending else { assert false; return }
+            let restored = std.json.decode<Pending>(std.json.encode(p))?
+            assert valid_pending(s.books, restored) && restored.wire() == first.wire()
+            assert restored.later is .Some(next) && next.mapId == "prior" && next.seconds == 2.0
+            s.net.progress.pending = .None
+            s.net.progress.dirty = false
+            assert !s.analysis_waits_for_place()
+            s.net.job = .CheckAnalysis
+            reply(mut s, 200, std.json.encode(a))
+            s.net.job = .CheckAnalysis
+        }
+        reply(mut s, 200, std.json.encode(e))
+        assert s.books[0].timing.id == "prior" && s.books[0].editions[k].mapId == .Some("ready")
+        assert s.books[0].editions[j].analysis is .Some(job) && job.revision == 3
+        assert observation(s.books[0], .Along, false) is .Some(op) && op.mapId.is_empty()
+        assert s.books[0].editions[k].saved().paragraph == 88 && s.books[0].frame == (if mini { RATE * 2 } else { 581 }) && s.player.playing
+        assert s.net.work.check.is_empty()
+    }
+}

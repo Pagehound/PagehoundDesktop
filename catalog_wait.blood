@@ -4,6 +4,7 @@ namespace pagehound_desktop
 // token rotation. Grant changes have their own restart guard.
 @derive(Copy)
 struct CatalogWalk {
+    changes: bool = false
     started: Option<u64> = .None
     due: u64 = 0
     attempts: u64 = 0
@@ -42,8 +43,7 @@ fn State.catalog_unavailable(mut s: State, reason: str) {
         return
     }
     s.net.clear_password()
-    s.net.pages.clear()
-    s.net.bytes = 0
+    s.net.discard_pages()
     s.net.retry = .Idle
     s.net.job = .Idle
     s.net.walk = CatalogWalk { paused: true }
@@ -63,8 +63,7 @@ fn State.suspend_catalog(mut s: State, purge: bool) {
 
 fn State.catalog_expired(mut s: State, now: u64) {
     if s.online() && s.net.catalog_ready { s.suspend_catalog(true) }
-    s.net.pages.clear()
-    s.net.bytes = 0
+    s.net.discard_pages()
     if s.net.walk.retry(now) {
         s.net.job = .Catalog
     } else { s.catalog_unavailable("The library is still updating. Try again shortly.") }

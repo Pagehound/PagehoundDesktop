@@ -1,0 +1,36 @@
+"""Change the scratch catalog only after Desktop has read the original pages."""
+from contextlib import closing
+from pathlib import Path
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+
+root = Path(sys.argv[1]).resolve()
+assert root.parent == Path(".blood").resolve() and root.name.startswith("https.")
+database = (root / "state/library.sqlite").resolve(strict=True)
+assert database.parent == root / "state" and (root / "books/53.epub").is_file()
+with subprocess.Popen(sys.argv[2:], env=dict(os.environ, PAGEHOUND_TEST_CATALOG=str(root))) as test:
+    try:
+        until = time.monotonic() + 120
+        while not (root / "catalog-ready").is_dir():
+            if test.poll() is not None or time.monotonic() >= until:
+                raise RuntimeError("Client did not request a catalog change")
+            time.sleep(0.05)
+        with closing(sqlite3.connect(database)) as db, db:
+            rows = db.execute("""SELECT id, title FROM editions
+                WHERE library=(SELECT id FROM libraries WHERE name='Books')
+                AND kind='epub' AND active=1 ORDER BY id""").fetchall()
+            assert len(rows) == 54 and all(title.startswith("Night Mail ") for _, title in rows)
+            # The deletion belongs to the second page. Leave the recordings
+            # and the single book in Sections untouched.
+            db.execute("UPDATE items SET active=0 WHERE id=?", (rows[-1][0],))
+            db.executemany("UPDATE items SET title=? WHERE id=?",
+                           (("Revised " + title, item) for item, title in rows[:-1]))
+            assert db.execute("SELECT count(*) FROM editions WHERE title LIKE 'Revised Night Mail %'").fetchone() == (53,)
+        (root / "catalog-changed").touch()
+        sys.exit(test.wait(timeout=100))
+    finally:
+        if test.poll() is None:
+            test.terminate()

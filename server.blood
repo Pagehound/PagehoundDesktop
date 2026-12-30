@@ -68,9 +68,14 @@ fn State.request_for(s: State) -> Option<Request> {
         }
         .Catalog => {
             let path = "/v1/catalog"
+            if c.walk.changes {
+                if c.baseline.token.is_empty() || !c.catalog_ready { return .None }
+                path = "/v1/changes?since="
+                std.url.encode_component(mut path, c.baseline.token)
+            }
             if !c.pages.is_empty() {
                 let .Some(cursor) = c.pages[c.pages.len() - 1].cursor else { return .None }
-                path.push("?cursor=")
+                path.push(if c.walk.changes { "&cursor=" } else { "?cursor=" })
                 std.url.encode_component(mut path, cursor)
             }
             .Some(Request { path, token: bearer.clone(), limit: 8388608 })
@@ -150,8 +155,7 @@ fn State.schedule(mut s: State) {
         s.net.job = .Transfer
     } else if s.net.reload {
         s.net.reload = false
-        s.net.bytes = 0
-        s.net.pages.clear()
+        s.net.discard_pages()
         s.net.restarted = false
         s.net.walk = CatalogWalk {}
         s.net.notice = ""
@@ -177,7 +181,7 @@ fn State.schedule(mut s: State) {
         s.net.job = .Personal
     } else if s.net.usage.pending {
         s.net.job = .Activity
-    } else if s.net.work.next() != .Idle {
+    } else if s.net.work.next() != .Idle && !s.analysis_waits_for_place() {
         s.net.job = s.net.work.next()
     } else if s.net.get_reading {
         s.net.get_reading = false
@@ -199,8 +203,7 @@ fn State.schedule(mut s: State) {
 fn State.network_error(mut s: State, reason: str) {
     s.net.ranged = .None
     s.net.walk = CatalogWalk {}
-    s.net.pages.clear()
-    s.net.bytes = 0
+    s.net.discard_pages()
     s.net.job = .Idle
     s.net.retry = .Idle
     if s.net.restoring { s.restore_error(reason); return }
@@ -229,8 +232,8 @@ fn State.restart_snapshot(mut s: State) {
         s.network_error("The library changed again. Try refreshing it.")
         return
     }
-    s.net.pages.clear()
-    s.net.bytes = 0
+    s.net.discard_pages()
+    s.net.walk.changes = false
     s.net.restarted = true
     s.net.job = .Catalog
 }
@@ -300,7 +303,13 @@ fn State.authenticated(mut s: State, data: str) {
 
 fn State.accept_page(mut s: State, data: str) {
     let invalid = "Couldn’t verify the complete library. Try again."
-    if s.net.pages.len() >= 512 || data.len() + s.net.bytes > 33554432 { s.network_error("This library exceeds the desktop catalog limit."); return }
+    if s.net.pages.len() >= 512 || data.len() + s.net.bytes > 33554432 {
+        // A replacement can cost both a deletion and an addition. The
+        // current shelf can still fit even when the change log does not.
+        if s.net.walk.changes { s.full_refresh() }
+        else { s.network_error("This library exceeds the desktop catalog limit.") }
+        return
+    }
     let .Ok(id) = try std.json.decode<ServerId>(data) else { s.network_error(invalid); return }
     let .Ok(grants) = try std.json.decode<Account>(data) else { s.network_error(invalid); return }
     let .Some(account) = s.net.account else { s.disconnect(invalid); return }
@@ -311,10 +320,11 @@ fn State.accept_page(mut s: State, data: str) {
     if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
     if s.net.restoring && s.net.pages.is_empty() { s.net.account = .Some(grants.clone()) }
     else if !account.same_access(grants) {
+        let changes = s.net.walk.changes
         s.await_catalog(true)
         s.net.account = .Some(grants.clone())
         // The first page following a 410 already starts a fresh snapshot.
-        if (!s.net.restarted && s.net.walk.attempts == 0) || !s.net.pages.is_empty() {
+        if changes || (!s.net.restarted && s.net.walk.attempts == 0) || !s.net.pages.is_empty() {
             s.restart_snapshot()
             return
         }
@@ -328,7 +338,8 @@ fn State.accept_page(mut s: State, data: str) {
     for ed in page.items {
         if !ed.catalog_tracks() { s.network_error(invalid); return }
     }
-    if page.snapshot.is_empty() || page.items.len() > 50 || !page.removed.is_empty() ||
+    if page.snapshot.is_empty() || page.snapshot.len() > 2048 || page.items.len() + page.removed.len() > 50 ||
+        (!s.net.walk.changes && !page.removed.is_empty()) ||
         page.collections.is_some() != s.net.pages.is_empty() ||
         (!s.net.pages.is_empty() && page.snapshot != s.net.pages[0].snapshot) {
         s.network_error(invalid)
@@ -340,14 +351,17 @@ fn State.accept_page(mut s: State, data: str) {
             if prior.cursor == page.cursor { s.network_error(invalid); return }
         }
     }
+    if s.net.walk.changes && !(doc.root().get("removed") is .Some(gone) && gone.is_array()) {
+        s.network_error(invalid)
+        return
+    }
+    let .Some(rows) = doc.root().get("items") else { s.network_error(invalid); return }
+    if !s.net.stage_sizes(rows, page) { s.network_error(invalid); return }
     let more = page.cursor.is_some()
     s.net.bytes += data.len()
     s.net.pages.push(move page)
     if more { s.net.job = .Catalog; return }
-    let .Some(full) = snapshot(s.net.pages) else { s.network_error(invalid); return }
-    // Commit the staged settings only after validating the last page.
-    s.net.account = .Some(move grants)
-    s.publish(full)
+    s.finish_catalog(move grants, invalid)
 }
 
 fn State.look_result(mut s: State, job: Job, code: i32, data: str) {
@@ -553,6 +567,20 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
         if code == 200 { s.net.image_target = s.net.target.clone(); s.net.image = move bytes }
         else if code == 404 || code == 410 { s.missing_picture(s.net.target.clone()) }
         return
+    }
+    if job == .Catalog && s.net.walk.changes && s.net.pages.is_empty() {
+        if code == 404 || code == 405 {
+            s.net.no_changes = true
+            s.full_refresh()
+            return
+        }
+        if code == 410 {
+            // A preference or access change can invalidate a baseline. Hide
+            // the old shelf and start fresh without spending a cursor retry.
+            s.suspend_catalog(true)
+            s.full_refresh()
+            return
+        }
     }
     if job == .Catalog && code == 410 { s.catalog_expired(now_ms); return }
     if job == .Catalog && temporary_outage(code) && !s.online() {

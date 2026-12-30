@@ -1,0 +1,70 @@
+namespace pagehound_desktop
+
+// Keep the confirmed wire editions in this connection only. Visible books
+// can include optimistic edits, fallback credits and scoped projections.
+struct CatalogBase {
+    token: str = ""
+    items: Vec<Edition> = []
+    sizes: Map<str, u64> = Map.new<str, u64>()
+}
+
+fn Connection.discard_pages(mut c: Connection) {
+    c.pages.clear()
+    c.staged_sizes.clear()
+    c.bytes = 0
+}
+
+fn State.full_refresh(mut s: State) {
+    s.net.baseline = CatalogBase {}
+    s.net.walk.changes = false
+    s.net.discard_pages()
+    s.net.job = .Catalog
+}
+
+// Count original JSON bytes, without retaining any unrecognized JSON fields.
+fn Connection.stage_sizes(mut c: Connection, rows: std.json.DocNode, page: Catalog) -> bool {
+    if !rows.is_array() || rows.len() != page.items.len() { return false }
+    for i in 0..page.items.len() {
+        let .Some(node) = rows.at(i) else { return false }
+        let id = page.items[i].id
+        if c.staged_sizes.lookup(id).is_some() { return false }
+        c.staged_sizes.insert(id.clone(), node.raw_bytes().len())
+    }
+    true
+}
+
+fn Connection.include_unchanged(mut c: Connection, mut result: Catalog) -> bool {
+    if c.baseline.token.is_empty() { return false }
+    let removed = std.Set.new<str>()
+    for id in result.removed { let _ = removed.insert(id.clone()) }
+    let bytes = c.bytes
+    for ed in c.baseline.items {
+        if removed.contains(ed.id) || c.staged_sizes.lookup(ed.id).is_some() { continue }
+        let .Some(size) = c.baseline.sizes.lookup(ed.id) else { return false }
+        bytes += size + 1
+        if bytes > 33554432 || result.items.len() >= 25600 { return false }
+        c.staged_sizes.insert(ed.id.clone(), size)
+        result.items.push(ed.clone())
+    }
+    result.removed.clear()
+    result.items.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    true
+}
+
+fn State.finish_catalog(mut s: State, move grants: Account, invalid: str) {
+    let changes = s.net.walk.changes
+    let candidate = if changes { catalog_pages(s.net.pages, true) } else { snapshot(s.net.pages) }
+    let .Some(full) = move candidate else { s.network_error(invalid); return }
+    // A removed recording can have a surviving ebook whose new link wasn't
+    // sent. Ask for a full snapshot instead of guessing the relationship.
+    if changes {
+        if !s.net.include_unchanged(mut full) || !full.linked() { s.full_refresh(); return }
+        for ed in full.items {
+            if !s.net.permitted(grants, ed) { s.disconnect("Library access changed. Sign in again."); return }
+        }
+    }
+    let sizes = std.mem.replace(mut s.net.staged_sizes, Map.new<str, u64>())
+    s.net.account = .Some(move grants)
+    s.publish(full)
+    s.net.baseline = CatalogBase { token: move full.snapshot, items: move full.items, sizes }
+}

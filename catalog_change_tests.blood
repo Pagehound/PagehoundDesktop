@@ -1,0 +1,155 @@
+namespace pagehound_desktop
+
+priv fn single_book(id: str) -> Edition {
+    let ed = catalog_edition(id, false, "unused")
+    ed.pair = .None
+    ed.title = id.clone()
+    move ed
+}
+
+priv fn change_page(items: Vec<Edition>, removed: Vec<str>, token: str = "next", first: bool = true, more: bool = false) -> str {
+    let .Ok(page) = try std.json.decode<Catalog>(empty_page()) else { assert false; return "" }
+    page.items = items.clone()
+    page.removed = removed.clone()
+    page.snapshot = token.clone()
+    if more { page.cursor = .Some("a&b+c") }
+    if !first { page.collections = .None }
+    std.json.encode(page).replace("\"userId\":", "\"username\":\"reader\",\"userId\":")
+}
+
+priv fn refresh_request(mut s: State) {
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.account_event(.Reload, mut cmds) && s.net.job == .Catalog
+}
+
+priv fn before_changes(mut s: State) {
+    fake_login(mut s)
+    reply(mut s, 200, change_page([single_book("a"), single_book("b"), single_book("c")], [], "old&key+"))
+    reply(mut s, 404)
+    assert s.net.job == .Idle && s.net.baseline.items.len() == 3 && s.books.len() == 3
+    s.browser.section = .Books
+    s.browser.query = "Station"
+    refresh_request(mut s)
+    assert s.request_for() is .Some(r) && r.path == "/v1/changes?since=old%26key%2B"
+}
+
+test "toolbar changes merge complete replacements and removals in one publication across token rotation" {
+    let s = State { books: [] }
+    before_changes(mut s)
+    s.books[1].editions[0].rating = 4
+    let revised = catalog_edition("a", false, "z")
+    revised.bookmarks = [SavedMark { id: "marker", revision: 9007199254740993, paragraph: 21 }]
+    let page = change_page([revised], ["c", "gone"], "second", true, true)
+    reply(mut s, 200, page.replace("\"collections\":[]", "\"collections\":[{\"id\":\"list\",\"name\":\"Winter\",\"items\":[\"a\"]}]"))
+    assert s.books[0].title == "a" && s.books[2].title == "c" && s.lists.is_empty()
+    assert s.net.baseline.token == "old&key+" && s.net.pages.len() == 1
+    let path = "/v1/changes?since=old%26key%2B&cursor=a%26b%2Bc"
+    assert s.request_for() is .Some(r) && r.path == path
+    reply(mut s, 401)
+    assert s.net.job == .Renew && s.net.retry == .Catalog
+    reply(mut s, 200, empty_page().replace("\"items\":[]", "\"accessToken\":\"new\",\"refreshToken\":\"later\""))
+    assert s.request_for() is .Some(r) && r.path == path && r.token == "new"
+    reply(mut s, 200, change_page([catalog_edition("z", true, "a"), single_book("d")], [], "second", false))
+    assert s.books.len() == 3 && s.books[0].audio == "z" && s.books[0].title == "Station"
+    assert s.books[0].editions[0].bookmarks[0].revision == 9007199254740993
+    assert s.books[1].ebook == "b" && s.books[1].rating == 0 && s.books[2].ebook == "d"
+    assert s.lists.len() == 1 && s.lists[0].name == "Winter" && s.browser.query == "Station"
+    assert s.net.baseline.token == "second" && s.net.baseline.items.len() == 4
+    reply(mut s, 404)
+    refresh_request(mut s)
+    assert s.request_for() is .Some(r) && r.path == "/v1/changes?since=second"
+    reply(mut s, 200, change_page([], [], "third"))
+    assert s.net.baseline.token == "third" && s.books.len() == 3 && s.lists.is_empty()
+    s.leave_account()
+    assert s.net.baseline.items.is_empty() && s.net.baseline.token.is_empty() && !s.online()
+}
+
+test "malformed final changes leave the previous shelf and snapshot untouched" {
+    for kind in ["duplicate", "conflict", "twice", "path", "wrong", "empty", "truncated", "count", "network"] {
+        let s = State { books: [] }
+        before_changes(mut s)
+        reply(mut s, 200, change_page([single_book("f")], ["a"], "second", true, true))
+        let ids: Vec<str> = []
+        let items: Vec<Edition> = []
+        if kind == "duplicate" { items.push(single_book("f")) }
+        if kind == "conflict" { items.push(single_book("a")) }
+        if kind == "twice" { ids.push("a") }
+        if kind == "path" { ids.push("../a") }
+        if kind == "count" {
+            for i in 0..50 { ids.push("delete$i") }
+            items.push(single_book("g"))
+        }
+        let token = if kind == "wrong" { "different" } else if kind == "empty" { "" } else { "second" }
+        let page = change_page(items, ids, token, false)
+        if kind == "truncated" { page = page.replace("\"removed\":[]", "\"unexpected\":[]") }
+        reply(mut s, if kind == "network" { 503 } else { 200 }, page)
+        assert s.online() && s.net.job == .Idle && !s.net.notice.is_empty() && s.net.pages.is_empty()
+        assert s.net.baseline.token == "old&key+" && s.books.len() == 3 && s.books[0].ebook == "a"
+        refresh_request(mut s)
+        assert s.request_for() is .Some(r) && r.path == "/v1/changes?since=old%26key%2B"
+    }
+}
+
+test "expired changes and access drift discard the partial library and restart from a full catalog" {
+    for stage in ["first", "second", "grant", "later-grant", "rotate"] {
+        let s = State { books: [] }
+        before_changes(mut s)
+        if stage != "first" && stage != "grant" {
+            reply(mut s, 200, change_page([single_book("x")], [], "new", true, true))
+        }
+        let rotated = empty_page().replace("\"download\":true", "\"download\":false")
+        let drift = stage == "grant" || stage == "later-grant" || stage == "rotate"
+        if stage == "rotate" {
+            reply(mut s, 401)
+            reply(mut s, 200, rotated.replace("\"items\":[]", "\"accessToken\":\"after\",\"refreshToken\":\"again\""))
+        } else if drift { reply(mut s, 200, rotated) }
+        else { reply(mut s, 410) }
+        assert s.net.baseline.token.is_empty() && !s.net.catalog_ready && s.books.is_empty() && s.net.pages.is_empty()
+        assert s.request_for() is .Some(r) && r.path == "/v1/catalog"
+        assert s.net.walk.attempts == (if stage == "second" { 1 } else { 0 })
+        reply(mut s, 200, if drift { rotated } else { empty_page() })
+        assert s.net.catalog_ready && s.books.is_empty() && s.browser.query == "Station"
+        assert s.net.baseline.token == "edition"
+    }
+}
+
+test "unsupported changes, orphaned links and oversized merges can only fall back to full loads" {
+    for kind in ["missing", "method", "size", "bytes", "pages", "orphan"] {
+        let s = State { books: [] }
+        before_changes(mut s)
+        if kind == "missing" || kind == "method" { reply(mut s, if kind == "missing" { 404 } else { 405 }) }
+        if kind == "bytes" || kind == "pages" {
+            if kind == "bytes" { s.net.bytes = 33554432 }
+            else { for _ in 0..512 { s.net.pages.push(Catalog { items: [] }) } }
+            reply(mut s, 200, change_page([], []))
+        }
+        if kind == "size" {
+            s.net.baseline.sizes.insert("b", 33554432)
+            reply(mut s, 200, change_page([], []))
+        }
+        if kind == "orphan" {
+            reply(mut s, 200, change_page([catalog_edition("a", false, "voice"), catalog_edition("voice", true, "a")], []))
+            reply(mut s, 404)
+            refresh_request(mut s)
+            reply(mut s, 200, change_page([], ["voice"]))
+        }
+        assert s.request_for() is .Some(r) && r.path == "/v1/catalog"
+        assert s.net.baseline.items.is_empty() && s.net.pages.is_empty() && s.books.len() == 3
+        reply(mut s, 200, change_page([single_book("a")], []))
+        assert s.books.len() == 1 && s.books[0].audio.is_empty()
+        reply(mut s, 404)
+        refresh_request(mut s)
+        assert s.net.walk.changes == (kind != "missing" && kind != "method")
+    }
+}
+
+test "a change walk exceeding the budget gets only one full walk with the same limits" {
+    let s = State { books: [] }
+    before_changes(mut s)
+    s.net.bytes = 33554432
+    reply(mut s, 200, change_page([], []))
+    assert !s.net.walk.changes && s.net.job == .Catalog && s.net.bytes == 0
+    s.net.bytes = 33554432
+    reply(mut s, 200, change_page([], []))
+    assert s.net.job == .Idle && s.net.notice.contains("catalog limit") && s.books.len() == 3
+}

@@ -194,8 +194,14 @@ fn Edition.catalog_tracks(ed: Edition) -> bool {
     true
 }
 
-// Accept a complete, ordered set of v1 responses. No partial updates or deltas.
 fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
+    let .Some(result) = catalog_pages(pages, false) else { return .None }
+    if !result.linked() { return .None }
+    .Some(move result)
+}
+
+// Validate a complete walk before mixing it with any prior editions.
+fn catalog_pages(pages: Vec<Catalog>, changes: bool) -> Option<Catalog> {
     if pages.is_empty() { return .None }
     let first = pages[0]
     if first.product != "Pagehound" || first.version != 1 || first.instance.is_empty() ||
@@ -205,8 +211,9 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
     result.markRead = pages[pages.len() - 1].markRead
     result.finishRevision = pages[pages.len() - 1].finishRevision
     result.items.clear()
+    result.removed.clear()
     result.cursor = .None
-    let ids = Map.new<str, u64>()
+    let ids = std.Set.new<str>()
     let cursors = std.Set.new<str>()
     let lists = std.Set.new<str>()
     if first.collections is .Some(rows) {
@@ -225,26 +232,36 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
             page.install != first.install || page.convert != first.convert ||
             page.privateLibrariesV1 != first.privateLibrariesV1 || page.progressActionsV1 != first.progressActionsV1 ||
             page.bookmarkNotes != first.bookmarkNotes || page.tools != first.tools ||
-            page.nativeManage != first.nativeManage || !page.removed.is_empty() ||
+            page.nativeManage != first.nativeManage || (!changes && !page.removed.is_empty()) ||
+            page.items.len() + page.removed.len() > 50 ||
             page.download != first.download || page.libraries != first.libraries ||
             (i > 0 && page.collections.is_some()) ||
             page.cursor.is_some() != (i + 1 < pages.len()) { return .None }
         if page.cursor is .Some(next) {
             if next.is_empty() || !cursors.insert(next.clone()) { return .None }
         }
+        for id in page.removed {
+            if !safe_item(id) || !ids.insert(id.clone()) { return .None }
+            result.removed.push(id.clone())
+        }
         for item in page.items {
-            if !safe_item(item.id) || ids.lookup(item.id).is_some() ||
+            if !safe_item(item.id) || !ids.insert(item.id.clone()) ||
                 (item.kind != "audio" && item.kind != "epub") { return .None }
-            ids.insert(item.id.clone(), result.items.len())
             result.items.push(item.clone())
         }
     }
-    // A companion can live on another page and in another library.
+    .Some(move result)
+}
+
+// A companion can live on another page and in another library.
+fn Catalog.linked(result: Catalog) -> bool {
+    let ids = Map.new<str, u64>()
+    for i in 0..result.items.len() { ids.insert(result.items[i].id.clone(), i) }
     for item in result.items {
         let .Some(id) = item.pair else { continue }
-        let .Some(index) = ids.lookup(id) else { return .None }
+        let .Some(index) = ids.lookup(id) else { return false }
         let mate = result.items[index]
-        if item.kind == mate.kind || mate.pair != .Some(item.id.clone()) { return .None }
+        if item.kind == mate.kind || mate.pair != .Some(item.id.clone()) { return false }
     }
-    .Some(move result)
+    true
 }

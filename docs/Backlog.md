@@ -37,7 +37,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] BROWSE-03 · [Author tests](../author_tests.blood) cover scoped profiles, portrait changes, keyboard expansion and series order with fractional, equal and missing numbers. The [HTTPS test](../server_tests.blood) retrieves a biography and portrait from a disposable server. Linux window checks covered Authors, the book byline and returning from a book at 320–1380 points.
 - [x] BROWSE-04 · [Jacket checks](../jacket_tests.blood) cover tall, square and wide images. The library uses a monogram when artwork is missing.
 - [x] BROWSE-05 · [Search and return tests](../search_tests.blood) cover Unicode matching, scoped results, counts before paging, scroll and keyboard focus after Back and delayed saves.
-- [ ] CAT-02 · Refresh individual records and apply paginated changes atomically, including removals and expired snapshots.
+- [x] CAT-02 · [Refresh](../catalog_changes.blood) applies changes and removals together and reloads expired snapshots. [Loopback tests](../scope_tests.blood) retained the whole shelf until all 54 changes arrived. [Analysis checks](../analysis_tests.blood) refresh both editions without resetting the full or compact player.
 - [ ] CAT-03 · Verify smooth scrolling and memory bounds beyond the current page and catalog limits.
 
 ## Account and library tools

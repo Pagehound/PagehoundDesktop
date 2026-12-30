@@ -124,5 +124,5 @@ python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/c
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server sync=90'
 # The server accepts two simultaneous logins. Do not race a third account
 # against the reader and two-client sync scenarios.
-bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+python3 tools/catalog-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound library filters' --timeout 90

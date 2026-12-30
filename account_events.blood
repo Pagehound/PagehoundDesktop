@@ -10,8 +10,7 @@ fn State.begin_login(mut s: State) {
     s.net.origin = move origin
     s.net.notice = ""
     s.net.server = .None
-    s.net.pages.clear()
-    s.net.bytes = 0
+    s.net.discard_pages()
     s.net.restarted = false
     let now = s.net.usage.now
     s.net.usage = SessionUse { now }
@@ -255,12 +254,16 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     }
     if msg is .Reload {
         if s.can_refresh_library() {
+            let toolbar = s.current.is_none() && s.net.catalog_ready && !s.net.keep_settings && !s.net.update_pairs &&
+                !s.net.no_changes && !s.net.baseline.token.is_empty() && !s.player.changed_recording()
             if s.current.is_some() { s.return_to_shelf(.Shelf, mut cmds) }
             if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
             s.net.clear_author()
             s.artwork.refresh = true
             s.net.reload = true
             s.schedule()
+            // Delayed reloads and repair paths still fetch a complete snapshot.
+            if toolbar && s.net.job == .Catalog && !s.net.reload { s.net.walk.changes = true }
         }
         return true
     }

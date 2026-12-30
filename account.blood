@@ -65,6 +65,9 @@ struct Offline {
 }
 
 struct Connection {
+    baseline: CatalogBase = CatalogBase {}
+    staged_sizes: Map<str, u64> = Map.new<str, u64>()
+    no_changes: bool = false
     ranged: Option<RangeBook> = .None
     transfer: Transfer = Transfer {}
     reauthenticate: bool = false
@@ -226,6 +229,8 @@ fn cover_path(b: Book) -> str {
 }
 
 fn State.clear_remote(mut s: State, purge: bool = true) {
+    s.net.baseline = CatalogBase {}
+    s.net.walk.changes = false
     s.net.ranged = .None
     s.clear_fans()
     s.net.drop_companion()
@@ -366,7 +371,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.artwork.purge = false
     s.settings = back
     s.net.notice = ""
-    s.net.pages.clear()
+    s.net.discard_pages()
     s.net.restarted = false
     s.net.walk = CatalogWalk {}
     s.net.get_reading = true

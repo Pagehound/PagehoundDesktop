@@ -173,6 +173,13 @@ fn State.consume_jobs(mut s: State, code: i32, data: str) {
     s.net.work.rows = move rows
 }
 
+fn State.analysis_waits_for_place(s: State) -> bool {
+    if s.net.work.check.is_empty() { return false }
+    let .Some(p) = s.net.progress.pending else { return false }
+    let .Some(i) = s.record_index(s.net.work.check[0]) else { return false }
+    s.books[i].is_member(p.request.item)
+}
+
 fn State.merge_analysis(mut s: State, data: str) -> bool {
     let .Ok(fresh) = try std.json.decode<Edition>(data) else { return false }
     if s.net.work.check.is_empty() || fresh.id != s.net.work.fetch() { return false }
@@ -183,14 +190,25 @@ fn State.merge_analysis(mut s: State, data: str) -> bool {
     if old.id != fresh.id || fresh.kind != old.kind || fresh.pair != old.pair ||
         fresh.generation != old.generation || fresh.pairRevision != old.pairRevision { return false }
     if fresh.analysis is .Some(job) && (!safe_item(job.id) || job.progress > 100) { return false }
+    if fresh.mapId is .Some(id) && !safe_item(id) { return false }
     let .Some(audio) = s.net.work.first.clone() else { s.net.work.first = .Some(move fresh); return true }
     if fresh.mapId != audio.mapId || fresh.analysis.is_some() != audio.analysis.is_some() { return false }
     if audio.analysis is .Some(a) && fresh.analysis is .Some(e) && (a.id != e.id || a.revision != e.revision || a.state != e.state || a.canCancel != e.canCancel) { return false }
-    // A job check has no authority over reading history. Defer a map swap
-    // if the reader has already left the analysis screen and started playing.
-    if s.current != .Some(i) || s.analysis_surface() {
+    // Refresh both records together. The player keeps its loaded timeline
+    // until it closes. A save can use that map only while the IDs still match.
+    let owner = s.audio_index() == .Some(i) && (s.mini.is_some() || (s.mode != .Read && s.panel == .None))
+    let busy = s.current == .Some(i) && (s.net.opening() || s.net.handoff.choice.is_some())
+    if !busy && (owner || s.current != .Some(i) || s.analysis_surface()) {
         let changed = s.books[i].editions[j].mapId != audio.mapId || s.books[i].editions[k].mapId != fresh.mapId
-        if changed { s.books[i].timing = Timing {}; s.books[i].detached = .None }
+        // A checkpoint may have arrived during the second request. Its
+        // issued UUID and later observations must share the same map.
+        // Leave this pair queued and reread both records after the save.
+        if changed && s.analysis_waits_for_place() {
+            s.net.work.first = .None
+            s.net.work.retried = false
+            return true
+        }
+        if changed && !owner { s.books[i].timing = Timing {}; s.books[i].detached = .None }
         for n in [j, k] {
             s.books[i].editions[n].analysis = fresh.analysis.clone()
             s.books[i].editions[n].mapId = fresh.mapId.clone()
@@ -198,7 +216,7 @@ fn State.merge_analysis(mut s: State, data: str) -> bool {
         }
         s.books[i].editions[k].textProfile = fresh.textProfile.clone()
         s.refresh_projection(i)
-        if s.current == .Some(i) {
+        if s.current == .Some(i) && s.analysis_surface() {
             if std.mem.replace(mut s.net.work.selected, .None) is .Some(row) {
                 s.net.work.origin = row.id.clone()
                 s.net.work.replaced = !(fresh.analysis is .Some(current) && current.id == row.id &&
