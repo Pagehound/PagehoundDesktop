@@ -37,8 +37,16 @@ with zipfile.ZipFile('fixtures/mail.epub') as source:
                 data = data.replace(b'</ol>', b'<li><a href="pass.xhtml">The Mountain Pass</a></li>'
                                     b'<li><a href="arrival.xhtml">Arrival</a></li></ol>')
             out.writestr(name, data)
+        # Place two chapters, their stylesheet and the directory far apart.
+        # The long comment forces the footer across a range boundary.
+        out.writestr('art-a.bin', bytes(11 * 1024 * 1024))
         out.writestr('pass.xhtml', '<html><body><p>Lost letter</p><p>Broken</body></html>')
-        out.writestr('arrival.xhtml', '<html><body><h1>Arrival</h1><p>At dawn the mail arrived.</p></body></html>')
+        out.writestr('arrival.xhtml', '<html><head><link rel="stylesheet" href="rail.css"/></head>'
+                     '<body><h1>Arrival</h1><p>At dawn the mail arrived.</p></body></html>', zipfile.ZIP_DEFLATED)
+        out.writestr('art-b.bin', bytes(7 * 1024 * 1024))
+        out.writestr('rail.css', 'body { font-family: Literata }')
+        out.writestr('art-c.bin', bytes(7 * 1024 * 1024 - 32768))
+        out.comment = b'-' * 65535
     for i in range(54):
         with zipfile.ZipFile(folder / f'{i}.epub', 'w') as out:
             for name in source.namelist():

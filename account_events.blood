@@ -95,6 +95,7 @@ fn State.can_refresh_library(s: State) -> bool {
 }
 
 priv fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.net.ranged = .None
     s.stream.continuing = false
     s.net.jump = .None
     s.net.from_book = false

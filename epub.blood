@@ -20,12 +20,20 @@ fn State.epub_track(s: State) -> Option<Track> {
     s.books[i].epub_file()
 }
 
+priv fn edition_tag(tag: str) -> bool {
+    if tag.len() != 64 { return false }
+    for c in tag.chars() {
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
 fn Book.epub_file(b: Book) -> Option<Track> {
     for ed in b.editions {
         if ed.kind != "epub" || ed.tracks.len() != 1 || ed.generation.len() != 64 { continue }
         let file = ed.tracks[0]
         if file.path != "/v1/files/${ed.id}/1" || file.mime != "application/epub+zip" ||
-            file.bytes == 0 || file.bytes > 16777216 || file.sha256.len() != 64 { continue }
+            file.bytes == 0 || file.bytes > EPUB_MAX || !edition_tag(file.sha256) { continue }
         if !safe_item(ed.id) || std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(file.sha256))) != ed.generation { continue }
         return .Some(file.clone())
     }
@@ -75,6 +83,11 @@ struct DecodedSection {
 fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
     let limits = epub_limits()
     let archive = zip.Archive.from_bytes_with(raw, limits)?
+    b.load_archive(archive)?
+}
+
+fn Book.load_archive(mut b: Book, archive: zip.Archive) -> bool fails { zip.Error, xml.Error } {
+    let limits = epub_limits()
     let package = package_path(archive, limits)?
     let info = package_info(archive, package, limits)?
     let order = info.order
@@ -163,7 +176,12 @@ fn State.open_epub(mut s: State, code: i32, bytes: [u8]) {
         s.net.read_error = "Couldn’t verify this edition. Refresh the library and try again."
         return
     }
-    if !(s.books[i].load_epub(bytes) ?? false) {
+    let ok = s.books[i].load_epub(bytes) ?? false
+    s.finish_epub(i, ok)
+}
+
+fn State.finish_epub(mut s: State, i: u64, ok: bool) {
+    if !ok {
         s.net.read_error = "This EPUB has no supported paragraph text or exceeds the reader limits."
         return
     }

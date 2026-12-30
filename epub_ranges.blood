@@ -1,0 +1,327 @@
+namespace pagehound_desktop
+
+const EPUB_WHOLE: u64 = 16777216
+const EPUB_MAX: u64 = 134217728
+// Matches ph_range. A window is fetched at most once per open (apart from retries).
+const EPUB_WINDOW: u64 = 262144
+const EPUB_READ_BUDGET: u64 = 33554432
+
+@derive(Copy)
+struct Member {
+    start: u64
+    end: u64
+    record: u64
+    record_end: u64
+    packed: u64
+    plain: u64
+    queued: bool = false
+}
+
+@derive(Copy)
+enum EpubStep { Tail, Directory, Container, Package, Content, Styles }
+
+struct RangeBook {
+    total: u64
+    next: u64
+    path: str
+    tag: str
+    metadata: bool
+    retry_at: u64 = 0
+    windows: Vec<Vec<u8>> = []
+    received: u64 = 0
+    step: EpubStep = .Tail
+    offset: u64 = 0
+    length: u64 = 0
+    count: u64 = 0
+    directory: Vec<u8> = []
+    members: Vec<Member> = []
+    index: Map<str, u64> = Map.new<str, u64>()
+    package: str = ""
+    selected: Vec<u64> = []
+    cursor: u64 = 0
+    projected: u64 = 22
+}
+
+fn RangeBook.new(total: u64, path: str, tag: str, metadata: bool = false) -> RangeBook {
+    let next = total.saturating_sub(65557) / EPUB_WINDOW * EPUB_WINDOW
+    let r = RangeBook { total, next, path: path.clone(), tag: tag.clone(), metadata }
+    if total <= EPUB_MAX {
+        for _ in 0..((total + EPUB_WINDOW - 1) / EPUB_WINDOW) { r.windows.push([]) }
+    }
+    move r
+}
+
+priv fn RangeBook.span_ready(mut r: RangeBook, start: u64, end: u64) -> bool fails { zip.Error } {
+    for i in (start / EPUB_WINDOW)..((end + EPUB_WINDOW - 1) / EPUB_WINDOW) {
+        if r.windows[i].is_empty() {
+            let window_start = i * EPUB_WINDOW
+            if r.received + std.num.min(EPUB_WINDOW, r.total - window_start) > EPUB_READ_BUDGET { fail zip.Error.Malformed }
+            r.next = window_start
+            return false
+        }
+    }
+    true
+}
+
+// Only called for spans checked by ready.
+priv fn RangeBook.append_span(r: RangeBook, start: u64, end: u64, mut out: std.bytes.Bytes) {
+    let at = start
+    while at < end {
+        let i = at / EPUB_WINDOW
+        let first = at % EPUB_WINDOW
+        let n = std.num.min(end - at, r.windows[i].len() - first)
+        out.push_bytes(r.windows[i][first..first + n])
+        at += n
+    }
+}
+
+// The maximum ZIP32 footer is 22 bytes plus a 65535 byte comment.
+priv fn RangeBook.footer(mut r: RangeBook, tail: [u8]) -> () fails { zip.Error } {
+    let at = tail.len() - 22
+    loop {
+        if std.bytes.load_u32_le(tail, at) == 0x06054b50 &&
+            at + 22 + std.bytes.load_u16_le(tail, at + 20).to_u64() == tail.len() {
+            if r.count != 0 || std.bytes.load_u32_le(tail, at + 4) != 0 { fail zip.Error.Malformed }
+            r.count = std.bytes.load_u16_le(tail, at + 10).to_u64()
+            r.length = std.bytes.load_u32_le(tail, at + 12).to_u64()
+            r.offset = std.bytes.load_u32_le(tail, at + 16).to_u64()
+            if r.count == 0 || r.count > 50000 || std.bytes.load_u16_le(tail, at + 8).to_u64() != r.count ||
+                r.length > 8388608 || r.length < 47 * r.count || r.offset + r.length != r.total - tail.len() + at {
+                fail zip.Error.Malformed
+            }
+        }
+        if at == 0 { break }
+        at -= 1
+    }
+    if r.count == 0 { fail zip.Error.Malformed }
+}
+
+// Keep the original directory records. Sort by local offset, never by the order
+// of the central directory. The next record bounds each local header and data.
+priv fn RangeBook.catalog(mut r: RangeBook, data: [u8]) -> () fails { zip.Error } {
+    let at: u64 = 0
+    for _ in 0..r.count {
+        if at + 46 > data.len() || std.bytes.load_u32_le(data, at) != 0x02014b50 { fail zip.Error.Malformed }
+        let flags = std.bytes.load_u16_le(data, at + 8)
+        let method = std.bytes.load_u16_le(data, at + 10)
+        let packed = std.bytes.load_u32_le(data, at + 20).to_u64()
+        let plain = std.bytes.load_u32_le(data, at + 24).to_u64()
+        let n = std.bytes.load_u16_le(data, at + 28).to_u64()
+        let extra = std.bytes.load_u16_le(data, at + 30).to_u64()
+        let comment = std.bytes.load_u16_le(data, at + 32).to_u64()
+        let start = std.bytes.load_u32_le(data, at + 42).to_u64()
+        let stop = at + 46 + n + extra + comment
+        if stop > data.len() || n == 0 || n > 4096 || std.bytes.load_u16_le(data, at + 34) != 0 ||
+            (flags & 0xf7f1u16) != 0 || (method != 0 && method != 8) || (method == 0 && packed != plain) ||
+            plain == 4294967295 || start + 30 + n + packed > r.offset { fail zip.Error.Malformed }
+        r.members.push(Member { start, end: r.offset, record: at, record_end: stop, packed, plain })
+        at = stop
+    }
+    if at != data.len() { fail zip.Error.Malformed }
+    r.members.sort_by_key(|m| m.start)
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        let end = if i + 1 < r.members.len() { r.members[i + 1].start } else { r.offset }
+        let n = std.bytes.load_u16_le(data, m.record + 28).to_u64()
+        let raw = data[m.record + 46..m.record + 46 + n]
+        let .Ok(name) = try raw.to_str() else { fail zip.Error.Malformed }
+        if name.contains("\0") || r.index.lookup(name).is_some() || m.start + 30 + n + m.packed > end {
+            fail zip.Error.Malformed
+        }
+        r.index.insert(move name, i)
+        r.members[i].end = end
+    }
+}
+
+priv fn RangeBook.select(mut r: RangeBook, i: u64) -> () fails { zip.Error } {
+    let m = r.members[i]
+    if m.queued { return }
+    // Account for the local name, extra field and possible data descriptor.
+    if m.end - m.start > m.packed + 30 + 2 * 65535 + 24 { fail zip.Error.Malformed }
+    r.projected += m.end - m.start + m.record_end - m.record
+    if r.projected > EPUB_WHOLE { fail zip.Error.Malformed }
+    r.members[i].queued = true
+    r.selected.push(i)
+}
+
+priv fn RangeBook.require_member(mut r: RangeBook, name: str, limit: u64) -> () fails { zip.Error } {
+    let .Some(i) = r.index.lookup(name) else { fail zip.Error.Malformed }
+    if r.members[i].plain > limit { fail zip.Error.Malformed }
+    r.select(i)?
+}
+
+// Rebase just the selected entries into a bounded ZIP. Keep the local headers,
+// descriptor bytes, flags, sizes and CRCs intact for the same zip library checks
+// as a complete download. No extraction to disk or independent decompressor.
+fn RangeBook.archive(r: RangeBook) -> zip.Archive fails { zip.Error } {
+    let data = std.bytes.Bytes.new()
+    let records = std.bytes.Bytes.new()
+    for i in r.selected {
+        let m = r.members[i]
+        let at = records.len()
+        records.push_bytes(r.directory[m.record..m.record_end])
+        records.put_u32_le(at + 42, data.len().to_u32())
+        r.append_span(m.start, m.end, mut data)
+    }
+    let offset = data.len()
+    data.push_bytes(records)
+    data.push_u32_le(0x06054b50)
+    data.push_u32_le(0)
+    data.push_u16_le(r.selected.len().to_u16())
+    data.push_u16_le(r.selected.len().to_u16())
+    data.push_u32_le(records.len().to_u32())
+    data.push_u32_le(offset.to_u32())
+    data.push_u16_le(0)
+    zip.Archive.from_bytes_with(data, epub_limits())?
+}
+
+priv fn RangeBook.content(mut r: RangeBook) -> () fails { zip.Error, xml.Error } {
+    let info = package_info(r.archive()?, r.package, epub_limits())?
+    if info.order.is_empty() { fail zip.Error.Malformed }
+    if r.metadata {
+        if !info.jacket.is_empty() && epub_path(r.package, info.jacket) is .Some(path) &&
+            r.index.lookup(path) is .Some(i) && r.members[i].plain <= 4194304 { r.select(i)? }
+        return
+    }
+    let markup: u64 = 0
+    for slot in info.order {
+        if slot.image || slot.href.is_empty() { continue }
+        let .Some(path) = epub_path(r.package, slot.href) else { fail zip.Error.Malformed }
+        // Only real gaps in the source directory may reach chapter recovery.
+        let .Some(i) = r.index.lookup(path) else { continue }
+        markup += r.members[i].plain
+        if markup > 8388608 { fail zip.Error.Malformed }
+        r.select(i)?
+    }
+    if !info.navigation.is_empty() && epub_path(r.package, info.navigation) is .Some(path) &&
+        r.index.lookup(path) is .Some(i) && r.members[i].plain <= 1048576 { r.select(i)? }
+}
+
+// Discover linked sheets in reading order with the native typeface scanner.
+// Do not fetch every CSS file or follow external resources.
+priv fn RangeBook.styles(mut r: RangeBook, archive: zip.Archive) -> () fails { zip.Error, xml.Error } {
+    let limits = epub_limits()
+    let cache = SheetCache { discover: true }
+    let info = package_info(archive, r.package, limits)?
+    let visited = Map.new<u64, bool>()
+    for slot in info.order {
+        if slot.image || slot.href.is_empty() { continue }
+        let .Some(path) = epub_path(r.package, slot.href) else { continue }
+        let .Some(i) = archive.find(path) else { continue }
+        if visited.lookup(i).is_some() { continue }
+        visited.insert(i, true)
+        let .Ok(data) = try archive.bytes_at(i, limits) else { continue }
+        let before = cache.links.len()
+        if (try section_hints(data, archive, path, limits, mut cache)) is .Err { cache.links.truncate(before) }
+    }
+    for path in cache.links {
+        let .Some(i) = r.index.lookup(path) else { continue }
+        let m = r.members[i]
+        if m.queued || m.plain == 0 || m.plain > 131072 || m.plain > cache.remaining { continue }
+        cache.remaining -= m.plain
+        r.select(i)?
+    }
+}
+
+// Each call consumes one verified window and either names the next missing
+// window or returns the complete reader input. Never publish partial text.
+fn RangeBook.accept(mut r: RangeBook, move bytes: Vec<u8>) -> Option<zip.Archive> fails { zip.Error, xml.Error } {
+    if r.total < 22 || r.total > EPUB_MAX || r.next >= r.total ||
+        bytes.len() != std.num.min(EPUB_WINDOW, r.total - r.next) { fail zip.Error.Malformed }
+    let block = r.next / EPUB_WINDOW
+    if !r.windows[block].is_empty() { fail zip.Error.Malformed }
+    r.retry_at = 0
+    r.received += bytes.len()
+    if r.received > EPUB_READ_BUDGET { fail zip.Error.Malformed }
+    r.windows[block] = move bytes
+    loop {
+        while r.cursor < r.selected.len() {
+            let m = r.members[r.selected[r.cursor]]
+            if !r.span_ready(m.start, m.end)? { return .None }
+            r.cursor += 1
+        }
+        match r.step {
+            .Tail => {
+                let start = r.total.saturating_sub(65557)
+                if !r.span_ready(start, r.total)? { return .None }
+                let tail = std.bytes.Bytes.new()
+                r.append_span(start, r.total, mut tail)
+                r.footer(tail)?
+                r.step = .Directory
+            }
+            .Directory => {
+                let end = r.offset + r.length
+                if !r.span_ready(r.offset, end)? { return .None }
+                let data = std.bytes.Bytes.new()
+                r.append_span(r.offset, end, mut data)
+                r.catalog(data)?
+                r.directory = data.into_vec()
+                r.require_member("META-INF/container.xml", 131072)?
+                r.step = .Container
+            }
+            .Container => {
+                let path = package_path(r.archive()?, epub_limits())?
+                r.require_member(path, 2097152)?
+                r.package = move path
+                r.step = .Package
+            }
+            .Package => {
+                r.content()?
+                r.step = .Content
+            }
+            .Content => {
+                let book = r.archive()?
+                if !r.metadata { r.styles(book)? }
+                if r.cursor == r.selected.len() { return .Some(move book) }
+                r.step = .Styles
+            }
+            .Styles => return .Some(r.archive()?)
+        }
+    }
+}
+
+fn RangeBook.matches(r: RangeBook, file: Track) -> bool {
+    r.path == file.path && r.tag == file.sha256 && r.total == file.bytes
+}
+
+fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
+    let .Some(r) = std.mem.replace(mut s.net.ranged, .None) else { return true }
+    if s.current is .Some(i) && s.epub_track() is .Some(track) && r.matches(track) {
+        let result: Option<Option<zip.Archive>> = try r.accept(move bytes)
+        match result {
+            .Some(.None) => {
+                s.net.ranged = .Some(move r)
+                s.net.job = .Ebook
+                return false
+            }
+            .Some(.Some(archive)) => {
+                let ok = s.books[i].load_archive(archive) ?? false
+                s.finish_epub(i, ok)
+            }
+            .None => s.finish_epub(i, false)
+        }
+    } else { s.net.read_error = "Refresh the library to check this edition." }
+    true
+}
+
+fn DeviceFile.device_archive(f: DeviceFile, metadata: bool) -> zip.Archive needs { std.sys.Fs } fails { zip.Error, xml.Error } {
+    if f.bytes <= EPUB_WHOLE {
+        let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, EPUB_WHOLE) else { fail zip.Error.Malformed }
+        return zip.Archive.from_bytes_with(raw, epub_limits())?
+    }
+    if f.bytes > EPUB_MAX { fail zip.Error.Malformed }
+    let .Ok(fd) = try std.sys.Fs.open(f.path, .ReadNonBlockNoFollow) else { fail zip.Error.Malformed }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { fail zip.Error.Malformed }
+    if st.kind != .File || st.len != f.bytes || st.modified.ns != f.modified { fail zip.Error.Malformed }
+    let r = RangeBook.new(f.bytes, "", "", metadata)
+    loop {
+        let n = std.num.min(EPUB_WINDOW, f.bytes - r.next)
+        let .Ok(data) = try std.sys.Fs.read_exact_at(fd, r.next, n) else { fail zip.Error.Malformed }
+        if r.accept(move data)? is .Some(book) {
+            let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { fail zip.Error.Malformed }
+            if after.len != st.len || after.modified.ns != st.modified.ns || !f.matches() { fail zip.Error.Malformed }
+            return move book
+        }
+    }
+}

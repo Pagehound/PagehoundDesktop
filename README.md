@@ -23,7 +23,7 @@ If the library is updating, Desktop tries again automatically. Choose **Retry li
 
 **Home** opens with your most recent unfinished book. Choose **Read** or **Listen** to continue, or select the cover for book details. **See all** beside **Recently added** opens the library by date added.
 
-Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a supported EPUB up to 16 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.
+Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a [supported EPUB](docs/Parity.md#reading) up to 128 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.
 
 Open **Contents** to jump to a section or find a passage. Use **Text** to adjust the type. Scroll, select a paragraph or seek in a recording to update your place on the server. Desktop also saves while you listen and when you pause.
 

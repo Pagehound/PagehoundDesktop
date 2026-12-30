@@ -71,7 +71,7 @@ fn DeviceEntry.book(entry: DeviceEntry) -> Option<Book> {
     let text = mime == "application/epub+zip"
     if mime.is_empty() || f.path.len() > 131072 || f.title.is_empty() || entry.rating > 5 ||
         f.bytes == 0 || f.bytes > 8589934592 || !std.f64.is_finite(f.seconds) ||
-        (text && (f.seconds != 0.0 || f.bytes > 16777216)) ||
+        (text && (f.seconds != 0.0 || f.bytes > EPUB_MAX)) ||
         (!text && (f.seconds < 0.001 || f.seconds > 31536000.0)) { return .None }
     let id = f.key()
     let track = Track { path: f.path.clone(), bytes: f.bytes, mime, seconds: f.seconds, sha256: "" }
@@ -179,9 +179,8 @@ priv fn DeviceFile.audio_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool nee
 }
 
 priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool needs { std.sys.Fs } fails { zip.Error, xml.Error } {
-    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, 16777216) else { return false }
+    let archive = f.device_archive(true)?
     let limits = epub_limits()
-    let archive = zip.Archive.from_bytes_with(bytes, limits)?
     let package = package_path(archive, limits)?
     let info = package_info(archive, package, limits)?
     if info.order.is_empty() { return false }
@@ -212,7 +211,7 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
     }
     let cover: Vec<u8> = []
     if mime == "application/epub+zip" {
-        if st.len > 16777216 || !(f.epub_info(mut cover) ?? false) { return false }
+        if st.len > EPUB_MAX || !(f.epub_info(mut cover) ?? false) { return false }
     } else if !f.audio_info(mut cover) { return false }
     if !f.matches() { return false }
     if f.title.is_empty() {
@@ -259,8 +258,9 @@ fn State.prepare_device(mut s: State, i: u64) needs { std.sys.Fs } {
     if !f.matches() { s.books[i].duration = 0; return }
     if !b.audio.is_empty() { s.books[i].duration = to_frame(f.seconds); return }
     if !b.text.is_empty() { return }
-    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, 16777216) else { return }
-    if !(s.books[i].load_epub(raw) ?? false) { return }
+    let result: Option<zip.Archive> = try f.device_archive(false)
+    let .Some(archive) = result else { return }
+    if !(s.books[i].load_archive(archive) ?? false) { return }
     s.books[i].restore_device_rows()
 }
 

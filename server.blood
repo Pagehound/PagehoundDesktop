@@ -104,6 +104,9 @@ fn State.request_for(s: State) -> Option<Request> {
         }
         .Ebook => {
             let .Some(track) = s.epub_track() else { return .None }
+            if c.ranged is .Some(r) {
+                if !r.matches(track) { return .None }
+            } else if track.bytes > EPUB_WHOLE { return .None }
             .Some(Request { path: track.path.clone(), token: bearer.clone(), limit: track.bytes, timeout_ms: 180000 })
         }
         .ShareCover => {
@@ -157,6 +160,10 @@ fn State.schedule(mut s: State) {
         s.net.job = .CheckDecisions
     } else if s.net.load_book {
         s.net.load_book = false
+        s.net.ranged = .None
+        if s.epub_track() is .Some(file) && file.bytes > EPUB_WHOLE {
+            s.net.ranged = .Some(RangeBook.new(file.bytes, file.path, file.sha256))
+        }
         s.net.job = .Ebook
     } else if s.net.handoff.preparing.is_some() {
         s.net.job = .LoadTiming
@@ -190,6 +197,7 @@ fn State.schedule(mut s: State) {
 }
 
 fn State.network_error(mut s: State, reason: str) {
+    s.net.ranged = .None
     s.net.walk = CatalogWalk {}
     s.net.pages.clear()
     s.net.bytes = 0
@@ -394,6 +402,14 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
         s.net.job = .Renew
         return
     }
+    if job == .Ebook && code != 200 {
+        if std.mem.replace(mut s.net.ranged, .None) is .Some(r) && transient_range(code) && r.retry_at == 0 {
+            r.retry_at = now_ms.saturating_add(750)
+            s.net.ranged = .Some(move r)
+            return
+        }
+    }
+    if job == .Renew && s.net.retry == .Ebook && code != 200 { s.net.ranged = .None }
     s.net.job = .Idle
     if job == .Logout || (job == .Renew && s.net.retry == .Logout && code != 200) {
         let note = if code == 200 { s.net.notice.clone() } else { "Signed out locally. The server couldn’t confirm sign-out." }
@@ -498,7 +514,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
         return
     }
     if job == .Ebook {
-        s.open_epub(code, bytes)
+        if s.net.ranged.is_some() {
+            if !s.receive_window(move bytes) { return }
+        } else if code == -4 || code == 412 || code == 416 {
+            s.net.read_error = "This edition changed. Refresh the library and try again."
+        } else { s.open_epub(code, bytes) }
         if s.net.handoff.preparing.is_some() {
             s.panel = .Details
             if !s.net.read_error.is_empty() { s.failed_timing() }
@@ -619,6 +639,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         }
         if !s.net.walk.ready(now) { return }
     }
+    if s.net.job == .Ebook && s.net.ranged is .Some(r) && std.sys.Clock.now() / 1000000 < r.retry_at { return }
     s.net.usage.sent = s.net.usage.latest
     let .Some(req) = s.request_for() else { s.receive(-1, []); return }
     if s.net.job == .SaveEdit && s.net.edits.requested.is_none() {
@@ -626,6 +647,9 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     let url = "${s.net.origin}${req.path}"
     s.net.request = if s.net.job == .Transfer && s.net.transfer.stage == .Send { s.send_part(url, req.token) }
+        else if s.net.job == .Ebook && s.net.ranged is .Some(r) {
+            HTTPS.range(std.bytes.of_str(url), std.bytes.of_str(req.token), std.bytes.of_str(r.tag), r.next, r.total)
+        }
         else { HTTPS.request(req.method, std.bytes.of_str(url), std.bytes.of_str(req.token),
             std.bytes.of_str(req.body), req.limit, req.timeout_ms) }
     if s.net.job == .SavePlace && s.net.request != 0 && s.net.progress.pending is .Some(p) {

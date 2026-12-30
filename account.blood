@@ -56,6 +56,7 @@ struct Offline {
 }
 
 struct Connection {
+    ranged: Option<RangeBook> = .None
     transfer: Transfer = Transfer {}
     reauthenticate: bool = false
     work: WorkQueue = WorkQueue {}
@@ -216,6 +217,7 @@ fn cover_path(b: Book) -> str {
 }
 
 fn State.clear_remote(mut s: State, purge: bool = true) {
+    s.net.ranged = .None
     s.clear_fans()
     s.net.drop_companion()
     s.net.clear_author()

@@ -309,6 +309,7 @@ priv fn connected_recovery(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.F
     let c = ui.Cmds.new<Msg>()
     assert s.online() && s.books.len() == 1
     s.inspect_book(0, ui.Id.none())
+    assert s.epub_track() is .Some(file) && file.bytes > EPUB_WHOLE
     assert s.account_event(.ReadBook, mut c)
     exchange(mut s)
     assert s.panel == .None && s.books[0].unreadable == [1u64] && s.books[0].sections == 3

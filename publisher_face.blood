@@ -73,6 +73,8 @@ struct FaceRule { order: u64, face: ReaderFace }
 struct FaceSheet { rules: Map<str, FaceRule> = Map.new<str, FaceRule>() }
 struct SheetRef { inline_css: str = "", linked: Option<u64> = .None }
 struct SheetCache {
+    discover: bool = false
+    links: Vec<str> = []
     remaining: u64 = 1048576
     entries: Map<u64, u64> = Map.new<u64, u64>()
     sheets: Vec<FaceSheet> = []
@@ -118,6 +120,7 @@ priv fn SheetCache.linked(mut cache: SheetCache, archive: zip.Archive, file: str
     if href.is_empty() || href.len() > 1024 { return SheetRef {} }
     let .Some(path) = epub_path(file, href) else { return SheetRef {} }
     if !std.text.lower(path).ends_with(".css") { return SheetRef {} }
+    if cache.discover { cache.links.push(move path); return SheetRef {} }
     let .Some(i) = archive.find(path) else { return SheetRef {} }
     if cache.entries.lookup(i) is .Some(slot) { return SheetRef { linked: .Some(slot) } }
     let slot = cache.sheets.len()
