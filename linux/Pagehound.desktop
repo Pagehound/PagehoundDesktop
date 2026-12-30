@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pagehound
+Comment=Read ebooks and listen to audiobooks
+Exec=Pagehound
+Icon=pagehound
+Terminal=false
+Categories=Office;Viewer;

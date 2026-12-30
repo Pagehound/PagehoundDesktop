@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+case "$1" in
+    x86_64) machine='X86-64'; sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+    aarch64) machine=AArch64; sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+    *) exit 1 ;;
+esac
+runtime=$(fetch "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$1" "$sha")
+tmp=$(mktemp -d "$work/image.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+app=$tmp/Pagehound.AppDir
+mkdir -p "$app/usr/bin" "$app/usr/lib"
+for binary in "$runtime" "$2" "$3" "$4"; do
+    readelf -h "$binary" | grep -F "Machine:" | grep -q "$machine"
+done
+cp "$2" "$app/usr/bin/Pagehound"
+cp -L "$3" "$app/usr/lib/libwgpu_native.so"
+cp -L "$4" "$app/usr/lib/libSDL2-2.0.so.0"
+patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/Pagehound"
+test "$(patchelf --print-rpath "$app/usr/bin/Pagehound")" = '$ORIGIN/../lib'
+for lib in "$app"/usr/lib/*.so*; do patchelf --remove-rpath "$lib"; done
+cp -R assets fixtures LICENSE NOTICE PRIVACY.md "$app"
+cp "$5" "$app/SDL2-2.32.10-LICENSE.txt"
+cp linux/AppRun linux/Pagehound.desktop assets/pagehound.png linux/*LICENSE* "$app"
+ln -s pagehound.png "$app/.DirIcon"
+out="$dist/Pagehound-Linux-$1.AppImage"
+mksquashfs "$app" "$tmp/fs" -noappend -all-root -no-xattrs -no-progress -comp gzip -processors 4
+cat "$runtime" "$tmp/fs" > "$tmp/package"
+chmod +x "$tmp/package"
+mv "$tmp/package" "$out"
+echo "$out"

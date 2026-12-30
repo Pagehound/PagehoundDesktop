@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+hdiutil verify "$1"
+mountpoint=$(mktemp -d)
+hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$1"
+trap 'hdiutil detach "$mountpoint" || hdiutil detach -force "$mountpoint"' EXIT
+app="$mountpoint/Pagehound.app"
+test "$(readlink "$mountpoint/Applications")" = /Applications
+test -s "$app/Contents/Resources/fixtures/catalog.json"
+test -s "$app/Contents/Resources/assets/pagehound.png"
+codesign --verify --deep --strict "$app"
+for file in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Pagehound"; do
+    test "$(lipo -archs "$file")" = "$2"
+    otool -L "$file"
+done
+if [[ ${3:-} == launch ]]; then
+    test "$(uname -m)" = "$2"
+    cd /tmp
+    "$app/Contents/MacOS/Pagehound" &
+    pid=$!
+    sleep 5
+    kill -TERM "$pid"
+    wait "$pid" || test $? -eq 143
+fi

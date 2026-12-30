@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Install only into this checkout. Expose the compiler to subsequent Actions steps.
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+case "$(uname -sm)" in
+    "Darwin arm64") platform=macos-arm64; sha=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+    "Linux x86_64") platform=linux-x86_64; sha=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+    "Linux aarch64") platform=linux-arm64; sha=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+    *) exit 1 ;;
+esac
+archive=$(fetch "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-$platform.tar.gz" "$sha")
+mkdir -p "$work/compiler"
+tar -xzf "$archive" -C "$work/compiler"
+export PATH="$work/compiler:$PATH"
+blood --version
+blood pkg fetch
+git diff --exit-code HEAD -- package.lock
+blood --frozen check
+echo "$work/compiler" >> "$GITHUB_PATH"

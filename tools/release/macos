@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+tools/build-macos
+tmp=$(mktemp -d "$work/dmg.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+for arch in arm64 x86_64; do
+    stage="$tmp/$arch"
+    app="$stage/Pagehound.app"
+    mkdir "$stage"
+    ditto .blood/macos/Pagehound.app "$app"
+    ln -s /Applications "$stage/Applications"
+    plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$app/Contents/Info.plist"
+    for file in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Pagehound"; do
+        lipo "$file" -thin "$arch" -output "$file.thin"
+        mv "$file.thin" "$file"
+    done
+    codesign --force --sign - "$app"/Contents/Frameworks/*.dylib
+    codesign --force --sign - "$app"
+    codesign --verify --deep --strict "$app"
+    dmg="$dist/Pagehound-macOS-$arch.dmg"
+    for attempt in 1 2 3; do
+        if hdiutil create -ov -volname Pagehound -fs HFS+ -format UDZO -srcfolder "$stage" "$dmg"; then break; fi
+        [[ $attempt != 3 ]] || exit 1
+        sleep 3
+    done
+    tools/release/test-dmg "$dmg" "$arch"
+done

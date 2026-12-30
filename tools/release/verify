@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+version=$(sed -n 's/^    version: "\([0-9.]*\)".*/\1/p' package.blood)
+if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+    [[ $GITHUB_REF_NAME =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc|preview)\.[0-9]+)?$ ]]
+    [[ ${BASH_REMATCH[1]} == "$version" ]]
+fi
+cd "$1"
+files=(Pagehound-Linux-{aarch64,x86_64}.AppImage Pagehound-Windows-{arm64,x64}-Setup.exe Pagehound-macOS-{arm64,x86_64}.dmg)
+[[ $(find . -mindepth 1 | wc -l) == 6 ]]
+for f in "${files[@]}"; do test -f "$f" && test -s "$f" || exit 1; done
+sha256sum "${files[@]}" > SHA256SUMS.txt
+sha256sum --check --strict SHA256SUMS.txt

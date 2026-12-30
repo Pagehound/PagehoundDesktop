@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+image=$(realpath "$1")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+"$image" --appimage-extract > /dev/null
+app="$tmp/squashfs-root"
+test -f "$app/fixtures/catalog.json"
+test -s "$app/assets/pagehound.png"
+ldd "$app/usr/bin/Pagehound" > deps
+cat deps
+if grep -E 'not found|[.]blood/' deps; then exit 1; fi
+grep -F 'libwgpu_native.so =>' deps | grep -F "$app/"
+grep -F 'libSDL2-2.0.so.0 =>' deps | grep -F "$app/"
+export XDG_DATA_HOME="$tmp/data" SDL_AUDIODRIVER=dummy
+unset WAYLAND_DISPLAY
+timeout 90 xvfb-run -a bash -ec '
+    "$1/AppRun" &
+    pid=$!
+    trap "kill $pid 2>/dev/null || true" EXIT
+    win=$(xdotool search --sync --onlyvisible --name "^Pagehound$" | head -1)
+    sleep 3
+    xdotool windowfocus "$win" key ctrl+q
+    wait "$pid"
+    trap - EXIT
+' test "$app"

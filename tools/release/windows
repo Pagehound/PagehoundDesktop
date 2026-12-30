@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+cpu=aarch64
+machine=ARM64
+build="$work/windows-arm64"
+mkdir -p "$build/toolchain" "$build/includes" "$build/app"
+archive=$(fetch https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz \
+    7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be)
+tar -xJf "$archive" --strip-components=1 -C "$build/toolchain"
+export PATH="$build/toolchain/bin:$PATH" WIN_BUILD="$build" WIN_CPU="$cpu"
+build_sdl "$build" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR="$machine" \
+    -DCMAKE_C_COMPILER="$cpu-w64-mingw32-clang" -DCMAKE_RC_COMPILER="$cpu-w64-mingw32-windres"
+cp -RT "$build/toolchain/generic-w64-mingw32/include" "$build/includes/win32"
+cp -RT "$(clang -print-resource-dir)/include" "$build/includes/builtin"
+cp -RT "$build/sdl/include" "$build/includes/sdl"
+convert assets/pagehound.png -define icon:auto-resize=128,64,48,32,16 "$build/Pagehound.ico"
+(cd "$build" && echo '1 ICON "Pagehound.ico"' > icon.rc && "$cpu-w64-mingw32-windres" icon.rc -o icon.o)
+export BLOOD_CC="$root/tools/release/windows-clang"
+with_headers "$build/includes" blood --frozen build --release --target "$cpu-pc-windows-msvc" -o "$build/app/Pagehound.exe"
+cp "$build/sdl/bin/SDL2.dll" "$build/app"
+for f in "$build/app/Pagehound.exe" "$build/app/SDL2.dll"; do
+    llvm-readobj --file-headers --coff-imports "$f" > "$build/headers"
+    grep -q "Machine: IMAGE_FILE_MACHINE_$machine " "$build/headers"
+    if grep -Ei 'Name: (vcruntime|msvcp|libwinpthread|libunwind)' "$build/headers"; then exit 1; fi
+done
+cp -R assets fixtures LICENSE NOTICE PRIVACY.md "$build/app/"
+cp -R windows/licenses "$build/app/llvm-mingw-licenses"
+cp "$build/src/LICENSE.txt" "$build/app/SDL2-2.32.10-LICENSE.txt"
+out="$dist/Pagehound-Windows-arm64-Setup.exe"
+makensis -V2 -DCPU="$machine" -DVERSION="$version" -DOUTPUT="$out" -DPAYLOAD="$build/app" \
+    -DAPPICON="$build/Pagehound.ico" windows/installer.nsi
+7z t "$out" >/dev/null
+echo "$out"

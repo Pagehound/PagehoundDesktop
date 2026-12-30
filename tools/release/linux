@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/../.." || exit 1
+source tools/release/common.sh
+arch=$(uname -m)
+case $arch in
+    x86_64) sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+    aarch64) sha=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+    *) exit 1 ;;
+esac
+export LINUX_BUILD="$work/linux-$arch"
+build=$LINUX_BUILD
+archive=$(fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-$arch-release.zip" "$sha")
+mkdir -p "$build"
+unzip -oq "$archive" 'include/*' 'lib/libwgpu_native.so' -d "$build"
+build_sdl "$build" -DSDL_ALSA_SHARED=ON -DSDL_PULSEAUDIO_SHARED=ON
+cp -R "$build/sdl/include/SDL2" "$build/include/"
+mkdir -p "$build/include/clang"
+cp -R "$(clang-19 -print-resource-dir)/include" "$build/include/clang/"
+export BLOOD_CC="$root/tools/release/linux-clang"
+with_headers "$build/include" bash -ec '
+    blood --frozen lint
+    blood --frozen build --release -o "$LINUX_BUILD/Pagehound"
+    blood --frozen test
+'
+tools/release/appimage "$arch" "$build/Pagehound" "$build/lib/libwgpu_native.so" \
+    "$build/sdl/lib/libSDL2-2.0.so.0" "$build/src/LICENSE.txt"
+tools/release/test-appimage "$dist/Pagehound-Linux-$arch.AppImage"

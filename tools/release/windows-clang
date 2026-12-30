@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Blood emits Windows COFF. Use LLVM-MinGW's UCRT, Windows SDK and GUI startup.
+set -euo pipefail
+case "$1" in
+    @*.rsp)
+        [[ $2 == -o ]]
+        exec "$WIN_CPU-w64-mingw32-clang" "$1" "$WIN_BUILD/icon.o" -o "$3" \
+            -mwindows -Wl,--stack,8388608 -Wl,--gc-sections -L"$WIN_BUILD/sdl/lib" \
+            -lSDL2 -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 \
+            -ldxguid -luser32 -lgdi32 -lkernel32 -lsynchronization -lbcrypt -lws2_32 \
+            -lwinhttp -ladvapi32 -lcomdlg32 ;;
+    -v|--version) exec clang "$@" ;;
+esac
+args=()
+for flag in "$@"; do
+    case "$flag" in
+        --target=*) args+=("--target=$WIN_CPU-w64-windows-gnu") ;;
+        # MinGW headers implement ARM intrinsics with GNU inline assembly.
+        -fms-runtime-lib=dll|-fno-gnu-inline-asm|-mno-incremental-linker-compatible) ;;
+        *) args+=("$flag") ;;
+    esac
+done
+sdk=/usr/local/include/pagehound
+exec clang -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -nostdinc \
+    -isystem "$sdk/builtin" -isystem "$sdk/win32" -isystem "$sdk/sdl" \
+    -Wno-unused-command-line-argument "${args[@]}"

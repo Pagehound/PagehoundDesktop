@@ -26,11 +26,12 @@ if [ ! -f "$sdk/SDL2-2.32.10-LICENSE.txt" ] || [ ! -f "$sdk/lib/$lib" ]; then
 fi
 for arch in arm64 x86_64; do lipo "$sdk/lib/$lib" -verify_arch "$arch"; done
 export BLOOD_CC="$PWD/tools/macos-clang" MACOSX_DEPLOYMENT_TARGET=15.0
-blood check
-blood test
-blood lint
-blood build --release --target aarch64-apple-darwin -o "$work/arm64"
-blood build --release --target x86_64-apple-darwin -o "$work/x86_64"
+blood pkg fetch
+blood --frozen check
+blood --frozen test
+blood --frozen lint
+blood --frozen build --release --target aarch64-apple-darwin -o "$work/arm64"
+blood --frozen build --release --target x86_64-apple-darwin -o "$work/x86_64"
 
 bundle="$work/Pagehound.app"
 contents="$bundle/Contents"
