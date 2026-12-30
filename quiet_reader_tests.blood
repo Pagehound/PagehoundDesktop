@@ -28,12 +28,13 @@ test "Read starts quiet and its footer, top edge, keyboard and scrolling preserv
         s.books[0].toc = ["", "", "The pass"]
         s.books[0].index_text_length()
         let scene = ui.Scene.new<Msg>(960.0, 720.0)
-        let tools = reading_body().child("drawer").child("tools")
+        let tools = reading_body().child("tools")
         let toggle = reading_body().child("sections").child("controls")
         layout_text(mut s, mut scene)
         s.flow.rows.anchor.within = s.flow.rows.rows.height(9) / 3
         layout_text(mut s, mut scene)
         let before = s.flow.rows.anchor
+        let .Some(view) = scene.rect_of(s.flow.list_id()) else { assert false; return }
         let .Some(line) = scene.rect_of(s.flow.list_id().index(9)) else { assert false; return }
         let .Some(strip) = scene.rect_of(toggle) else { assert false; return }
         assert strip.h >= 44.0 && strip.y > 650.0
@@ -45,18 +46,36 @@ test "Read starts quiet and its footer, top edge, keyboard and scrolling preserv
             scene.input_with(mut s, .Key { key: .F { n: 10 } }, draw_book_window, test_reader_event)
             layout_text(mut s, mut scene)
             assert s.reader_controls && scene.focused() == tools.child("Library")
-            assert scene.rect_of(tools.child("Contents")).is_some()
+            assert scene.rect_of(tools.child("Contents")).is_none()
+            assert scene.rect_of(tools.child("Text")).is_some()
+            let .Some(body) = scene.rect_of(s.flow.list_id()) else { assert false; return }
+            assert body.y - view.y == READER_BAR
             let .Some(at) = scene.rect_of(s.flow.list_id().index(9)) else { assert false; return }
-            assert at.y == line.y && at.x == line.x
+            assert at.y - body.y == line.y - view.y && at.x == line.x
             scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, test_reader_event)
             layout_text(mut s, mut scene)
             assert !s.reader_controls && scene.focused() == toggle
+            let .Some(back) = scene.rect_of(s.flow.list_id().index(9)) else { assert false; return }
+            assert back.y == line.y
             assert s.flow.rows.anchor.row == 9 && s.flow.rows.anchor.within == before.within
             assert s.read_percent(s.books[0], 9) == percent && s.net.progress.pending.is_none() && !s.flow.dirty
         }
         scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
         layout_text(mut s, mut scene)
         assert s.reader_controls
+        scene.input_with(mut s, .Focus { id: tools.child("Bookmarks") }, draw_book_window, test_reader_event)
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+        assert s.panel == .Marks && !s.reader_controls
+        let shell = ui.FakeShell {}
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let (_, marks) = controls(scene)
+        assert !marks.to_str()?.contains("Book details")
+        scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, test_reader_event)
+        layout_text(mut s, mut scene)
+        assert s.panel == .None && s.flow.rows.anchor.within == before.within
+        scene.input_with(mut s, .Key { key: .F { n: 10 } }, draw_book_window, test_reader_event)
+        layout_text(mut s, mut scene)
         let x = strip.x + strip.w / 2.0
         let y = strip.y + 20.0
         scene.input_with(mut s, .Down { x, y }, draw_book_window, test_reader_event)
@@ -71,6 +90,14 @@ test "Read starts quiet and its footer, top edge, keyboard and scrolling preserv
         layout_text(mut s, mut scene)
         assert !s.reader_controls && s.flow.rows.anchor.within > before.within
         assert s.read_percent(s.books[0], 9) > percent
+        let cmds = ui.Cmds.new<Msg>()
+        s.toggle_reader(true, mut cmds)
+        layout_text(mut s, mut scene)
+        let .Some(shown) = scene.rect_of(s.flow.list_id().index(9)) else { assert false; return }
+        s.update_client(.ScrollText { points: -10.0 }, mut cmds)
+        layout_text(mut s, mut scene)
+        let .Some(up) = scene.rect_of(s.flow.list_id().index(9)) else { assert false; return }
+        assert !s.reader_controls && up.y - shown.y == 10.0
         scene.close()
     }
 }
@@ -302,6 +329,154 @@ test "finishing a book does not leave the next reading session expanded" {
         s.update_client(.FinishText, mut cmds)
         assert !s.reader_controls && s.panel == .Details
         assert s.net.progress.pending is .Some(op) && op.request.finished
+        scene.close()
+    }
+}
+
+test "reader bars open Text and Contents directly and return to the same passage" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for mode in [Mode.Read, .Along] {
+            for width in [320.0f32, 1080.0] {
+                let s = if mode == .Read { reader_sample(20, 6) } else { along_sample() }
+                offline_input(mut s)
+                if mode == .Along {
+                    s.player.playing = true
+                    if width < 400.0 { s.browse_along(9) }
+                }
+                let scene = ui.Scene.new<Msg>(width, 600.0)
+                let shell = ui.FakeShell {}
+                let tools = reading_body().child("tools")
+                let nav = reading_body().child("chapters")
+                let id = if mode == .Read { s.flow.list_id() } else { s.along.list_id() }
+                for tab in [ReadingTab.Text, .Contents, .Text] {
+                    if mode == .Read { layout_text(mut s, mut scene) } else { layout_along(mut s, mut scene) }
+                    let anchor = if mode == .Read { s.flow.rows.anchor } else { s.along.rows.anchor }
+                    assert scene.rect_of(tools).is_none() && scene.rect_of(nav).is_none()
+                    scene.input_with(mut s, .Key { key: .F { n: 10 } }, draw_book_window, test_reader_event)
+                    if mode == .Read { layout_text(mut s, mut scene) } else { layout_along(mut s, mut scene) }
+                    let .Some(text) = scene.rect_of(id) else { assert false; return }
+                    let .Some(contents) = scene.rect_of(nav.child("Contents")) else { assert false; return }
+                    assert text.h >= 100.0 && text.y + text.h <= contents.y
+                    assert std.f32.abs(contents.x + contents.w / 2.0 - width / 2.0) < 1.0
+                    let last = 0.0f32
+                    for label in ["Library", "Theme", "Style", "Text", "Bookmarks"] {
+                        let button = tools.child(label)
+                        let .Some(box) = scene.rect_of(button) else { assert false; return }
+                        assert box.w >= 44.0 && box.h >= 44.0 && box.x >= last && box.y + box.h <= text.y
+                        assert scene.rect_of(button.child("icon")).is_some()
+                        last = box.x + box.w
+                    }
+                    assert last <= width
+                    let (_, labels) = controls(scene)
+                    assert !labels.to_str()?.contains("Book details")
+                    let target = if tab == .Text { tools.child("Text") } else { nav.child("Contents") }
+                    scene.input_with(mut s, .Focus { id: target }, draw_book_window, test_reader_event)
+                    scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                    assert !s.reader_controls && s.panel == .Reading && s.reading_tab == tab
+                    scene.invalidate()
+                    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                    let (_, panel) = controls(scene)
+                    assert !panel.to_str()?.contains("Book details")
+                    scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, test_reader_event)
+                    assert s.panel == .None && s.mini.is_none() && s.net.progress.pending.is_none()
+                    if mode == .Read {
+                        layout_text(mut s, mut scene)
+                        assert !s.flow.dirty && s.flow.rows.anchor.row == anchor.row && s.flow.rows.anchor.within == anchor.within
+                    } else {
+                        layout_along(mut s, mut scene)
+                        assert s.player.playing && s.books[0].frame == 12 * RATE
+                        assert s.along.rows.anchor.row == anchor.row && s.along.rows.anchor.within == anchor.within
+                    }
+                }
+                scene.close()
+            }
+        }
+    }
+}
+
+test "Read Along scrolls from the visible passage when the controls have moved the narrator" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for dy in [10.0f32, -10.0] {
+            let s = along_sample()
+            let scene = ui.Scene.new<Msg>(960.0, 620.0)
+            offline_input(mut s)
+            let cmds = ui.Cmds.new<Msg>()
+            s.books[0].frame = 32 * RATE
+            s.books[0].follow_clock()
+            s.along.rows.anchor = ui.Anchor { row: 0, within: 0 }
+            layout_along(mut s, mut scene)
+            let old = s.along.rows.offset()
+            s.toggle_reader(false, mut cmds)
+            layout_along(mut s, mut scene)
+            let visible = s.along.rows.offset()
+            assert visible > old + 64 * 10
+            let .Some(line) = scene.rect_of(s.along.list_id().index(8)) else { assert false; return }
+            s.update_client(.ScrollText { points: dy }, mut cmds)
+            layout_along(mut s, mut scene)
+            let .Some(after) = scene.rect_of(s.along.list_id().index(8)) else { assert false; return }
+            if dy < 0.0 { assert after.y == line.y - dy }
+            else { assert after.y == line.y - dy - READER_BAR }
+            assert !s.reader_controls && s.books[0].detached == .Some(s.along.rows.anchor.row)
+            assert s.books[0].frame == 32 * RATE && s.net.progress.pending.is_none()
+            scene.close()
+        }
+    }
+}
+
+test "Read Along restores the full page after visiting Text or Contents with the narrator near the bottom" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = along_sample()
+        offline_input(mut s)
+        let scene = ui.Scene.new<Msg>(960.0, 620.0)
+        let cmds = ui.Cmds.new<Msg>()
+        s.books[0].frame = 32 * RATE
+        s.books[0].follow_clock()
+        s.along.rows.anchor = ui.Anchor { row: 0, within: 0 }
+        s.books[0].text[10] = std.text.repeat("The river was quiet. ", 180)
+        for target in [Msg.OpenText, .Show { panel: .Reading }] {
+            layout_along(mut s, mut scene)
+            let original = s.along.rows.offset()
+            s.toggle_reader(false, mut cmds)
+            layout_along(mut s, mut scene)
+            assert s.along.rows.offset() > original
+            s.update_client(target.clone(), mut cmds)
+            assert s.panel == .Reading && !s.reader_controls && s.mini.is_some()
+            s.update_client(.Show { panel: .None }, mut cmds)
+            assert s.panel == .None && s.mini.is_none()
+            layout_along(mut s, mut scene)
+            assert s.along.rows.offset() == original
+            assert s.books[0].frame == 32 * RATE && s.net.progress.pending.is_none()
+        }
+        scene.close()
+    }
+}
+
+test "local EPUB shows bottom Contents, top Text and just one Finish button" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [], local: DeviceShelf { active: true, loaded: true } }
+        assert s.add_device_file("fixtures/mail.epub")
+        s.prepare_device(0)
+        s.current = .Some(0)
+        s.mode = .Read
+        s.books[0].select_row(s.books[0].positions.len() - 1)
+        s.align_reader()
+        let scene = ui.Scene.new<Msg>(320.0, 600.0)
+        let cmds = ui.Cmds.new<Msg>()
+        for tab in [ReadingTab.Text, .Contents] {
+            layout_text(mut s, mut scene)
+            assert scene.rect_of(reading_body().child("sections").child("Finish book")).is_some()
+            s.toggle_reader(true, mut cmds)
+            layout_text(mut s, mut scene)
+            let nav = reading_body().child("chapters")
+            let .Some(info) = scene.rect_of(nav.child("Contents")) else { assert false; return }
+            let .Some(end) = scene.rect_of(nav.child("forward").child("Finish book")) else { assert false; return }
+            assert scene.rect_of(reading_body().child("sections").child("Finish book")).is_none()
+            assert info.x + info.w <= end.x && end.x + end.w <= 320.0
+            s.update_client(if tab == .Text { .OpenText } else { .Show { panel: .Reading } }, mut cmds)
+            assert s.reading_tab == tab && s.panel == .Reading && !s.reader_controls
+            s.update_client(.Show { panel: .None }, mut cmds)
+            assert !s.books[0].finished && !s.online() && s.net.request == 0
+        }
         scene.close()
     }
 }

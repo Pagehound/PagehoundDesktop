@@ -12,6 +12,7 @@ fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
     s.book_trigger = trigger
     s.inspecting = true
     s.panel = .Details
+    s.book_page = .Summary
     s.expanded = false
     if s.online() {
         let paired = s.epub_track().is_some() && s.recording(s.books[index]) > 0
@@ -46,6 +47,7 @@ fn State.leave_book(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.current = .None
     s.inspecting = false
     s.book_trigger = ui.Id.none()
+    s.book_page = .Summary
     s.expanded = false
     s.panel = .None
     s.query = ""

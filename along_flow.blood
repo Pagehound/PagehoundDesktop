@@ -52,7 +52,7 @@ fn State.scroll_along(mut s: State, points: f32) {
 // verified word index only to estimate the vertical position in the text.
 fn ReadingFlow.follow(mut f: ReadingFlow, b: Book) -> bool {
     let row = b.narrated
-    if b.detached.is_some() || row >= f.rows.len() || f.rows.view <= 0 || f.timing != b.timing.id { return false }
+    if f.awaiting_view || b.detached.is_some() || row >= f.rows.len() || f.rows.view <= 0 || f.timing != b.timing.id { return false }
     let old = f.rows.offset()
     let anchor = f.rows.anchor
     f.rows.anchor = ui.Anchor { row, within: 0 }

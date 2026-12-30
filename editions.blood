@@ -122,6 +122,10 @@ fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
     editions(mut v, s, b, t, if split { (width - gap) / 2.0 } else { width })
     v.end(move section)
     if s.online() { follow_controls(mut v, s, b, t, width) }
+    publishing_facts(mut v, s, b, t, width)
+}
+
+fn book_overview(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     metadata(mut v, s, b, t, width)
     if !s.online() {
         v.col("collections", ui.Box { gap: 4.0 }) { mut v =>
@@ -283,6 +287,9 @@ priv fn metadata(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32)
     }
     if s.browser.scope.is_empty() { credit_links(mut v, b, t, width) }
     else if s.current is .Some(i) && s.visible_book(i) { credit_links(mut v, s.net.shelf[i], t, width) }
+}
+
+priv fn publishing_facts(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let facts = Map.new<str, Vec<str>>()
     let seen = std.Set.new<str>()
     for ed in b.editions {

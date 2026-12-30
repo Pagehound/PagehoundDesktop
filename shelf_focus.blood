@@ -101,6 +101,11 @@ fn search_field(width: f32) -> ui.Id {
 fn State.measure_shelf(mut s: State, mut app: ui.app.Runner<u8, Msg>, width: f32) needs { ui.WindowHost } {
     let prior = s.window_width
     s.window_width = width
+    if s.panel == .Details && s.book_page != .Information && s.current is .Some(i) && i < s.books.len() &&
+        app.find_slot(1) is .Some(ix) && app.take_slot(ix) is .Some(slot) {
+        if s.measure_more(slot.session.scene, i) && s.book_page == .Options { slot.session.invalidate() }
+        app.restore_slot(ix, move slot)
+    }
     if s.current.is_some() || s.settings != .Closed || s.browser.filters || s.net.transfer.stage != .Closed ||
         s.preview.is_some() || !(s.edit is .None) {
         s.editing_search = false

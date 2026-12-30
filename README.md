@@ -23,9 +23,11 @@ Enter the HTTPS address of your [Pagehound Server](https://github.com/Pagehound/
 
 Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a supported EPUB up to 16 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.
 
-Open **Contents** to jump to a section, find a passage or adjust the text. Scroll, select a paragraph or seek in a recording to update your place on the server. Desktop also saves while you listen and when you pause.
+Open **Contents** to jump to a section or find a passage. Use **Text** to adjust the type. Scroll, select a paragraph or seek in a recording to update your place on the server. Desktop also saves while you listen and when you pause.
 
-Open **Manage editions (•••)** and select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
+Select a book and open **••• → Book details** to see its editions, saved places and publishing information.
+
+Open **••• → Manage editions** and select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
 
 If another app saved a different listening time, **Review listening times** lets you choose which one to keep.
 
@@ -43,9 +45,9 @@ Select your name in **Settings** to see storage and library totals or sign out o
 
 ### Switch between text and narration
 
-For books your server has matched, **Keep together** lets you turn a page and pick up the recording at that passage. Seek in **Listen** and the ebook moves with you. With **Ask me**, choose which saved place to start from. **Keep separate** disables Read Along for that book. Change this under **When switching formats** on the book page.
+For books your server has matched, **Keep together** lets you turn a page and pick up the recording at that passage. Seek in **Listen** and the ebook moves with you. With **Ask me**, choose which saved place to start from. **Keep separate** disables Read Along for that book. Choose **••• → Book details → When switching formats** to change this for a book.
 
-**Read** and **Read Along** open with just the text and a footer showing the chapter and your progress through the book. Click the footer or the top edge of the page, or press **F10**, to show the controls. Scroll or press **Esc** to tuck them away. In **Read Along**, you can play or pause right from the footer.
+**Read** and **Read Along** open with just the text and a footer showing the chapter and your progress through the book. Click the footer or the top edge of the page, or press **F10**, to show the controls. **Text** and **Bookmarks** are at the top, with **Contents** at the bottom. Scroll or press **Esc** to tuck them away. In **Read Along**, you can play or pause right from the footer.
 
 In **Read Along**, the text scrolls with the narration. Scroll on your own or use **Contents** or **Find** to look ahead while the recording plays. Choose **Rejoin audio** to follow along again. Select a matched paragraph to move the recording there. The marker disappears during gaps in the timing data.
 
@@ -53,7 +55,7 @@ Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. U
 
 Select **Library** or press **Esc** with the controls hidden to browse while you listen. Click the title in the bottom player to return to the book. If you paused before leaving, the recording stays paused.
 
-In **Contents → Text**, preview a passage as you change the typeface, size, spacing and page width. **Book’s own** uses the section’s typeface when Desktop recognizes it. Text settings stay on this computer.
+In **Text**, preview a passage as you change the typeface, size, spacing and page width. **Book’s own** uses the section’s typeface when Desktop recognizes it. Text settings stay on this computer.
 
 ### Browse the library
 
@@ -63,7 +65,7 @@ In **Contents → Text**, preview a passage as you change the typeface, size, sp
 
 ### Read and listen offline
 
-Choose **On this device → Add books** and select EPUB, MP3, M4A or M4B files. Each audio file appears as a separate book. Desktop remembers file locations, your place, bookmarks, ratings and collections. Leave the files where they are. **Remove from library** leaves the original file on your computer.
+Choose **On this device → Add books** and select EPUB, MP3, M4A or M4B files. Each audio file appears as a separate book. Desktop remembers file locations, your place, bookmarks, ratings and collections. Leave the files where they are. **••• → Remove from library** leaves the original file on your computer.
 
 Device books stay local. Matching an ebook to narration and syncing your place with other devices require a Pagehound server.
 

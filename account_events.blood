@@ -286,7 +286,8 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if msg is .Show { panel } && s.current is .Some(i) {
-        if panel == .Collections && s.panel == .Actions && s.net.decisions.draft.is_none() {
+        if panel == .Collections && s.net.decisions.draft.is_none() && (s.panel == .Actions ||
+            (s.panel == .Details && s.can_manage_book() && !s.net.busy_book(s.books[i]))) {
             s.cancel_edit()
             s.panel = panel
             return true
@@ -405,6 +406,17 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .BookView { target } {
+        let previous = s.book_page
+        s.change_book_page(target, mut cmds)
+        if s.online() && s.book_page != previous { s.net.usage.input(wall_ms(), false) }
+        return
+    }
+    if s.panel == .Details && s.current is .Some(i) && i < s.books.len() {
+        if msg is .RemoveLocal { cmds.focus(s.detail_controls_id(i).child("remove").child("Cancel")) }
+        if msg is .Cancel && s.local.removing { cmds.focus(s.detail_controls_id(i).child("modes").child("more")) }
+        if s.book_page == .Options && (deliberate(msg) || msg is .RemoveLocal) { s.book_page = .Summary }
+    }
     if msg is .ReadingControls { keyboard } {
         let was_open = s.reader_controls
         s.toggle_reader(keyboard, mut cmds)
@@ -413,12 +425,21 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     }
     if (msg is .ScrollText || msg is .BrowseText || msg is .ReadAt || msg is .Narrate) &&
         (s.player.drag.is_some() || s.player.speed_menu.is_some()) && s.reading_page() { return }
+    // Both entry points use the normal Reading navigation and mini-player.
+    let text = msg is .OpenText
+    if text {
+        if !s.reader_controls || !s.reading_page() { return }
+        msg = .Show { panel: .Reading }
+    }
+    if s.reader_controls && msg is .ScrollText { points } && points < 0.0 {
+        // Hiding the top bar would otherwise move the words up on a small upward scroll.
+        msg = .ScrollText { points: points - READER_BAR }
+    }
     if msg is .ScrollText || msg is .ReadAt || msg is .BrowseText || msg is .Narrate ||
         msg is .Passage || msg is .SectionGap || msg is .Select || msg is .Show ||
         msg is .Inspect || msg is .Resume || msg is .Shelf || msg is .ReturnAudio || msg is .SignOut {
-        s.reader_controls = false
-        s.flow.revealed_end = false
-        s.along.before_tools = .None
+        // A deliberate scroll starts at the line visible with controls open.
+        s.hide_reader_tools(msg is .Show)
     }
     if !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount ||
         msg is .PollWork || msg is .ClearNotice) { s.shelf_focus = ShelfFocus {} }
@@ -459,10 +480,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.player.drag.is_none() && s.player.speed_menu.is_none()
     let prior = s.options
     s.dispatch(move msg, mut cmds)
+    if s.panel != .Details { s.book_page = .Summary }
+    if text && s.panel == .Reading { s.reading_tab = .Text }
     if s.reader_controls && !s.reading_page() {
-        s.reader_controls = false
-        s.flow.revealed_end = false
-        s.along.before_tools = .None
+        s.hide_reader_tools()
     }
     if starting && s.player.playing && s.reader_controls {
         s.toggle_reader(false, mut cmds)

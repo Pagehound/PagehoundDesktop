@@ -8,6 +8,8 @@ enum Filter { All, Ebooks, Audio, Both, MissingAudio, MissingText }
 
 enum Msg {
     ReadingControls { keyboard: bool }
+    OpenText
+    BookView { target: BookPage }
     Upload
     PickFiles
     ChangeDestination
@@ -203,6 +205,8 @@ struct State {
     window_width: f32 = 1080.0
     editing_search: bool = false
     expanded: bool = false
+    book_page: BookPage = .Summary
+    more_anchor: MenuAnchor = MenuAnchor {}
     mode: Mode = .Read
     player: Player = Player {}
 }

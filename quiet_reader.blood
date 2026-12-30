@@ -91,25 +91,36 @@ fn State.reading_play_target(s: State) -> ui.Id {
     if s.transport_visible() { along_play_button() } else { reading_body().child("sections").child("playback") }
 }
 
+fn State.hide_reader_tools(mut s: State, restore: bool = true) {
+    if restore && s.along.before_tools is .Some(anchor) && s.along_index() is .Some(i) &&
+        s.books[i].detached.is_none() && s.along.before_row == s.books[i].narrated {
+        s.along.rows.anchor = anchor
+        // A panel can exit through the mini player before the larger page
+        // has been measured. Following the old viewport would undo this.
+        s.along.awaiting_view = true
+    }
+    s.reader_controls = false
+    s.flow.revealed_end = false
+    s.along.before_tools = .None
+}
+
 fn State.toggle_reader(mut s: State, keyboard: bool, mut cmds: ui.Cmds<Msg>) {
     if !s.reading_page() || s.preview.is_some() || s.player.drag.is_some() || s.player.speed_menu.is_some() { return }
-    s.reader_controls = !s.reader_controls
-    s.flow.revealed_end = s.reader_controls && s.flow.at_end()
-    if s.along_index() is .Some(i) && s.books[i].detached.is_none() {
-        if s.reader_controls {
+    if s.reader_controls { s.hide_reader_tools() }
+    else {
+        s.reader_controls = true
+        s.flow.revealed_end = s.flow.at_end()
+        if s.along_index() is .Some(i) && s.books[i].detached.is_none() {
             s.along.before_tools = .Some(s.along.rows.anchor)
             s.along.before_row = s.books[i].narrated
-        } else if s.along.before_tools is .Some(anchor) && s.along.before_row == s.books[i].narrated {
-            s.along.rows.anchor = anchor
         }
     }
-    if !s.reader_controls { s.along.before_tools = .None }
     // Space activates the focused control. After dismissing the drawer,
     // that should pause narration, even when a pointer closed the drawer.
     if !s.reader_controls && s.mode == .Along && !s.player.changed_recording() {
         cmds.focus(s.reading_play_target())
     } else if keyboard {
-        let target = if s.reader_controls { reading_body().child("drawer").child("tools").child("Library") }
+        let target = if s.reader_controls { reading_body().child("tools").child("Library") }
             else { reading_body().child("sections").child("controls") }
         cmds.focus(target)
     }
@@ -146,20 +157,23 @@ fn State.page_turns(s: State, b: Book) -> PageTurns {
     move turns
 }
 
+// The rule and both 6pt gaps move with the 44pt toolbar.
+const READER_BAR: f32 = 57.0
+
 priv fn reading_toolbar(mut v: ui.View<Msg>, t: Palette, width: f32) {
-    v.row("tools", ui.Box { align: .Center, justify: .SpaceBetween, h: .Fixed { pt: 44.0 } }) { mut v =>
+    v.row("tools", ui.Box { w: .Fixed { pt: width }, align: .Center, h: .Fixed { pt: 44.0 } }) { mut v =>
         let theme = Msg.Pick { kind: .Theme, trigger: v.scope_id().child("Theme") }
         let style = Msg.Pick { kind: .Style, trigger: v.scope_id().child("Style") }
-        let labels = action_width(mut v, "Library", .Shelf) + action_width(mut v, "Book details", .Show { panel: .Details }) +
-            action_width(mut v, "Bookmarks", .Show { panel: .Marks }) + action_width(mut v, "Contents", .Show { panel: .Reading })
+        let labels = action_width(mut v, "Library", .Shelf) + action_width(mut v, "Text", .OpenText) +
+            action_width(mut v, "Bookmarks", .Show { panel: .Marks })
         let words = width >= labels + 108.0
         let full = width >= labels + action_width(mut v, "Theme", theme) + action_width(mut v, "Style", style) + 20.0
         action(mut v, t, "Library", .Shelf, false, .None, words)
-        action(mut v, t, "Book details", .Show { panel: .Details }, false, .None, words)
-        action(mut v, t, "Bookmarks", .Show { panel: .Marks }, false, .None, words)
-        action(mut v, t, "Contents", .Show { panel: .Reading }, false, .None, words)
+        v.space()
         action(mut v, t, "Theme", theme, false, .None, full)
         action(mut v, t, "Style", style, false, .None, full)
+        action(mut v, t, "Text", .OpenText, false, .None, words)
+        action(mut v, t, "Bookmarks", .Show { panel: .Marks }, false, .None, words)
     }
 }
 
@@ -225,19 +239,29 @@ priv fn reading_footer(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width
     let rejoin = along && b.detached.is_some()
     let play = along && !s.transport_visible()
     let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
-    v.row("sections", ui.Box { w: .Fixed { pt: width }, align: .Center, h: .Fixed { pt: 44.0 } }) { mut v =>
-        let room = width
-        if turns.back is .Some(msg) {
-            v.key(.Left, ui.Mods {}, msg.clone())
-            if open {
-                room -= if compact { 44.0 } else { action_width(mut v, previous, msg) }
-                turn_button(mut v, t, previous, msg, compact, false)
+    if turns.back is .Some(msg) { v.key(.Left, ui.Mods {}, msg.clone()) }
+    if turns.next is .Some(msg) { v.key(.Right, ui.Mods {}, msg.clone()) }
+    if open {
+        v.row("chapters", ui.Box { w: .Fixed { pt: width }, align: .Center, h: .Fixed { pt: 44.0 } }) { mut v =>
+            v.row("back", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                if turns.back is .Some(msg) { turn_button(mut v, t, previous, msg, compact, false) }
+            }
+            let contents = Msg.Show { panel: .Reading }
+            let spare = width - action_width(mut v, "Contents", contents)
+            let words = !turns.finish || spare >= 2.0 * action_width(mut v, "Finish book", .FinishText)
+            action(mut v, t, "Contents", contents, false, .None, words)
+            v.row("forward", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                if turns.next is .Some(msg) { turn_button(mut v, t, next, msg, compact, true) }
+                else if turns.finish { action(mut v, t, "Finish book", .FinishText) }
             }
         }
-        if turns.next is .Some(msg) {
-            room -= if compact { 44.0 } else { action_width(mut v, next, msg) }
-            v.key(.Right, ui.Mods {}, msg.clone())
-        } else if turns.finish { room -= action_width(mut v, "Finish book", .FinishText) }
+    }
+    v.row("sections", ui.Box { w: .Fixed { pt: width }, align: .Center, h: .Fixed { pt: 44.0 } }) { mut v =>
+        let room = width
+        if !open {
+            if turns.next is .Some(msg) { room -= if compact { 44.0 } else { action_width(mut v, next, msg) } }
+            else if turns.finish { room -= action_width(mut v, "Finish book", .FinishText) }
+        }
         if rejoin { room -= if compact { 44.0 } else { action_width(mut v, "Rejoin audio", .Rejoin) } }
         if play { room -= 44.0 }
         v.row("controls", ui.Box { w: .Fill, h: .Fill, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -264,8 +288,10 @@ priv fn reading_footer(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width
             v.text("number", number, v.style(label))
             v.decorative()
         }
-        if turns.next is .Some(msg) { turn_button(mut v, t, next, msg, compact, true) }
-        else if turns.finish { action(mut v, t, "Finish book", .FinishText) }
+        if !open {
+            if turns.next is .Some(msg) { turn_button(mut v, t, next, msg, compact, true) }
+            else if turns.finish { action(mut v, t, "Finish book", .FinishText) }
+        }
         if rejoin {
             if compact {
                 v.row("rejoin", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
@@ -297,6 +323,10 @@ fn reading_page(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
             if ev.kind is .Down { .Send(.ReadingControls { keyboard: false }) } else { .Pass }
         }
         v.col("body", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            if open {
+                reading_toolbar(mut v, t, tools)
+                v.rect("top-rule", ui.Box { w: .Fixed { pt: tools }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+            }
             if along {
                 if !s.transport_visible() { playback_keys(mut v, s.player) }
                 if s.along.item == b.ebook && s.along.timing == b.timing.id && s.along.rows.len() == b.text.len() {
@@ -305,10 +335,7 @@ fn reading_page(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
             } else if s.flow.owns(b) { paragraph_list(mut v, b, t, s.options, s.flow, false, true, width) }
             if open {
                 v.rect("rule", ui.Box { w: .Fixed { pt: tools }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
-                v.col("drawer", ui.Box { w: .Fixed { pt: tools }, gap: 6.0, align: .Center }) { mut v =>
-                    reading_toolbar(mut v, t, tools)
-                    if b.show_modes() { modes(mut v, t, b, s.mode, tools) }
-                }
+                if b.show_modes() { modes(mut v, t, b, s.mode, tools) }
             }
             if along && s.transport_visible() {
                 transport(mut v, b, s.player, t, width, .Along, s.can_refresh_library())

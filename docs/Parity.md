@@ -27,11 +27,11 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 [Native tests](../shelf_tests.blood) cover scope, links, progress receipts and accessible targets. Desktop uses the places the server supplies. Web’s hidden listening state is absent from the native catalog.
 
-Book details shows the jacket for each edition. Listen prefers the audiobook cover. [Artwork](../artwork.blood) loads the second image only for the open book, uses a separate cache entry when downloads are allowed and resumes a cover request interrupted by opening the book.
+Select a book, then choose **••• → Book details** to see each edition’s jacket, saved place and publishing information. Listen prefers the audiobook cover. [Artwork](../artwork.blood) loads the second image only for the open book, uses a separate cache entry when downloads are allowed and resumes a cover request interrupted by opening the book.
 
 Desktop keeps the Web fan angles and stacking order. [Cover sizing](../details.blood) fits the whole image inside each slot, including landscape scans that Web crops to a portrait. A missing jacket gets a cloth binding and the title’s initial. List thumbnails and multi-book stacks use a book symbol.
 
-When you finish a book, [the rating prompt](../rating_offer.blood) uses the stars on Book details. A server finish waits for confirmation. **Maybe later** dismisses the prompt for both editions in this session. Dismissal never submits a rating. Reopening the app or recovering a pending save does not create a prompt. [Device tests](../device_tests.blood) cover playback ending while browsing. [Server tests](../server_tests.blood) cover late replies, refresh and dismissal.
+When you finish a book, [the rating prompt](../rating_offer.blood) uses the stars on the book page. A server finish waits for confirmation. **Maybe later** dismisses the prompt for both editions in this session. Dismissal never submits a rating. Reopening the app or recovering a pending save does not create a prompt. [Device tests](../device_tests.blood) cover playback ending while browsing. [Server tests](../server_tests.blood) cover late replies, refresh and dismissal.
 
 ## Library search
 
@@ -39,7 +39,7 @@ Search checks both formats of a book, including contributors, narrators, series,
 
 As on Mobile, search ignores case and surrounding spaces. “Straße” matches “STRASSE”. Accents and punctuation still matter. Desktop uses Unicode 17 data built into the app. [The generator](../tools/search-tables) runs only when updating the tables. Search leaves display names, server IDs and Read Along word positions unchanged.
 
-Returning from Book details keeps the search and filters. When a save moves a book in **Last opened**, Desktop finds its new page. If it no longer matches, focus goes to another result or to Search when the list is empty.
+Returning from a book keeps the search and filters. When a save moves a book in **Last opened**, Desktop finds its new page. If it no longer matches, focus goes to another result or to Search when the list is empty.
 
 ## What the catalog test proves
 
@@ -79,11 +79,11 @@ The [session client](../server.blood) requests the complete catalog on sign-in a
 
 **Settings → Reading and listening** uses one versioned save for all three choices on servers with native management. Earlier servers can save switching and paragraph marking through `reading`. [Account tests](../personal_tests.blood) verify conflicting edits, a lost reply, and a session added after confirmation. Only a new confirmation signs out the two other disposable logins.
 
-**Settings → Activity** shows recent analysis and conversion jobs. **Book details → ••• → Read Along analysis** checks both current editions before showing available actions. The [analysis tests](../analysis_tests.blood) exercise reader requests, a lost response, a second account, administrator cancellation, private book restrictions, rejection and replacement of an old timing map. On a Linux test server with no speech model, Desktop displayed the server error, retried, paused and canceled a job. A newer server can also let the requester cancel a pending job. Desktop checks the job ID and revision on opening, keeps the same job selected across refreshes and honors explicit denials. Conversion output is read-only here. A full analysis run with a speech model still needs verification.
+**Settings → Activity** shows recent analysis and conversion jobs. **••• → Read Along analysis** checks both current editions before showing available actions. The [analysis tests](../analysis_tests.blood) exercise reader requests, a lost response, a second account, administrator cancellation, private book restrictions, rejection and replacement of an old timing map. On a Linux test server with no speech model, Desktop displayed the server error, retried, paused and canceled a job. A newer server can also let the requester cancel a pending job. Desktop checks the job ID and revision on opening, keeps the same job selected across refreshes and honors explicit denials. Conversion output is read-only here. A full analysis run with a speech model still needs verification.
 
 The [collection tests](../collection_tests.blood) use the disposable upload server. They drop both replies to **Create and add**, switch accounts before each retry, then add an audiobook from the shared library and remove both formats from All books. The server supplies the new membership order and revision after each edit. The book stays open during a collection refresh.
 
-**Contents → Text** previews the current paragraph. Read and Read Along share [text settings](../typography.blood). The defaults match Web’s Source Serif at 22 px. Choose 10–32 px, normal or wide line spacing and a standard, narrow or wide column. Changing the layout keeps the current paragraph and does not request a progress save. The paragraph marker follows the account setting.
+**Text** on the top bar previews the current paragraph. Read and Read Along share [text settings](../typography.blood). The defaults match Web’s Source Serif at 22 px. Choose 10–32 px, normal or wide line spacing and a standard, narrow or wide column. Changing the layout keeps the current paragraph and does not request a progress save. The paragraph marker follows the account setting.
 
 **Book’s own** checks the first paragraph and body in each section for [font family hints](../publisher_face.blood). Desktop recognizes Source Serif, Literata, Atkinson Hyperlegible and generic serif and sans families. It falls back to Source Serif when no supported family is available. It considers up to four styles before the first paragraph, with a 128 KiB limit per stylesheet and a 1 MiB budget for linked CSS in each EPUB. Chapters that share a stylesheet reuse its parsed rules. It never runs CSS or opens a font from a book.
 

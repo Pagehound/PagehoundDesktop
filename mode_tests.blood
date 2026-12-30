@@ -147,13 +147,7 @@ test "Library is a named button from the reader and settings" {
                 for n in nodes {
                     let start = n.label_at.to_u64()
                     let label = names[start..start + n.label_len.to_u64()].to_str()?
-                    if label == "Book details" && n.role == ui.engine.Role.Button.raw() {
-                        assert n.x >= 0.0 && n.w >= 44.0 && n.h >= 44.0 && n.x + n.w <= width
-                        let id = ui.Id { bits: n.id }
-                        assert scene.rect_of(id.child("icon")).is_some()
-                        if width == 1080.0 { assert scene.rect_of(id.child("label")).is_some() }
-                        info = true
-                    }
+                    if label == "Book details" { info = true }
                     if label != "Library" { continue }
                     assert n.role == ui.engine.Role.Button.raw()
                     assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
@@ -162,7 +156,7 @@ test "Library is a named button from the reader and settings" {
                     if width == 1080.0 { assert scene.rect_of(id.child("label")).is_some() }
                     found = true
                 }
-                assert found && info == from_book
+                assert found && !info
                 scene.close()
             }
         }
@@ -365,14 +359,15 @@ test "book tools keep their icons and accessible names on wide and compact heade
                 if n.role != ui.engine.Role.Button.raw() || n.y > 76.0 { continue }
                 let start = n.label_at.to_u64()
                 let name = names[start..start + n.label_len.to_u64()].to_str()?
-                if name == "Reading" || name == "Bookmarks" || name == "Book details" {
+                assert name != "Book details"
+                if name == "Reading" || name == "Bookmarks" {
                     let id = ui.Id { bits: n.id }
                     assert scene.rect_of(id.child("icon")).is_some()
                     assert n.w >= 44.0 && n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width
                     count += 1
                 }
             }
-            assert count == 3
+            assert count == 2
             scene.close()
         }
     }

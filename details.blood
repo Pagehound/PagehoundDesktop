@@ -3,6 +3,18 @@ namespace pagehound_desktop
 // Web's detailbody has a separate back row and a 71rem reading area.
 // Keep the controls with the byline until they need their own row.
 fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    if s.book_page == .Information {
+        let room = std.num.min<f32>(width, 860.0)
+        v.scroll("information-${b.id()}", ui.Box { h: .Fill, pad: ui.Insets.xy((width - room) / 2.0, 20.0) }) { mut v =>
+            v.col("body", ui.Box { w: .Fixed { pt: room }, gap: 24.0 }) { mut v =>
+                action(mut v, t, "Back", .BookView { target: .Summary })
+                if s.browser.scope.is_empty() { book_identity(mut v, b, b, t, room) }
+                else if s.current is .Some(i) && s.visible_book(i) { book_identity(mut v, b, s.net.shelf[i], t, room) }
+                book_information(mut v, s, b, t, room)
+            }
+        }
+        return
+    }
     let wide = width >= 736.0
     let inset: f32 = if wide { 16.0 } else { 8.0 }
     let body = std.num.min<f32>(1136.0, width)
@@ -31,7 +43,7 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
                 if !wide { detail_controls(mut v, s, b, t, inner, true) }
             }
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
-            book_information(mut v, s, b, t, body)
+            book_overview(mut v, s, b, t, body)
             if !s.net.opening() && s.net.handoff.choice.is_none() && !s.local.removing && s.edit is .None {
                 if s.browser.scope.is_empty() { related_views(mut v, s, s.books, t, body) }
                 else if s.net.shelf.len() == s.books.len() { related_views(mut v, s, s.net.shelf, t, body) }
@@ -174,6 +186,7 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
         }
         detail_stars(mut v, b, t, !ready || s.net.busy_book(b), width)
         if s.net.busy_book(b) {
+            detail_modes(mut v, [], s.mode, t, width, compact, s.online(), s)
             if b.check_places && (s.net.decisions.failed || s.net.decisions.checking.is_empty()) {
                 account_text(mut v, t, "check", "Check this book’s saved places before continuing.")
                 action(mut v, t, "Check again", .MoreOptions)
@@ -187,15 +200,13 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
             let modes: Vec<Mode> = []
             for mode in [Mode.Read, .Listen, .Along] { if b.supports(mode) { modes.push(mode) } }
             if modes.is_empty() { account_text(mut v, t, "missing", "Can’t open this book. Check the original file.") }
-            else { detail_modes(mut v, modes, s.mode, t, width, compact, false) }
-            if b.source.is_some() {
-                if s.local.removing {
-                    account_text(mut v, t, "confirm", "Remove this book and its saved place? The file stays on your device.")
-                    v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
-                        action(mut v, t, "Cancel", .Cancel)
-                        action(mut v, t, "Remove", .ConfirmRemove, true)
-                    }
-                } else { action(mut v, t, "Remove from library", .RemoveLocal) }
+            detail_modes(mut v, modes, s.mode, t, width, compact, false, s)
+            if b.source.is_some() && s.local.removing {
+                account_text(mut v, t, "confirm", "Remove this book and its saved place? The file stays on your device.")
+                v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
+                    action(mut v, t, "Cancel", .Cancel)
+                    action(mut v, t, "Remove", .ConfirmRemove, true)
+                }
             }
             return
         }
@@ -205,10 +216,10 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
         if read { modes.push(.Read) }
         if listen { modes.push(.Listen) }
         if read && listen && !b.map_key().is_empty() { modes.push(.Along) }
-        let more = s.net.edits.free() && !s.net.action_pending() && (s.net.decisions.checking.is_empty() || s.net.decisions.failed) &&
-            s.net.progress.problem.is_empty() && !s.net.opening() && s.net.handoff.choice.is_none()
+        let more = s.can_manage_book()
         if !modes.is_empty() {
             if s.net.edits.changing_follow(b) {
+                detail_modes(mut v, [], s.mode, t, width, compact, true, s)
                 account_text(mut v, t, "saving", if s.net.edits.problem.is_empty() { "Saving how you switch formats…" } else { "Check the pending change before opening this book." })
             } else if s.net.handoff.choice is .Some(target) {
                 handoff_choice(mut v, b, t, target)
@@ -220,18 +231,18 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
                 }
             } else {
                 let primary: Mode = if listen && (!read || s.filter == .Audio || (s.filter != .Ebooks && b.resume == .Listen)) { .Listen } else { .Read }
-                detail_modes(mut v, modes, primary, t, width, compact, true, more)
+                detail_modes(mut v, modes, primary, t, width, compact, true, s)
             }
             if !s.net.read_error.is_empty() {
                 account_text(mut v, t, "error", s.net.read_error)
                 v.describe_live_polite()
             }
         }
+        if modes.is_empty() { detail_modes(mut v, modes, s.mode, t, width, compact, true, s) }
         if more {
             if s.analysis_surface() && b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && running_job(job.state) {
                 action(mut v, t, job_title(job.state, job.progress), .Show { panel: .Analysis })
             }
-            if modes.is_empty() { action(mut v, t, "Manage editions", .MoreOptions) }
             for ed in b.editions {
                 if s.mini.is_none() && ed.kind == "audio" && !ed.held.is_empty() {
                     action(mut v, t, "Review listening times", .MoreOptions)
@@ -251,9 +262,9 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
 }
 
 priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: Palette,
-    total: f32, compact: bool, connected: bool, more: bool = false) {
-    let width = total - (if more { 60.0 } else { 0.0 })
-    let n = modes.len().to_f32()
+    total: f32, compact: bool, connected: bool, s: State) {
+    let width = total - 60.0
+    let n = std.num.max<u64>(1, modes.len()).to_f32()
     let available = if compact && n > 1.0 { width } else { std.num.min(width, 164.0 * n + 12.0 * (n - 1.0)) }
     let cell = (available - 12.0 * (n - 1.0)) / n
     let words = cell >= 152.0 || n == 1.0
@@ -277,10 +288,11 @@ priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: 
                 }
             }
         }
-        if more {
+        if !s.local.removing {
             v.row("more", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 56.0 }, align: .Center,
                 justify: .Center, style: detail_target(mut v, t) }) { mut v =>
-                activate(mut v, .MoreOptions, "Manage editions")
+                let target = if s.book_page == .Options { BookPage.Summary } else { BookPage.Options }
+                activate(mut v, .BookView { target }, if s.book_page == .Options { "Close options" } else { "More options" })
                 v.text("dots", "•••", v.style(type_style(t.accent, 19.0, ui.FACE_SEMIBOLD)))
                 v.decorative()
             }

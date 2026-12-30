@@ -192,11 +192,9 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
                 editor(mut v, s, t)
             }
             else {
-                let tabs = 8.0 + (if s.inspecting { 0.0 } else { action_width(mut v, "Book details", .Show { panel: .Details }) }) +
-                    action_width(mut v, "Bookmarks", .Show { panel: .Marks }) +
+                let tabs = 8.0 + action_width(mut v, "Bookmarks", .Show { panel: .Marks }) +
                     (if b.supports(.Read) { action_width(mut v, "Reading", .Show { panel: .Reading }) } else { 0.0 })
                 v.row("tabs", segments(mut v, t)) { mut v =>
-                    if !s.inspecting { choice(mut v, t, "Book details", .Show { panel: .Details }, false, width >= tabs) }
                     choice(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks, width >= tabs)
                     if b.supports(.Read) { choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading, width >= tabs) }
                 }

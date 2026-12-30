@@ -204,12 +204,13 @@ test "section controls respect the narrow prose column on a wide monitor" {
             s.options.size = size
             s.align_reader()
             layout_text(mut s, mut scene)
-            let key = reading_body().child("sections")
+            let key = reading_body().child("chapters")
             let .Some(bar) = scene.rect_of(key) else { assert false; return }
-            let .Some(left) = scene.rect_of(key.child("Previous")) else { assert false; return }
-            let .Some(right) = scene.rect_of(key.child("Next")) else { assert false; return }
-            let .Some(label) = scene.rect_of(key.child("controls")) else { assert false; return }
+            let .Some(left) = scene.rect_of(key.child("back").child("Previous")) else { assert false; return }
+            let .Some(right) = scene.rect_of(key.child("forward").child("Next")) else { assert false; return }
+            let .Some(label) = scene.rect_of(key.child("Contents")) else { assert false; return }
             assert bar.w == s.options.column(984.0)
+            assert std.f32.abs(label.x + label.w / 2.0 - (bar.x + bar.w / 2.0)) < 1.0
             assert left.x >= bar.x && left.x + left.w <= label.x
             assert label.x + label.w <= right.x && right.x + right.w <= bar.x + bar.w + 0.01
         }

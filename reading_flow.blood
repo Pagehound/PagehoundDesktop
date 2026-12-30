@@ -38,6 +38,7 @@ struct ReadingFlow {
     // On closing it, restore the same line if the passage is still current.
     before_tools: Option<ui.Anchor> = .None
     before_row: u64 = 0
+    awaiting_view: bool = false
     window_height: f32 = 0.0
 }
 
@@ -74,9 +75,9 @@ fn anchor_within(anchor: ui.Anchor, before: i64, after: i64) -> i64 {
 fn State.align_reader(mut s: State) {
     s.align_along()
     let .Some(i) = s.reading_index() else {
-        // Text settings hide the reader. Retain the measured anchor until
-        // the panel closes, including offsets inside very long paragraphs.
-        if s.panel == .Reading && s.mode == .Read && s.current is .Some(i) &&
+        // Retain the measured anchor while viewing tools or bookmarks,
+        // including offsets inside very long paragraphs.
+        if (s.panel == .Reading || s.panel == .Marks) && s.mode == .Read && s.current is .Some(i) &&
             i < s.books.len() && s.flow.owns(s.books[i]) { return }
         if !s.flow.item.is_empty() { s.flow = ReadingFlow {} }
         return
@@ -112,6 +113,7 @@ fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
     if f.rows.len() == 0 { return false }
     let id = f.list_id()
     let .Some(view) = scene.rect_of(id) else { return false }
+    f.awaiting_view = false
     if scene.rect_of(ui.key("window")) is .Some(window) && window.h != f.window_height {
         f.window_height = window.h
         f.revealed_end = false
