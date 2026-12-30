@@ -220,6 +220,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.along = ReadingFlow {}
     s.mini = .None
     s.seek_index = SeekIndex {}
+    s.stream.tail = AudioTail {}
     if !s.online() { return }
     for b in s.books { if !b.cover.is_none() { s.net.release.push(b.cover) } }
     s.drop_shelf()

@@ -252,11 +252,11 @@ test "tempo changes preserve audio past the advertised track and book ends" {
             let timer = std.time.Timer.start()
             while timer.elapsed_ms() < 4000 {
                 s.stream_step(false)
-                if s.stream.draining { break }
+                if s.stream.tail.clock > 0.0 { break }
                 yield_device()
             }
-            let tail = if multi { RATE / 2 } else { RATE / 2 - 1 }
-            assert s.stream.draining && s.books[0].frame == tail && !s.books[0].finished && s.stream.track == 0
+            let tail = RATE / 2 - 1
+            assert s.stream.tail.clock > 0.0 && s.books[0].frame == tail && !s.books[0].finished && s.stream.track == 0
             if !multi {
                 s.device_checkpoint(true)
                 let saved = State { books: [], login: LoginStore { home: root.clone() } }
@@ -285,4 +285,106 @@ test "tempo changes preserve audio past the advertised track and book ends" {
             }
         }
     }
+}
+
+priv fn wait_for_clock(mut s: State, seconds: f64) -> f64 needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random } {
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < 4000 && s.player.playing {
+        s.stream_step(false)
+        if s.stream.handle == 0 { break }
+        let clock = Media.clock(s.stream.handle)
+        if clock >= seconds { return clock }
+        yield_device()
+    }
+    assert false
+    0.0
+}
+
+test "pause and resume after an underestimated track end stays on the same audio" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        for multi in [false, true] {
+            let path = "fixtures/audio/test.m4b"
+            let st = std.sys.Fs.lstat(path)?
+            let file = DeviceFile { path, bytes: st.len, modified: st.modified.ns, seconds: 0.5, title: "Tail" }
+            let entry = DeviceEntry { source: move file, rating: 0, frame: 0, paragraph: 0, recent: 0, added: 0, marks: [] }
+            let .Some(book) = entry.book() else { assert false; return }
+            let index = if multi { 1u64 } else { 0u64 }
+            if multi {
+                // The middle track has a nonzero offset. The next track
+                // starts half a millisecond before the estimated boundary.
+                let first = book.editions[0].tracks[0].clone()
+                let middle = first.clone()
+                let last = first.clone()
+                first.seconds = 2.0
+                middle.offset = 2.0
+                last.offset = 2.4995
+                last.seconds = 2.0
+                book.editions[0].tracks = [move first, move middle, move last]
+                book.duration = to_frame(4.4995)
+                book.frame = 2 * RATE
+            }
+            let s = State { books: [move book], current: .Some(0), mode: .Listen }
+            s.stream.silent = true
+            defer s.stop_stream()
+            let c = ui.Cmds.new<Msg>()
+            assert s.stream_event(.Play, mut c)
+            let clock = wait_for_clock(mut s, 0.9)
+            assert s.stream_event(.Play, mut c) && !s.player.playing && s.stream.handle == 0
+            let here = s.books[0].frame
+            assert s.stream_event(.Speed { quarters: 5 }, mut c)
+            assert s.stream_event(.Play, mut c) && s.stream.track == index && s.player.buffering
+            assert s.stream_event(.Speed { quarters: 6 }, mut c)
+            assert s.stream_event(.Play, mut c) && !s.player.playing && s.books[0].frame == here
+            assert s.stream_event(.Play, mut c) && s.stream.track == index
+            assert wait_for_clock(mut s, 0.001) >= clock
+            assert here == (if multi { to_frame(2.4995) } else { RATE / 2 }) - 1
+            assert s.stream_event(.Scrub { kind: .Start, frame: 0 }, mut c)
+            assert s.stream_event(.Scrub { kind: .Cancel, frame: 0 }, mut c)
+            assert s.stream.track == index && wait_for_clock(mut s, 0.001) >= clock
+            assert s.stream_event(.Play, mut c) && !s.player.playing
+            assert s.stream_event(.Seek { frame: here }, mut c)
+            assert s.stream_event(.Play, mut c) && s.stream.track == index
+            assert wait_for_clock(mut s, 0.001) < clock
+        }
+    }
+}
+
+test "a tail clock is valid only for this player, recording and account" {
+    let s = edit_sample()
+    s.panel = .Details
+    s.listen_book()
+    s.books[0].frame = s.books[0].duration - 1
+    let b = s.books[0].clone()
+    let ed = b.editions[0].clone()
+    let tail = AudioTail { clock: 30.5, frame: b.frame, origin: s.net.origin.clone(), server: s.net.server.clone(),
+        user: "a", item: ed.id.clone(), generation: ed.generation.clone() }
+    assert tail.matches(s, b, ed)
+    s.stream.replay = true
+    assert !tail.matches(s, b, ed)
+    s.stream.replay = false
+    s.net.origin = "https://other.example.org"
+    assert !tail.matches(s, b, ed)
+    s.net.origin = tail.origin.clone()
+    s.net.server = .None
+    assert !tail.matches(s, b, ed)
+    s.net.server = tail.server.clone()
+    assert tail.matches(s, b, ed)
+    ed.generation = "changed"
+    assert !tail.matches(s, b, ed)
+    let .Some(a) = s.net.account else { assert false; return }
+    let other = a.clone()
+    other.userId = "other"
+    s.net.account = .Some(move other)
+    assert !tail.matches(s, b, b.editions[0])
+    s.stream.tail = tail.clone()
+    s.adopt_audio(b.frame)
+    assert s.stream.tail.clock == 0.0
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        s.stream.tail = tail.clone()
+        s.media_failed(412)
+        assert s.player.changed_recording() && s.stream.tail.clock == 0.0
+    }
+    s.stream.tail = tail.clone()
+    s.clear_remote()
+    assert s.stream.tail.clock == 0.0
 }

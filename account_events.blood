@@ -574,7 +574,7 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
         s.player.saved = .Some(at)
         cmds.after(std.time.millis(6000), .ClearNotice { token: s.player.notice })
     }
-    if s.stream.interrupted { s.stop_stream(true); s.player.failure = .Connection }
+    if s.stream.interrupted { s.stop_stream(true, .Retain); s.player.failure = .Connection }
     if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream() }
     if refresh || previous != s.style_mode() { s.device.refresh(s.style_mode(), s.zones) }
 }

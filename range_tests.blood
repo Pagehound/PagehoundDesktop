@@ -2,7 +2,7 @@ namespace pagehound_desktop
 
 test "only temporary media failures are retried" {
     for status in [-3i32, 408, 429, 502, 503, 504] { assert transient_range(status) }
-    for status in [-4i32, -1, 200, 400, 401, 403, 404, 412, 416, 426] { assert !transient_range(status) }
+    for status in [-4i32, -1, 200, 400, 401, 403, 404, 412, 416, 426, 500] { assert !transient_range(status) }
 }
 
 // A separate loopback origin accepts only the synthetic edit_sample account.
@@ -14,7 +14,7 @@ fn check_range_recovery() needs { std.sys.Env, HTTPS, Media, std.sys.Clock, std.
     let .Some(n) = number else { assert false; return }
     let .Some(bytes) = size else { assert false; return }
     assert n >= 1024 && n <= 65535
-    for test_case in ["whole", "total", "changed", "short", "duplicate", "cancel", "dropped", "timeout", "offline"] {
+    for test_case in ["whole", "total", "changed", "short", "duplicate", "cancel", "dropped", "timeout", "offline", "tail"] {
         let s = edit_sample()
         let c = ui.Cmds.new<Msg>()
         s.net.origin = "https://localhost:$n"
@@ -22,12 +22,16 @@ fn check_range_recovery() needs { std.sys.Env, HTTPS, Media, std.sys.Clock, std.
         let track = s.books[0].editions[0].tracks[0].clone()
         track.path = "/v1/files/$test_case/1"
         track.bytes = bytes
-        track.seconds = 20.0
+        track.seconds = if test_case == "tail" { 16.5 } else { 20.0 }
         s.books[0].editions[0].tracks = [move track]
         s.books[0].editions[0].id = test_case.clone()
         s.books[0].audio = test_case.clone()
         s.panel = .Details
         s.listen_book()
+        if test_case == "tail" {
+            check_tail_recovery(mut s)
+            continue
+        }
         assert s.stream_event(.Play, mut c)
         let handle = s.stream.handle
         assert handle != 0
@@ -64,6 +68,43 @@ fn check_range_recovery() needs { std.sys.Env, HTTPS, Media, std.sys.Clock, std.
         s.stop_stream()
         assert s.net.progress.pending.is_none()
     }
+}
+
+// Serve the 20-second MP3 with an underestimated duration. Inspect the
+// observation queue without sending any credentials to another origin.
+priv fn check_tail_recovery(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    defer s.stop_stream()
+    s.books[0].frame = 16 * RATE
+    assert s.stream_event(.Play, mut c)
+    let before = wait_for_clock(mut s, 17.0)
+    assert s.player_navigation(.Shelf, mut c)
+    assert s.stream_event(.Play, mut c) && !s.player.playing
+    let .Some(held) = s.net.progress.pending else { assert false; return }
+    assert !held.request.finished && to_frame(held.request.seconds) == to_frame(16.5) - 1
+    assert s.stream_event(.Play, mut c)
+    assert wait_for_clock(mut s, 0.001) >= before
+    assert s.player_navigation(.ReturnAudio, mut c)
+    let heard = before
+    for status in [503i32, 500] {
+        s.media_failed(status)
+        assert s.player.failed && s.player.failure == .Connection && s.stream.handle == 0
+        let retry = s.stream.tail.clock
+        assert retry >= heard && s.stream_event(.Play, mut c)
+        heard = wait_for_clock(mut s, 0.001)
+        assert heard >= retry
+    }
+    let .Some(waiting) = s.net.progress.pending else { assert false; return }
+    assert waiting.later.is_none() && !s.books[0].finished
+    for _ in 0..600 {
+        s.stream_step(false)
+        if !s.player.playing { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert !s.player.playing && !s.player.failed && s.stream.tail.clock == 0.0
+    let .Some(done) = s.net.progress.pending else { assert false; return }
+    let .Some(last) = done.later else { assert false; return }
+    assert last.finished && last.seconds == 16.5
 }
 
 test "refresh from a changed recording waits for pending writes before leaving the player" {

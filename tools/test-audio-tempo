@@ -44,23 +44,26 @@ def load_decoder(output):
     return lib
 
 
-def fixture(path, codec, seconds, lead=0):
+def fixture(path, codec, seconds, lead=0, vbr=False):
     # Each second has its own calibration frequency. A late seek into the
     # silent lead-in or a repeated second is audible in the measured samples.
     rate = 22050 if codec == 0 else 44100
     expr = fr"if(lt(t\,{lead})\,0\,0.2*sin(2*PI*(211+53*mod(floor(t)\,11))*t))"
     flags = (["-ac", "1", "-b:a", "48k", "-f", "mp3"] if codec == 0 else
              ["-ac", "2", "-c:a", "aac", "-b:a", "96k", "-f", "mp4"])
+    if vbr:
+        flags = ["-ac", "1", "-q:a", "4", "-f", "mp3"]
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     f"aevalsrc={expr}:s={rate}:d={seconds}", *flags, str(path)], check=True)
     return path.read_bytes()
 
 
-def capture(lib, output, data, codec, start, end, speed):
+def capture(lib, output, data, codec, start, end, speed, estimate=None):
     output.unlink(missing_ok=True)
     if lib.SDL_GetCurrentAudioDriver() != b"disk":
         raise RuntimeError("Refusing playback outside the SDL disk driver")
-    handle = lib.ph_stream_open(len(data), codec, start, end, speed, 0, None, 0)
+    duration = end if estimate is None else max(start, estimate)
+    handle = lib.ph_stream_open(len(data), codec, start, duration, speed, 0, None, 0)
     if not handle:
         raise RuntimeError("Decoder did not open")
     deadline = time.monotonic() + 10 + (end - start) / speed
@@ -133,6 +136,13 @@ def run(folder):
             data = fixture(folder / f"short.{ext}", codec, 12)
             for speed in SPEEDS:
                 measure(capture(lib, output, data, codec, 4, 12, speed), 4, 12, speed)
+            # Resume two seconds past a deliberately short catalog duration.
+            # Check the actual sound through EOF, independent of the UI clock.
+            print(f"{ext} tail", flush=True)
+            measure(capture(lib, output, data, codec, 8, 12, 1.5, estimate=6), 8, 12, 1.5)
+        print("variable bit rate mp3 tail", flush=True)
+        variable = fixture(folder / "variable.mp3", 0, 12, vbr=True)
+        measure(capture(lib, output, variable, 0, 8, 12, 1.5, estimate=6), 8, 12, 1.5)
         long = fixture(folder / "continuous.m4b", 1, 180)
         measure(capture(lib, output, long, 1, 0, 180, 3), 0, 180, 3)
         for codec, ext in enumerate(("mp3", "m4b")):

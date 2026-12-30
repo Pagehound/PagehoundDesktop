@@ -118,6 +118,7 @@ fn State.complete_jump(mut s: State) {
             }
         } else if ed.kind == "audio" && s.mode == .Listen && to_frame(mark.seconds) <= s.books[i].duration {
             s.stream.replay = false
+            s.stream.tail = AudioTail {}
             s.books[i].frame = to_frame(mark.seconds)
             s.audio_checkpoint()
             return

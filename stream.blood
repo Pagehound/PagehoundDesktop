@@ -15,6 +15,31 @@ struct SeekIndex {
     entries: Vec<u8> = []
 }
 
+// The player's private clock can outlive a short catalog estimate. Only the
+// bounded book frame belongs in a bookmark, journal or server observation.
+struct AudioTail {
+    clock: f64 = 0.0
+    track: u64 = 0
+    frame: u64 = 0
+    item: str = ""
+    generation: str = ""
+    origin: str = ""
+    server: Option<ServerId> = .None
+    user: str = ""
+}
+
+fn AudioTail.matches(t: AudioTail, s: State, b: Book, ed: Edition) -> bool {
+    if !std.f64.is_finite(t.clock) || t.clock <= 0.0 || t.clock > 31536000.0 ||
+        t.track >= ed.tracks.len() || t.frame != b.frame || s.stream.replay ||
+        t.item != ed.id || t.generation != ed.generation { return false }
+    if !s.online() { return b.source.is_some() && t.origin.is_empty() }
+    let .Some(a) = s.net.account else { return false }
+    !t.origin.is_empty() && t.origin == s.net.origin && t.server == s.net.server && t.user == a.userId
+}
+
+@derive(Copy)
+enum TailPolicy { Forget, Retain }
+
 struct Stream {
     handle: u64 = 0
     file: u64 = 0
@@ -32,7 +57,7 @@ struct Stream {
     retry_at: u64 = 0
     resent: bool = false
     interrupted: bool = false
-    draining: bool = false
+    tail: AudioTail = AudioTail {}
     silent: bool = false
     through: u64 = 0
     checkpoint: u64 = 0
@@ -94,6 +119,7 @@ fn State.stage_audio(mut s: State) {
     if ed.place is .Some(p) && std.f64.is_finite(p.seconds) && p.seconds > 0.0 {
         frame = std.num.min(length, std.f64.round(std.num.min(31536000.0, p.seconds) * RATE.to_f64()).to_u64())
     }
+    s.stream.tail = AudioTail {}
     s.books[i].frame = frame
     s.books[i].duration = length
     s.books[i].chapters = move chapters
@@ -105,6 +131,7 @@ fn State.stage_audio(mut s: State) {
 fn State.adopt_audio(mut s: State, frame: u64) {
     // Invalidate the old decoder before the next range or timer can arrive.
     s.stream.item = ""
+    s.stream.tail = AudioTail {}
     s.stream.checkpoint = frame
     s.stream.elapsed = 0
     s.stream.sampled = .None
@@ -142,11 +169,12 @@ fn State.listen_book(mut s: State) {
     s.panel = .None
 }
 
-fn State.stop_stream(mut s: State, failed: bool = false) needs { HTTPS, Media } {
+fn State.stop_stream(mut s: State, failed: bool = false, policy: TailPolicy = .Forget) needs { HTTPS, Media } {
     HTTPS.drop(s.stream.request)
     Media.close(s.stream.handle, mut s.seek_index.entries)
     HTTPS.close_file(s.stream.file)
-    s.stream = Stream { silent: s.stream.silent, checkpoint: s.stream.checkpoint, replay: s.stream.replay,
+    let tail = if policy is .Retain { std.mem.replace(mut s.stream.tail, AudioTail {}) } else { AudioTail {} }
+    s.stream = Stream { tail: move tail, silent: s.stream.silent, checkpoint: s.stream.checkpoint, replay: s.stream.replay,
         continuing: s.stream.continuing, elapsed: s.stream.elapsed }
     s.player.playing = false
     s.player.buffering = false
@@ -160,6 +188,7 @@ fn to_frame(seconds: f64) -> u64 {
 }
 
 fn State.play_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
+    let tail = std.mem.replace(mut s.stream.tail, AudioTail {})
     s.stop_stream()
     let .Some(i) = s.audio_index() else { return }
     let b = s.books[i]
@@ -169,9 +198,16 @@ fn State.play_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
     let .Some(j) = b.edition_index(b.audio) else { return }
     let tracks = b.editions[j].tracks
     let index: u64 = 0
-    while index + 1 < tracks.len() && to_frame(tracks[index + 1].offset) <= start { index += 1 }
+    let offset = 0.0
+    if tail.matches(s, b, b.editions[j]) {
+        index = tail.track
+        offset = tail.clock
+        s.stream.tail = move tail
+    } else {
+        while index + 1 < tracks.len() && to_frame(tracks[index + 1].offset) <= start { index += 1 }
+        offset = (start - std.num.min(start, to_frame(tracks[index].offset))).to_f64() / RATE.to_f64()
+    }
     let track = tracks[index]
-    let offset = (start - std.num.min(start, to_frame(track.offset))).to_f64() / RATE.to_f64()
     if !s.online() {
         let .Some(f) = b.source else { return }
         if !f.matches() { s.stop_stream(true); return }
@@ -190,7 +226,8 @@ fn State.play_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
     if key != s.seek_index.key {
         s.seek_index = SeekIndex { key: key.clone(), entries: Vec.filled<u8>(if key.is_empty() { 0 } else { 8 + 8192 * 16 }, 0) }
     }
-    let id = Media.open(track.bytes, codec(track.mime), offset, track.seconds, s.player.quarters.to_f64() / 4.0, if s.stream.silent { 1 } else { 0 }, s.seek_index.entries)
+    // Only the decoder may use the later time. The shared timeline stays fixed.
+    let id = Media.open(track.bytes, codec(track.mime), offset, std.num.max(offset, track.seconds), s.player.quarters.to_f64() / 4.0, if s.stream.silent { 1 } else { 0 }, s.seek_index.entries)
     s.stream.item = b.audio.clone()
     s.stream.generation = b.editions[j].generation.clone()
     s.stream.handle = id
@@ -235,7 +272,10 @@ fn State.media_failed(mut s: State, status: i32) needs { HTTPS, Media, std.sys.F
         s.network_error("Access to this recording changed. Refresh the library.")
         return
     }
-    s.finish_stream()
+    // Keep the last heard time for manual connection retries too. A missing
+    // or changed recording, unlike a connection error, requires new metadata.
+    let changed = status == -4 || status == 416 || status == 412
+    s.finish_stream(if changed || status == 404 { .Forget } else { .Retain })
     if status == 404 {
         if s.mini is .Some(m) {
             if !s.can_return_audio() {
@@ -253,7 +293,7 @@ fn State.media_failed(mut s: State, status: i32) needs { HTTPS, Media, std.sys.F
     }
     s.player.failed = true
     s.player.speed_menu = .None
-    s.player.failure = if status == -4 || status == 416 || status == 412 { .Recording } else { .Connection }
+    s.player.failure = if changed { .Recording } else { .Connection }
 }
 
 // The decoder waits on its own thread. The foreground event loop only
@@ -358,6 +398,7 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
     let clock = Media.clock(s.stream.handle)
     if clock == -1.0 { s.stream.sampled = .None; return }
     if clock == -3.0 {
+        s.stream.tail = AudioTail {}
         s.stream.replay = false
         let next = s.stream.track + 1
         let tracks = s.books[i].editions[j].tracks
@@ -385,18 +426,27 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
     if (s.stream.replay || s.books[i].frame == s.books[i].duration) && to_frame(track.offset + clock) == 0 { return }
     s.stream.replay = false
     s.player.buffering = false
-    let until = std.num.min(s.books[i].duration, to_frame(track.offset + track.seconds))
-    s.books[i].frame = std.num.min(until, to_frame(track.offset + clock))
-    // An estimated duration can run out before the last samples. Reopening
-    // at this position would skip the tail or start the book over.
     let next = s.stream.track + 1
     let tracks = s.books[i].editions[j].tracks
-    s.stream.draining = s.books[i].frame >= until ||
-        (next < tracks.len() && s.books[i].frame >= to_frame(tracks[next].offset))
-    // While playing, reserve completion for decoder EOF. The saved place
-    // uses the final frame as the completion marker, including on reopen.
-    if s.books[i].source.is_some() && s.books[i].frame == s.books[i].duration && s.books[i].frame > 0 {
-        s.books[i].frame -= 1
+    let until = std.num.min(s.books[i].duration, to_frame(track.offset + track.seconds))
+    if next < tracks.len() { until = std.num.min(until, to_frame(tracks[next].offset)) }
+    let frame = to_frame(track.offset + clock)
+    if frame >= until {
+        // Only real EOF advances into the next track or finishes the book.
+        s.books[i].frame = if until > to_frame(track.offset) { until - 1 } else { until }
+        if s.stream.tail.clock == 0.0 {
+            s.stream.tail = AudioTail { item: s.stream.item.clone(), generation: s.stream.generation.clone(),
+                track: s.stream.track, frame: s.books[i].frame }
+            if s.online() && s.net.account is .Some(a) {
+                s.stream.tail.origin = s.net.origin.clone()
+                s.stream.tail.server = s.net.server.clone()
+                s.stream.tail.user = a.userId.clone()
+            }
+        }
+        s.stream.tail.clock = clock
+    } else {
+        s.books[i].frame = frame
+        if s.stream.tail.clock != 0.0 { s.stream.tail = AudioTail {} }
     }
     if s.audio_mode() == .Along { s.books[i].follow_clock() }
 }
@@ -408,12 +458,12 @@ fn State.restore_scrub(mut s: State) {
     }
 }
 
-fn State.finish_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
+fn State.finish_stream(mut s: State, policy: TailPolicy = .Forget) needs { HTTPS, Media, std.sys.Fs } {
     if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream(); return }
     s.restore_scrub()
     s.sample_audio(false)
     s.audio_checkpoint()
-    s.stop_stream(s.player.failed)
+    s.stop_stream(s.player.failed, policy)
 }
 
 fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs } {
@@ -437,7 +487,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     }
     if msg is .Play {
         if s.player.drag.is_some() { return true }
-        if s.player.playing { s.finish_stream() }
+        if s.player.playing { s.finish_stream(.Retain) }
         else { s.play_stream() }
         return true
     }
@@ -461,7 +511,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
             if s.player.playing { s.sample_audio(true) }
             // Sampling at EOF already opened the next track at the new rate.
             // Otherwise keep an underestimated track playing until actual EOF.
-            if s.player.playing && s.stream.track == track && !s.stream.draining { s.play_stream() }
+            if s.player.playing && s.stream.track == track && (s.stream.tail.clock == 0.0 || s.player.buffering) { s.play_stream() }
         }
         return true
     }
@@ -476,7 +526,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     let end = s.books[i].duration
     if msg is .Scrub { kind, frame: target } {
         if kind is .Start {
-            s.stop_stream(s.player.failed)
+            s.stop_stream(s.player.failed, .Retain)
             s.player.drag = .Some(Scrub { origin: frame, resume })
         }
         let .Some(d) = s.player.drag else { return true }
@@ -494,7 +544,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     } else if msg is .Seek { frame: target } { frame = target }
     else if msg is .Skip { forward } { frame = if forward { frame + 15 * RATE } else { frame - std.num.min(frame, 15 * RATE) } }
     else { return false }
-    s.stop_stream(s.player.failed)
+    s.stop_stream(s.player.failed, if msg is .Scrub { kind: .Cancel, .. } { .Retain } else { .Forget })
     s.books[i].frame = std.num.min(frame, end)
     if s.audio_mode() == .Along { s.books[i].follow_clock() }
     if !(msg is .Scrub { kind: .Cancel, frame: _ }) { s.stream.replay = false; s.audio_checkpoint() }

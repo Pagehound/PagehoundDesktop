@@ -201,6 +201,7 @@ fn State.jump(mut s: State, i: u64, index: u64) needs { Audio } {
     if mark.mode == .Read && !s.books[i].supports(.Along) {
         s.books[i].select_row(mark.paragraph)
     } else {
+        s.stream.tail = AudioTail {}
         s.player.seek(mut s.books[i], mark.frame)
     }
     s.mode = mark.mode
