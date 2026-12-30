@@ -335,11 +335,15 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             }
             s.mode = .Read
             s.panel = .None
-            s.books[i].select_row(paragraph)
-            s.queue_text(i)
+            if paragraph == s.books[i].unmapped_paragraph && s.books[i].blocked_section.is_none() {
+                s.flow.rows.anchor.within = 0
+            } else {
+                s.books[i].select_row(paragraph)
+                s.queue_text(i)
+            }
             return true
         }
-        if msg is .Marker || msg is .Find || msg is .FindPage || msg is .Resize || msg is .Typeface { return false }
+        if msg is .Marker || msg is .Find || msg is .FindPage || msg is .Resize || msg is .Typography { return false }
     }
     if msg is .Synopsis { return false }
     if msg is .StartAt { source } { s.choose_place(source); return true }
@@ -421,7 +425,23 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if msg is .Navigate || msg is .SeeAll || msg is .Scope || msg is .Group || msg is .Query || msg is .AddBooks || msg is .UseServer {
         s.return_point = .None
     }
+    // The thumb and sample may move during a drag. Only an accepted
+    // value can reflow the reader or be persisted on this computer.
+    if msg is .Typography { change: .Size { points, kind } } {
+        s.preview_size = .None
+        if kind != .End {
+            if kind != .Cancel && s.shows_text_options() {
+                s.preview_size = .Some(std.num.clamp<u64>(points, 10, 32))
+            }
+            return
+        }
+    }
+    let prior = s.options
     s.dispatch(move msg, mut cmds)
+    if s.preview_size.is_some() && !s.shows_text_options() { s.preview_size = .None }
+    if !prior.same_layout(s.options) {
+        s.type_unsaved = !s.options.store(s.login.home)
+    }
     s.focus_return(mut cmds)
 }
 

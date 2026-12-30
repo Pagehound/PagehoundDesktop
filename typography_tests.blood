@@ -1,0 +1,260 @@
+namespace pagehound_desktop
+
+test "Web size, spacing and column limits keep the marker outside the measure" {
+    let r = Reading {}
+    assert r.size == 22 && r.face == .Source && r.leading() == 22.0 * 1.74f32
+    assert r.column(1200.0) == 764.0
+    assert size_at(-1.0, 220.0) == 10 && size_at(110.0, 220.0) == 21 && size_at(400.0, 220.0) == 32
+    r.apply(.Width { measure: .Narrow })
+    r.apply(.Spacing { wide: true })
+    assert r.column(1200.0) == 588.0 && r.leading() == 22.0 * 1.95f32
+    r.apply(.Size { points: 0 })
+    assert r.size == 10 && r.column(1200.0) == 384.0 && r.column(296.0) == 296.0
+    r.apply(.Width { measure: .Wide })
+    assert r.column(1200.0) == 656.0
+    r.apply(.Size { points: 100 })
+    assert r.size == 32 && r.column(1200.0) == 1200.0
+}
+
+test "typography is local across login and restart while marker stays with the account" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let uuid = std.Uuid.v4()?
+        let home = ".blood/type-${uuid.text()}-"
+        let path = "${home}typography.json"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        let s = State { books: [], login: LoginStore { home: home.clone() } }
+        s.options.face = .Atkinson
+        s.options.measure = .Wide
+        s.options.size = 13
+        s.options.wide = true
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        assert !s.options.marker && s.options.face == .Atkinson && s.options.size == 13
+        s.options.face = .Publisher
+        s.disconnect("")
+        assert s.options.marker && s.options.face == .Publisher && s.options.wide && s.options.measure == .Wide
+        assert s.options.store(home)
+        let .Some(raw) = read_journal(path) else { assert false; return }
+        assert !raw.contains("marker") && !raw.contains("title")
+        let r = Reading { marker: false }
+        r.restore(home)
+        assert !r.marker && r.same_layout(s.options)
+        let broken = std.json.encode(TextDefaults { size: 99, face: "any", measure: "narrow", spacing: "wide" })
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(broken))?
+        r.restore(home)
+        assert r.size == 22 && r.face == .Source && r.measure == .Narrow && r.wide && !r.marker
+        std.sys.Fs.write_atomic(path, [0u8])?
+        let clean = Reading {}
+        clean.restore(home)
+        assert clean == Reading {}
+    }
+}
+
+test "publisher hints honor section precedence and local stylesheet limits" {
+    let z = zip.Archive.new()
+    let css = "@font-face{font-family:Bad;src:url(bad.ttf)}body{font-family:sans-serif} p.book{font-family:Literata,serif}"
+    z.put("print.css", std.bytes.of_str(css), .Deflated)?
+    z.put("big.css", std.bytes.of_str(std.text.repeat("a", 131073)), .Deflated)?
+    let limits = zip.Options {}
+    let archive = zip.Archive.from_bytes_with(z.to_bytes(), limits)?
+    let html = "<html><head><link rel='stylesheet' href='../print.css'/></head><body style='font-family:serif'><p class='book'>Hello</p></body></html>"
+    let cache = SheetCache {}
+    assert section_face(std.bytes.of_str(html), archive, "text/one.xhtml", limits, mut cache) == .Some(.Literata)
+    assert cache.remaining == 1048576 - css.len()
+    cache = SheetCache { remaining: 1 }
+    assert section_face(std.bytes.of_str(html), archive, "text/one.xhtml", limits, mut cache) == .Some(.Source)
+    let external = "<html><head><link rel='stylesheet' href='https://test.invalid/print.css'/><link rel='stylesheet' href='../big.css'/></head><body><p>Hi</p></body></html>"
+    cache = SheetCache {}
+    assert section_face(std.bytes.of_str(external), archive, "text/one.xhtml", limits, mut cache).is_none()
+    assert cache.remaining == 1048576
+    assert declared_face("font-family: url(https://test.invalid); src: local(foo)").is_none()
+    assert declared_face("font-family: 'Unknown', 'Atkinson Hyperlegible Next', sans-serif !important;") == .Some(.Atkinson)
+    let book = Book { title: "A", author: "B", ebook: "e", audio: "" }
+    let data = section_archive(["<style>p{font-family:Literata}</style><p style='font-family: sans-serif'>Line one</p>",
+        "", "<style>/* test */ .body{font-family: Atkinson Hyperlegible Next}</style><p class='text body'>Line two</p>",
+        "<p>Fallback</p>"])?
+    assert book.load_epub(data)?
+    let r = Reading { face: .Publisher }
+    assert book.text.len() == 3 && book.faces.len() == 4 && book.unreadable == [1u64]
+    assert book.type_at(r, 0) == ui.FACE_REGULAR && book.type_at(r, 1) == ReaderFace.Atkinson.native()
+    assert book.publisher_face(2).is_none() && book.type_at(r, 2) == ReaderFace.Source.native()
+    book.release_text()
+    assert book.faces.is_empty()
+}
+
+test "changing type from Text preserves the within-paragraph anchor and sends no progress" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = reader_sample(8, 3)
+        s.books[0].text[3] = std.text.repeat("The station is dark. ", 300)
+        let scene = ui.Scene.new<Msg>(1150.0, 640.0)
+        layout_text(mut s, mut scene)
+        let h = s.flow.rows.rows.height(3)
+        assert h > s.flow.rows.view
+        s.flow.rows.anchor.within = h / 3
+        let cmds = ui.Cmds.new<Msg>()
+        s.update_client(.Show { panel: .Reading }, mut cmds)
+        s.update_client(.ReaderTab { tab: .Text }, mut cmds)
+        assert s.panel == .Reading && s.reading_tab == .Text
+        s.update_client(.Typography { change: .Spacing { wide: true } }, mut cmds)
+        s.update_client(.Typography { change: .Width { measure: .Narrow } }, mut cmds)
+        s.update_client(.Show { panel: .None }, mut cmds)
+        layout_text(mut s, mut scene)
+        assert s.options.wide && s.flow.width == 588.0 && s.flow.rows.anchor.row == 3
+        let fraction = s.flow.rows.anchor.within.to_f32() / s.flow.rows.rows.height(3).to_f32()
+        assert fraction > 0.32 && fraction < 0.35 && !s.flow.dirty
+        assert s.net.progress.pending.is_none() && !s.books[0].finished && s.books[0].unmapped_paragraph == 3
+    }
+}
+
+test "detached Read Along changes column without moving playback or its transport" {
+    provide { std.sys.Host } {
+        let s = along_sample()
+        s.books[0].text[6] = std.text.repeat("Chapter two. ", 300)
+        s.browse_along(6)
+        let scene = ui.Scene.new<Msg>(1200.0, 850.0)
+        layout_along(mut s, mut scene)
+        let frame = s.books[0].frame
+        let .Some(button) = scene.rect_of(along_play_button()) else { assert false; return }
+        s.along.rows.anchor.within = s.along.rows.rows.height(6) / 4
+        s.options.measure = .Narrow
+        s.options.face = .Publisher
+        s.books[0].faces = [.Some(.Atkinson), .Some(.Literata)]
+        s.options.wide = true
+        s.align_reader()
+        layout_along(mut s, mut scene)
+        let .Some(after) = scene.rect_of(along_play_button()) else { assert false; return }
+        assert button.x == after.x && button.y == after.y
+        assert s.along.width == 588.0 && s.along.rows.anchor.row == 6 && s.along.rows.anchor.within > 0
+        assert s.books[0].detached == .Some(6) && s.books[0].frame == frame && s.net.progress.pending.is_none()
+    }
+}
+
+test "one stylesheet serves a hundred chapters without exhausting the style budget" {
+    let z = zip.Archive.new()
+    let padding = std.text.repeat("x", 25000)
+    let css = "/*$padding*/P.first {/* heading */font-family: Literata} p.last {font-family: Atkinson Hyperlegible Next}"
+    z.put("styles.css", std.bytes.of_str(css), .Stored)?
+    let settings = zip.Options {}
+    let archive = zip.Archive.from_bytes_with(z.to_bytes(), settings)?
+    let cache = SheetCache {}
+    for i in 0..100 {
+        let class = if i % 2 == 0 { "first" } else { "last" }
+        let html = "<html><head><link rel='stylesheet' href='../styles.css'/></head><body><p class='$class'>Page</p></body></html>"
+        let face = section_face(std.bytes.of_str(html), archive, "sections/$i.xhtml", settings, mut cache)
+        if i % 2 == 0 { assert face == .Some(.Literata) } else { assert face == .Some(.Atkinson) }
+        assert cache.sheets.len() == 1 && cache.remaining == 1048576 - css.len()
+    }
+}
+
+test "a canceled slider preview does not outlive the gesture or restart" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let uuid = std.Uuid.v4()?
+        let home = ".blood/type-${uuid.text()}-"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${home}typography.json"))
+        let s = reader_sample(3, 1)
+        s.login.home = home.clone()
+        let cmds = ui.Cmds.new<Msg>()
+        s.update_client(.Show { panel: .Reading }, mut cmds)
+        s.update_client(.ReaderTab { tab: .Text }, mut cmds)
+        s.update_client(.Typography { change: .Size { points: 14 } }, mut cmds)
+        s.update_client(.Typography { change: .Size { points: 18, kind: .Start } }, mut cmds)
+        s.update_client(.Typography { change: .Size { points: 31, kind: .Move } }, mut cmds)
+        assert s.options.size == 14 && s.preview_size == .Some(31)
+        s.update_client(.Typography { change: .Size { points: 0, kind: .Cancel } }, mut cmds)
+        assert s.options.size == 14 && s.preview_size.is_none()
+        let after = Reading {}
+        after.restore(home)
+        assert after.size == 14
+        s.update_client(.Typography { change: .Size { points: 27, kind: .End } }, mut cmds)
+        after.restore(home)
+        assert after.size == 27 && !s.type_unsaved && s.net.progress.pending.is_none()
+    }
+}
+
+test "explicit jumps to this paragraph reset its offset on server and device" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for local in [false, true] {
+            let s = reader_sample(3, 1)
+            s.flow.rows.anchor.within = 120
+            s.panel = .Reading
+            let cmds = ui.Cmds.new<Msg>()
+            if local {
+                s.net = Connection {}
+                s.local.loaded = true
+                on(mut s, .Passage { paragraph: 1 }, mut cmds)
+            } else {
+                assert s.account_event(.Passage { paragraph: 1 }, mut cmds)
+            }
+            assert s.panel == .None && s.flow.rows.anchor.within == 0
+            assert !s.flow.dirty && s.net.progress.pending.is_none()
+        }
+    }
+}
+
+test "section controls respect the narrow prose column on a wide monitor" {
+    provide { std.sys.Host } {
+        let s = reader_sample(3, 1)
+        for n in 0..3 { s.books[0].positions[n] = Position { spine: n, paragraph: 0 } }
+        s.books[0].sections = 3
+        s.options.measure = .Narrow
+        let scene = ui.Scene.new<Msg>(1080.0, 720.0)
+        for size in 10..17 {
+            s.options.size = size
+            s.align_reader()
+            layout_text(mut s, mut scene)
+            let key = reading_body().child("sections")
+            let .Some(bar) = scene.rect_of(key) else { assert false; return }
+            let .Some(left) = scene.rect_of(key.child("Previous")) else { assert false; return }
+            let .Some(right) = scene.rect_of(key.child("Next")) else { assert false; return }
+            let .Some(label) = scene.rect_of(key.child("number")) else { assert false; return }
+            assert bar.w == s.options.column(984.0)
+            assert left.x >= bar.x && left.x + left.w <= label.x
+            assert label.x + label.w <= right.x && right.x + right.w <= bar.x + bar.w + 0.01
+        }
+    }
+}
+
+test "text controls are named, selectable and contained across panel sizes" {
+    provide { std.sys.Host } {
+        let s = reader_sample(2, 0)
+        s.panel = .Reading
+        s.reading_tab = .Text
+        s.options.face = .Atkinson
+        s.options.size = 32
+        assert palette(true).raised() == palette(true).tint(0.18)
+        assert palette(false).raised() == palette(false).paper
+        for width in [320.0f32, 398.0, 620.0, 648.0, 1080.0] {
+            let scene = ui.Scene.new<Msg>(width, 1270.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let seen: u64 = 0
+            for n in nodes {
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                if label == "Atkinson" || label == "Book’s own" || label == "Wide line spacing" ||
+                    label == "Wide page width" || label == "System sans" || label == "Standard page width" {
+                    assert n.w >= 44.0 && n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width
+                    assert n.role == ui.engine.Role.RadioButton.raw()
+                    assert (n.flags & ui.CHECKED != 0) == (label == "Atkinson" || label == "Standard page width")
+                    seen += 1
+                }
+            }
+            assert seen == 6
+        }
+    }
+}
+
+test "a reader without section tabs still previews the slider" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        open_sample(mut s, 0, mut c)
+        s.panel = .Reading
+        assert s.shows_text_options() && s.reading_tab == .Contents
+        s.update_client(.Typography { change: .Size { points: 27, kind: .Move } }, mut c)
+        assert s.preview_size == .Some(27) && s.options.size == 22
+        s.update_client(.Typography { change: .Size { points: 25, kind: .Cancel } }, mut c)
+        assert s.preview_size.is_none() && s.options.size == 22
+    }
+}

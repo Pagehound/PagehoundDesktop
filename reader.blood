@@ -65,7 +65,7 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading)
     let row = if selectable {
         v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     } else { ui.StyleId.none() }
-    let body = v.style(reader_type(t, options))
+    let body = v.style(reader_type(t, options, b.type_at(options, first)))
     let body_group = v.open_col("passages", ui.Box { h: .Fill })
     let key = "page-$top"
     v.scroll(key, ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
@@ -113,10 +113,12 @@ fn Book.show_modes(b: Book) -> bool {
 priv fn opened(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let mode = s.mode
     let refresh = s.can_refresh_library()
-    let measure = std.num.min<f32>(width, if mode == .Listen { 1040.0 } else { 712.0 })
+    let measure = if mode == .Listen { std.num.min<f32>(width, 1040.0) }
+        else if mode == .Along && !b.timing.id.is_empty() && !b.positions.is_empty() { width }
+        else { s.options.column(width) }
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
         if b.show_modes() { modes(mut v, t, b, mode, width) }
-        v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0 }) { mut v =>
+        v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             if !b.supports(mode) {
                 v.text("missing", "Can’t open this book. Check the original file.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {

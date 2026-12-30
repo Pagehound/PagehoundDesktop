@@ -124,6 +124,7 @@ fn Book.release_text(mut b: Book) {
     b.text.clear()
     b.positions.clear()
     b.toc.clear()
+    b.faces.clear()
     b.unreadable.clear()
     b.blocked_section = .None
     b.sections = 0

@@ -1,0 +1,132 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum ReaderFace { Source, Literata, Atkinson, System, Publisher }
+
+@derive(Copy, Eq)
+enum Measure { Standard, Narrow, Wide }
+
+@derive(Copy, Eq)
+enum TextChoice {
+    Face { face: ReaderFace }
+    Spacing { wide: bool }
+    Width { measure: Measure }
+    Size { points: u64, kind: ui.DragKind = .End }
+}
+
+@derive(Copy, Eq)
+struct Reading {
+    size: u64 = 22
+    face: ReaderFace = .Source
+    wide: bool = false
+    measure: Measure = .Standard
+    marker: bool = true
+}
+
+fn Reading.same_layout(r: Reading, other: Reading) -> bool {
+    r.size == other.size && r.face == other.face && r.wide == other.wide && r.measure == other.measure
+}
+
+fn Reading.leading(r: Reading) -> f32 {
+    r.size.to_f32() * (if r.wide { 1.95f32 } else { 1.74f32 })
+}
+
+// Web uses the larger of a fixed minimum and a measure in em. The 16 pt
+// marker gutter sits beside the type and stays put when highlighting is off.
+fn Reading.column(r: Reading, room: f32) -> f32 {
+    let em = r.size.to_f32()
+    let prose = match r.measure {
+        .Standard => std.num.max<f32>(480.0, em * 34.0)
+        .Narrow => std.num.max<f32>(368.0, em * 26.0)
+        .Wide => std.num.max<f32>(640.0, em * 45.0)
+    }
+    std.num.min(room, prose + 16.0)
+}
+
+fn ReaderFace.label(face: ReaderFace) -> str {
+    match face {
+        .Source => "Source Serif"
+        .Literata => "Literata"
+        .Atkinson => "Atkinson"
+        .System => "System sans"
+        .Publisher => "Book’s own"
+    }
+}
+
+fn ReaderFace.native(face: ReaderFace) -> u8 {
+    match face {
+        .Source | .Publisher => ui.FACE_USER + 2
+        .Literata => ui.FACE_USER + 1
+        .Atkinson => ui.FACE_USER + 3
+        .System => ui.FACE_REGULAR
+    }
+}
+
+fn Book.publisher_face(b: Book, row: u64) -> Option<ReaderFace> {
+    if row >= b.positions.len() { return .None }
+    let spine = b.positions[row].spine
+    if spine < b.faces.len() { b.faces[spine] } else { .None }
+}
+
+fn Book.type_at(b: Book, r: Reading, row: u64) -> u8 {
+    if r.face == .Publisher { return (b.publisher_face(row) ?? ReaderFace.Source).native() }
+    r.face.native()
+}
+
+fn Reading.apply(mut r: Reading, choice: TextChoice) {
+    match choice {
+        .Face { face } => r.face = face
+        .Size { points, .. } => r.size = std.num.clamp<u64>(points, 10, 32)
+        .Spacing { wide } => r.wide = wide
+        .Width { measure } => r.measure = measure
+    }
+}
+
+// These four settings belong to this installation. Never serialize the
+// account's marker, a title, a stylesheet, or the reader's current position.
+@derive(std.Json)
+struct TextDefaults {
+    size: u64 = 22
+    face: str = "serif"
+    spacing: str = "normal"
+    measure: str = "standard"
+}
+
+fn Reading.restore(mut r: Reading, home: str) needs { std.sys.Fs, std.os.Libc } {
+    if home.is_empty() { return }
+    let .Some(raw) = read_journal("${home}typography.json") else { return }
+    if raw.is_empty() || raw.len() > 1024 { return }
+    let .Ok(saved) = try std.json.decode<TextDefaults>(raw) else { return }
+    r.size = if saved.size >= 10 && saved.size <= 32 { saved.size } else { 22 }
+    r.face = match saved.face {
+        "literata" => .Literata
+        "atkinson" => .Atkinson
+        "sans" => .System
+        "book" => .Publisher
+        _ => .Source
+    }
+    r.measure = match saved.measure {
+        "narrow" => .Narrow
+        "wide" => .Wide
+        _ => .Standard
+    }
+    r.wide = saved.spacing == "wide"
+}
+
+fn Reading.store(r: Reading, home: str) -> bool needs { std.sys.Fs } {
+    if home.is_empty() { return false }
+    let face = match r.face {
+        .Source => "serif"
+        .Literata => "literata"
+        .Atkinson => "atkinson"
+        .System => "sans"
+        .Publisher => "book"
+    }
+    let measure = match r.measure {
+        .Standard => "standard"
+        .Narrow => "narrow"
+        .Wide => "wide"
+    }
+    let raw = std.json.encode(TextDefaults { size: r.size, face, measure, spacing: if r.wide { "wide" } else { "normal" } })
+    (try std.sys.Fs.write_atomic("${home}typography.json", std.bytes.of_str(raw))) is .Ok
+}

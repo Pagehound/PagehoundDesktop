@@ -45,7 +45,7 @@ test "a remote switching change waits for the player and pending saves, while ma
     job_example(mut s)
     s.panel = .Reading
     s.options.size = 26
-    s.options.serif = false
+    s.options.face = .System
     s.reading_reply(.Reading, 200, preferences_json("one", "ask", false))
     assert s.personal_event(.Marker)
     s.schedule()
@@ -68,7 +68,7 @@ test "a remote switching change waits for the player and pending saves, while ma
     assert s.net.job == .Catalog
     let .Ok(page) = try std.json.decode<Catalog>(empty_page()) else { assert false; return }
     s.publish(page)
-    assert s.settings == .Defaults && !s.options.serif && s.options.size == 26 && !s.net.update_pairs
+    assert s.settings == .Defaults && s.options.face == .System && s.options.size == 26 && !s.net.update_pairs
 }
 
 test "an unconfirmed preferences save stays recoverable when the check or replacement catalog fails" {

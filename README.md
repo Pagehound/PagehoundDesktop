@@ -51,6 +51,8 @@ Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. U
 
 Select **Library** or press **Esc** to browse while you listen. Click the title in the bottom player to return to the book. If you paused before leaving, the recording stays paused.
 
+In **Contents → Text**, preview a passage as you change the typeface, size, spacing and page width. **Book’s own** uses the section’s typeface when Desktop recognizes it. Text settings stay on this computer.
+
 ### Browse the library
 
 - Choose **Refresh** beside the search field to get the latest books and artwork from your server.

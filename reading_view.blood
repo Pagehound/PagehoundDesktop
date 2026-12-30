@@ -1,10 +1,10 @@
 namespace pagehound_desktop
 
-fn reader_type(t: Palette, options: Reading) -> ui.Style {
+fn reader_type(t: Palette, options: Reading, face: u8) -> ui.Style {
     let size = options.size.to_f32()
     ui.Style { color: .Some(t.ink), font: ui.Font {
-        face: if options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR }, size_pt: size,
-        line_height: size * 1.65, explicit_face: true
+        face, size_pt: size,
+        line_height: options.leading(), explicit_face: true
     } }
 }
 
@@ -54,6 +54,7 @@ priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
 fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, can_finish: bool) {
     if b.blocked_section is .Some(n) { unavailable_section(mut v, b, t, n); return }
     if !f.owns(b) { return }
+    let compact = options.column(v.width() - 2.0 * page_margin(v.width())) < 460.0
     let section = f.section
     let current = b.positions[section.start].spine
     let can_leave = b.source.is_some() || !b.text_waiting || can_finish
@@ -64,12 +65,12 @@ fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f:
         if (section.start > 0 || prev.is_some()) && (prev.is_none() || can_leave) {
             let msg: Msg = if prev is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: prior } }
             v.key(.Left, ui.Mods {}, msg.clone())
-            action(mut v, t, if v.width() < 460.0 { "Previous" } else { "Previous section" }, msg)
+            action(mut v, t, if compact { "Previous" } else { "Previous section" }, msg)
         }
         v.space()
         let number = "${current + 1} of ${b.sections}"
         if b.sections > 1 {
-            v.text("number", if v.width() < 460.0 { number } else { "Section $number" }, v.style(type_style(t.tint(0.72), 15.0)))
+            v.text("number", if compact { number } else { "Section $number" }, v.style(type_style(t.tint(0.72), 15.0)))
         }
         v.space()
         let more = section.end < b.positions.len()
@@ -77,7 +78,7 @@ fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f:
         if f.at_end() && (more || gap.is_some()) && (gap.is_none() || can_leave) {
             let msg: Msg = if gap is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: section.end } }
             v.key(.Right, ui.Mods {}, msg.clone())
-            action(mut v, t, if v.width() < 460.0 { "Next" } else { "Next section" }, msg)
+            action(mut v, t, if compact { "Next" } else { "Next section" }, msg)
         } else if can_finish && !(b.source.is_some() && b.finished) && f.at_end() && b.has_ending() && b.edition_index(b.ebook) is .Some(j) {
             if !(b.editions[j].place is .Some(p) && p.finished && !f.dirty) {
                 action(mut v, t, "Finish book", .FinishText, true)
@@ -157,12 +158,11 @@ fn reading_tools(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
 }
 
 
-priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, along: bool, enabled: bool) {
+priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, along: bool, enabled: bool, width: f32 = 0.0) {
     let at = f.rows.shown()
-    let body = v.style(reader_type(t, options))
     let hover = v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     let marker = v.style(ui.Style { radius: 1.5, bg: .Some(t.accent) })
-    let line = options.size.to_f32() * 1.65
+    let line = options.leading()
     let page = std.num.max<f32>(line, f.height - line)
     let section = f.section
     if section.end <= section.start { return }
@@ -178,7 +178,9 @@ priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Readin
     v.key(.PageDown, ui.Mods {}, .ScrollText { points: page })
     v.key(.Up, ui.Mods {}, .ScrollText { points: -line })
     v.key(.Down, ui.Mods {}, .ScrollText { points: line })
-    v.list(f.key(), ui.Box { h: .Fill }, at) { mut v =>
+
+    let line_width: ui.Sizing = if along { .Fixed { pt: options.column(width) } } else { .Fill }
+    v.list(f.key(), ui.Box { w: line_width, h: .Fill }, at) { mut v =>
         for j in at.first..at.end {
             let i = section.start + j
             let target: Option<u64> = if along && enabled { b.paragraph_frame(i) } else { .None }
@@ -195,6 +197,7 @@ priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Readin
                 let marked = options.marker && highlighted == .Some(i)
                 v.rect("marker", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
                     style: if marked { marker } else { ui.StyleId.none() } })
+                let body = v.style(reader_type(t, options, b.type_at(options, i)))
                 v.text_box("text", b.text[i], .Fill, .Hug, body)
             }
         }
@@ -221,5 +224,5 @@ fn along_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: Rea
         v.space()
         if b.detached.is_some() { action(mut v, t, "Rejoin audio", .Rejoin, true) }
     }
-    paragraph_list(mut v, b, t, options, f, true, enabled)
+    paragraph_list(mut v, b, t, options, f, true, enabled, width)
 }

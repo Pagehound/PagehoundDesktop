@@ -48,7 +48,7 @@ enum Job { Idle, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysi
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
 
 struct Offline {
-    options: Reading
+    marker: bool
     books: Vec<Book>
     lists: Vec<Collection>
     clock: u64
@@ -291,7 +291,7 @@ fn State.disconnect(mut s: State, reason: str) {
         s.books = move sample.books
         s.lists = move sample.lists
         s.clock = sample.clock
-        s.options = sample.options
+        s.options.marker = sample.marker
         s.appearance = move sample.appearance
     }
     let old = std.mem.replace(mut s.net, Connection {})
@@ -314,7 +314,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
         // The input was the sign-in gesture, not this response, which
         // may arrive after focus was lost or the laptop went to sleep.
         if !s.net.foreground || !s.net.usage.fresh() { s.net.usage = SessionUse {} }
-        s.net.offline = .Some(Offline { options: s.options, books: std.mem.take(mut s.books), lists: std.mem.take(mut s.lists),
+        s.net.offline = .Some(Offline { marker: s.options.marker, books: std.mem.take(mut s.books), lists: std.mem.take(mut s.lists),
             clock: s.clock, appearance: std.mem.replace(mut s.appearance, Appearance {}) })
     }
     let settings = std.mem.replace(mut s.net.personal, PersonalSettings {})
@@ -330,7 +330,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.clear_remote(false)
     s.net.known_follow = move known
     if back == .Profile || back == .Defaults { s.net.personal = move settings }
-    if first { s.options = Reading { marker: false } }
+    if first { s.options.marker = false }
     let library = library_state(catalog)
     s.books = move library.books
     if !offers.is_empty() || !dismissed.is_empty() {

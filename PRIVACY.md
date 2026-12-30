@@ -10,6 +10,8 @@ When you choose On this device, Pagehound reads the files you select. It stores 
 
 Playback uses your computer’s audio output. Pagehound can keep recording offsets in memory to speed up seeking. It does not use your microphone.
 
+Desktop saves the typeface, text size, line spacing and page width in typography.json on this computer. These settings apply across libraries and remain after sign-out. Desktop checks local EPUB styles for font names. It doesn’t load font files from books or contact font providers.
+
 System style reads your computer’s light or dark preference. Day & Night uses your computer’s clock and time zone to estimate sunrise and sunset locally. Pagehound does not request location access.
 
 Errors can appear in the app or in the terminal you started it from. Pagehound does not save a diagnostic log. Your operating system and graphics driver may keep their own logs, crash reports or cache files. Accessibility tools such as screen readers may read text displayed in the app.

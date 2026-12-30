@@ -207,9 +207,9 @@ test "both sample themes decode, reject malformed colors and preserve reading op
         on(mut s, .ReadAt { paragraph: 2 }, mut cmds)
         on(mut s, .Show { panel: .Reading }, mut cmds)
         on(mut s, .Marker, mut cmds)
-        on(mut s, .Typeface { serif: false }, mut cmds)
+        on(mut s, .Typography { change: .Face { face: .System } }, mut cmds)
         for _ in 0..15 { on(mut s, .Resize { larger: true }, mut cmds) }
-        assert !s.options.marker && s.options.size == 32 && !s.options.serif
+        assert !s.options.marker && s.options.size == 32 && s.options.face == .System
         assert page_start(s.books[0]) == 2 && s.books[0].frame == s.books[0].cues[2].start
     }
 }

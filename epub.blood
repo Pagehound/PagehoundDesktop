@@ -117,7 +117,7 @@ fn epub_path(package: str, href: str) -> Option<str> {
     .Some(move path)
 }
 
-// Only paragraph text enters the reader. No filesystem extraction, external
+// Only text and known typeface IDs enter the reader. No filesystem extraction, external
 // resources, scripts, styles or document-supplied actions.
 fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
     let limits = zip.Options { max_entries: 4096, max_archive_bytes: 16777216, max_entry_bytes: 8388608,
@@ -131,6 +131,8 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
     let result: Vec<str> = []
     let positions: Vec<Position> = []
     let unreadable: Vec<u64> = []
+    let faces = Vec.filled<Option<ReaderFace>>(order.len(), .None)
+    let styles = SheetCache {}
     let total: u64 = 0
     for spine in 0..order.len() {
         let slot = order[spine]
@@ -163,6 +165,7 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
             }
         }
         let .Some(paragraphs) = parsed else { unreadable.push(spine); continue }
+        faces[spine] = section_face(data, archive, path, limits, mut styles)
         if result.len() + paragraphs.len() > 50000 { return false }
         for paragraph in 0..paragraphs.len() {
             if paragraphs[paragraph].len() > 65536 { return false }
@@ -173,6 +176,7 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
     if result.is_empty() { return false }
     b.text = move result
     b.positions = move positions
+    b.faces = move faces
     b.sections = order.len()
     b.toc = read_labels(archive, opf, package, paths, limits)
     b.unreadable = move unreadable

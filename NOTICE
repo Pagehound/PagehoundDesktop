@@ -5,9 +5,10 @@ Pagehound Desktop's original source code is licensed under the GNU Affero
 General Public License, version 3 only (AGPL-3.0-only). See LICENSE.
 
 The original dog and book artwork, including the macOS app icon, is shared
-with Sniff Reader and excluded from the source code license. Source Serif 4
-and Literata are distributed under the SIL Open Font License. See assets/NOTICE
-and the license files in assets/fonts.
+with Sniff Reader and excluded from the source code license.
+Source Serif 4, Literata and Atkinson Hyperlegible Next are distributed
+under the SIL Open Font License. See assets/NOTICE and the license files
+in assets/fonts.
 
 Third-party software retains its own licenses. See assets/licenses/blood
 for Blood's MIT license, Unicode license and third-party notices. The

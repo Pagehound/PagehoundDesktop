@@ -1,0 +1,141 @@
+namespace pagehound_desktop
+
+fn State.shows_text_options(s: State) -> bool {
+    let .Some(i) = s.current else { return false }
+    if s.panel != .Reading || i >= s.books.len() { return false }
+    s.reading_tab == .Text || s.books[i].positions.is_empty()
+}
+
+priv fn text_chip(mut v: ui.View<Msg>, t: Palette, label: str, change: TextChoice, selected: bool, face: u8 = ui.FACE_SEMIBOLD) {
+    let color = if selected { t.ink } else { t.tint(0.78) }
+    let bg = if selected { t.raised() } else { ui.Color.clear() }
+    let font = ui.Font { face, explicit_face: true, size_pt: if face == ui.FACE_SEMIBOLD { 14.0 } else { 16.0 }, align: .Center }
+    let style = v.style(ui.Style { color: .Some(color), bg: .Some(bg), radius: 8.0, font,
+        hover_bg: .Some(t.tint(0.13)), pressed_bg: .Some(t.tint(0.2)),
+        border_w: if selected && t.contrast { 2.0 } else { 0.0 }, border: .Some(color) })
+    let msg = Msg.Typography { change }
+    v.row(label, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
+        let name = match change {
+            .Spacing { .. } => "$label line spacing"
+            .Width { .. } => "$label page width"
+            _ => label.clone()
+        }
+        activate(mut v, msg, name)
+        v.describe_radio(selected)
+        v.text("label", label, v.style(ui.Style { color: .Some(color), font }))
+        v.decorative()
+    }
+}
+
+priv fn step_type(mut v: ui.View<Msg>, t: Palette, larger: bool, size: u64) {
+    let enabled = if larger { size < 32 } else { size > 10 }
+    let style = if enabled { v.style(ui.Style { radius: 8.0,
+        hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) }) } else { ui.StyleId.none() }
+    let key = if larger { "larger" } else { "smaller" }
+    v.row(key, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
+        if enabled { activate(mut v, .Resize { larger }, if larger { "Larger text" } else { "Smaller text" }) }
+        let ink = if enabled { t.accent } else { t.tint(0.38) }
+        v.text("symbol", if larger { "+" } else { "−" }, v.style(type_style(ink, 23.0, ui.FACE_SEMIBOLD)))
+        v.decorative()
+    }
+}
+
+fn size_at(x: f32, width: f32) -> u64 {
+    let f = std.num.clamp<f32>((x - 8.0) / std.num.max<f32>(1.0, width - 16.0), 0.0, 1.0)
+    10 + (22.0 * f + 0.5).to_u64()
+}
+
+priv fn text_scale(mut v: ui.View<Msg>, t: Palette, size: u64, width: f32) {
+    let at = 8.0 + (width - 16.0) * ((size - 10).to_f32() / 22.0)
+    v.stack("size", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 44.0 } }) { mut v =>
+        v.canvas_static("rail", ui.Size.new(width, 44.0)) { mut c =>
+            let start = ui.canvas.Pt.new(8.0, 22.0)
+            let thumb = ui.canvas.Pt.new(at, 22.0)
+            c.line(start, ui.canvas.Pt.new(width - 8.0, 22.0),
+                ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.tint(0.25) })
+            if at > 8.0 { c.line(start, thumb, ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.primary() }) }
+            c.arc(thumb, 3.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 7.0, ink: t.primary() })
+        }
+        v.decorative()
+        let increase = Msg.Resize { larger: true }
+        v.button_box("points", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()),
+            pressed_bg: .Some(t.tint(0.05)), radius: 8.0, pad: ui.Insets.zero() }), increase.clone())
+        v.describe_label("Text size")
+        v.describe_range(size.to_f32(), 10.0, 32.0, true, true)
+        v.on_drag { ev =>
+            let points = size_at(ev.x - ev.rect.x, ev.rect.w)
+            .Some(Msg.Typography { change: .Size { points, kind: ev.kind } })
+        }
+        v.on_key(.Left, ui.Mods {}, .Resize { larger: false })
+        v.on_key(.Right, ui.Mods {}, increase)
+        v.on_key(.Home, ui.Mods {}, .Typography { change: .Size { points: 10 } })
+        v.on_key(.End, ui.Mods {}, .Typography { change: .Size { points: 32 } })
+    }
+}
+
+fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    let r = Reading { size: s.preview_size ?? s.options.size, ..s.options }
+    let width = std.num.min<f32>(680.0, v.width() - 2.0 * page_margin(v.width()))
+    let index = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
+    let row = if index < b.text.len() { index } else { 0u64 }
+    let caption = v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))
+    if row < b.text.len() {
+        let font = reader_type(t, r, b.type_at(r, row))
+        let height = r.leading() * 2.0
+        v.col("sample", ui.Box { h: .Fixed { pt: 128.0 }, justify: .Center,
+            pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { clip_children: true,
+                radius: 8.0, bg: .Some(t.tint(0.05)) }) }) { mut v =>
+            v.text_box("excerpt", excerpt(b.text[row], 320), .Fill, .Fixed { pt: height }, v.style(font))
+        }
+        v.decorative()
+    }
+    v.row("size-row", ui.Box { align: .Center }) { mut v =>
+        step_type(mut v, t, false, r.size)
+        text_scale(mut v, t, r.size, width - 150.0)
+        step_type(mut v, t, true, r.size)
+        v.space()
+        v.text("value", "${r.size} px", caption)
+    }
+    let strip = segments(mut v, t)
+    strip.w = .Fill
+    v.col("face", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Typeface", caption)
+        let faces = [ReaderFace.Source, .Literata, .Atkinson, .System, .Publisher]
+        let cols = if width >= 530.0 { 5u64 } else if width >= 368.0 { 3u64 } else { 2u64 }
+        for i in 0..((faces.len() + cols - 1) / cols) {
+            v.row_ix(i, strip) { mut v =>
+                for j in (i * cols)..std.num.min(faces.len(), (i + 1) * cols) {
+                    let face = faces[j]
+                    let id = if face == .Publisher { (b.publisher_face(row) ?? ReaderFace.Source).native() } else { face.native() }
+                    text_chip(mut v, t, face.label(), .Face { face }, face == r.face, id)
+                }
+            }
+        }
+        if r.face == .Publisher {
+            if b.publisher_face(row) is .Some(face) {
+                account_text(mut v, t, "family", "This section uses ${face.label()}.")
+            } else {
+                account_text(mut v, t, "fallback", "No supported typeface in this section. Using Source Serif.")
+            }
+        }
+    }
+    let layout = ui.Box { gap: 16.0 }
+    let group = if width >= 550.0 { v.open_row("layout", layout) } else { v.open_col("layout", layout) }
+    v.col("spacing", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Line spacing", caption)
+        v.row("choice", strip) { mut v =>
+            text_chip(mut v, t, "Normal", .Spacing { wide: false }, !r.wide)
+            text_chip(mut v, t, "Wide", .Spacing { wide: true }, r.wide)
+        }
+    }
+    v.col("measure", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Page width", caption)
+        v.row("choice", strip) { mut v =>
+            text_chip(mut v, t, "Standard", .Width { measure: .Standard }, r.measure == .Standard)
+            text_chip(mut v, t, "Narrow", .Width { measure: .Narrow }, r.measure == .Narrow)
+            text_chip(mut v, t, "Wide", .Width { measure: .Wide }, r.measure == .Wide)
+        }
+    }
+    v.end(move group)
+    if s.type_unsaved { account_text(mut v, t, "local-error", "Couldn’t save text settings on this device.") }
+}

@@ -125,7 +125,7 @@ enum Msg {
     FindPage { start: u64 }
     Passage { paragraph: u64 }
     Resize { larger: bool }
-    Typeface { serif: bool }
+    Typography { change: TextChoice }
     Marker
     Settings { screen: Settings }
     OpenPolicy
@@ -182,6 +182,8 @@ struct State {
     hit_start: u64 = 0
     next_list: u64 = 0
     options: Reading = Reading {}
+    type_unsaved: bool = false
+    preview_size: Option<u64> = .None
     flow: ReadingFlow = ReadingFlow {}
     along: ReadingFlow = ReadingFlow {}
     reading_tab: ReadingTab = .Contents
@@ -434,16 +436,17 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 .FindPage { start } => { if start < s.hits.len() { s.hit_start = start } }
                 .Passage { paragraph } => {
                     if paragraph >= s.books[i].text.len() { return }
+                    if paragraph == s.books[i].unmapped_paragraph { s.flow.rows.anchor.within = 0 }
                     s.mode = .Read
                     s.inspecting = false
                     s.panel = .None
                     update_book(mut s.player, mut s.books[i], mut s.mode, .ReadAt { paragraph })
                 }
                 .Resize { larger } => {
-                    if larger && s.options.size < 32 { s.options.size += 2 }
-                    if !larger && s.options.size > 12 { s.options.size -= 2 }
+                    if larger && s.options.size < 32 { s.options.size += 1 }
+                    if !larger && s.options.size > 10 { s.options.size -= 1 }
                 }
-                .Typeface { serif } => s.options.serif = serif
+                .Typography { change } => s.options.apply(change)
                 .Marker => s.options.marker = !s.options.marker
                 .Shelf | .BrowseCredit { .. } => {
                     if s.mini.is_none() { s.player.stop(mut s.books[i]) }
@@ -496,6 +499,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         defer lock.release()
         state.artwork.root = "${home}artwork"
         state.login.home = home.clone()
+        state.options.restore(home)
         state.login.marker = read_journal("${home}signed-in") ?? ""
         state.decoder = Media.available() != 0
         state.settings = .Account
@@ -515,6 +519,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         let ok = app.with_window(1) { mut w =>
             let _ = w.font(ui.FACE_USER, "${root}assets/fonts/source_serif.ttf", 2)
             let _ = w.font(ui.FACE_USER + 1, "${root}assets/fonts/literata.ttf", 0)
+            let _ = w.font(ui.FACE_USER + 2, "${root}assets/fonts/source_serif_regular.ttf", 0)
+            let _ = w.font(ui.FACE_USER + 3, "${root}assets/fonts/atkinson.ttf", 0)
             state.icon = upload(mut w, "${root}assets/pagehound.png")?
         }
         if !ok {

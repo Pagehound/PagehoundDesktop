@@ -111,18 +111,7 @@ fn State.find_passages(mut s: State, query: str) {
 }
 
 fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
-    let st = v.style(type_style(t.ink, 17.0))
-    v.row("size", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.text("label", "Text size", st)
-        v.text("value", "${s.options.size}", st)
-        v.space()
-        if s.options.size > 12 { action(mut v, t, "Smaller", .Resize { larger: false }) }
-        if s.options.size < 32 { action(mut v, t, "Larger", .Resize { larger: true }) }
-    }
-    v.row("typeface", segments(mut v, t)) { mut v =>
-        choice(mut v, t, "Literata", .Typeface { serif: true }, s.options.serif)
-        choice(mut v, t, "System", .Typeface { serif: false }, !s.options.serif)
-    }
+    text_options(mut v, s, b, t)
     if s.net.marker_save.is_some() { account_text(mut v, t, "marker-status", "Saving paragraph marker…") }
     else if !s.online() || s.net.reading.is_some() || s.net.no_reading {
         setting_toggle(mut v, t, "marker", "Paragraph marker", .Marker, s.options.marker)
@@ -166,12 +155,12 @@ fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
                         v.text("section", "Section ${b.positions[i].spine + 1}", v.style(type_style(t.accent, 15.0)))
                     }
                     v.text_box("passage", match_excerpt(b.text[i], s.query), .Fill, .Hug, v.style(type_style(t.ink, 17.0,
-                        if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+                        b.type_at(s.options, i))))
                 }
             } else {
                 v.text("page", "${i / 2 + 1}", v.style(type_style(t.accent, 16.0)))
                 v.text_box("passage", b.text[i], .Fill, .Hug, v.style(type_style(t.ink, s.options.size.to_f32(),
-                    if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+                    b.type_at(s.options, i))))
             }
         }
     }

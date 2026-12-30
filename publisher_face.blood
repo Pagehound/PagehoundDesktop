@@ -1,0 +1,193 @@
+namespace pagehound_desktop
+
+// Like Web, only read a section's family hint. No CSS, archive path, or
+// font bytes ever reach the native text renderer. Unknown names fall
+// through to the next supported family in the declaration.
+priv fn named_face(value: str) -> Option<ReaderFace> {
+    let names = std.text.split(std.text.strip_suffix(value.trim(), "!important") ?? value.clone(), ",")
+    for j in 0..std.num.min<u64>(5, names.len()) {
+        let name = std.text.lower(names[j].trim())
+        if name.len() > 82 { continue }
+        if name.len() >= 2 && ((name.starts_with("'") && name.ends_with("'")) ||
+            (name.starts_with("\"") && name.ends_with("\""))) {
+            name = name[1..name.len() - 1].trim().clone()
+        }
+        match name {
+            "source serif" | "source serif 4" | "serif" => return .Some(.Source)
+            "literata" => return .Some(.Literata)
+            "atkinson hyperlegible next" | "atkinson hyperlegible" => return .Some(.Atkinson)
+            "system-ui" | "sans-serif" => return .Some(.System)
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn declared_face(style: str) -> Option<ReaderFace> {
+    if style.len() > 16384 { return .None }
+    let result: Option<ReaderFace> = .None
+    for decl in std.text.split(style, ";") {
+        let comments = std.text.split(decl, "*/")
+        if comments.is_empty() { continue }
+        let pair = std.text.split(comments[comments.len() - 1], ":")
+        if pair.len() == 2 && std.text.lower(pair[0].trim()) == "font-family" {
+            result = named_face(pair[1])
+        }
+    }
+    result
+}
+
+struct FaceHints {
+    body: Vec<str> = []
+    paragraph: Vec<str> = []
+    inline_body: Option<ReaderFace> = .None
+    inline_p: Option<ReaderFace> = .None
+    sheets: Vec<SheetRef> = []
+}
+
+priv fn selectors(tag: str, classes: str) -> Vec<str> {
+    let result: Vec<str> = [tag.clone()]
+    if classes.len() > 1024 { return move result }
+    let name = ""
+    for c in classes.chars() {
+        if result.len() >= 25 { break }
+        if !std.text.is_whitespace(c) { std.text.push_char(mut name, c); continue }
+        if !name.is_empty() {
+            result.push(".$name")
+            result.push("$tag.$name")
+            name = ""
+        }
+    }
+    if !name.is_empty() && result.len() < 25 {
+        result.push(".$name")
+        result.push("$tag.$name")
+    }
+    move result
+}
+
+// The same linked sheet often appears in every spine item. Parse once
+// per archive entry, then match each section's classes independently.
+@derive(Copy)
+struct FaceRule { order: u64, face: ReaderFace }
+
+struct FaceSheet { rules: Map<str, FaceRule> = Map.new<str, FaceRule>() }
+struct SheetRef { inline_css: str = "", linked: Option<u64> = .None }
+struct SheetCache {
+    remaining: u64 = 1048576
+    entries: Map<u64, u64> = Map.new<u64, u64>()
+    sheets: Vec<FaceSheet> = []
+}
+
+priv fn parse_sheet(css: str) -> FaceSheet {
+    let sheet = FaceSheet {}
+    let rules = std.text.split(css, "}")
+    for i in 0..std.num.min<u64>(1024, rules.len()) {
+        let rule = std.text.split(rules[i], "{")
+        if rule.len() != 2 { continue }
+        let .Some(face) = declared_face(rule[1]) else { continue }
+        let headers = std.text.split(rule[0], "*/")
+        if headers.is_empty() { continue }
+        let names = std.text.split(headers[headers.len() - 1], ",")
+        for j in 0..std.num.min<u64>(16, names.len()) {
+            let name = names[j].trim()
+            if !name.is_empty() && name.len() <= 1029 {
+                let parts = std.text.split(name, ".")
+                let key = if parts.len() == 1 { std.text.lower(name) }
+                    else if parts.len() == 2 { "${std.text.lower(parts[0])}.${parts[1]}" }
+                    else { continue }
+                let _ = sheet.rules.insert(key, FaceRule { order: i, face })
+            }
+        }
+    }
+    move sheet
+}
+
+priv fn FaceSheet.matching(sheet: FaceSheet, selectors: Vec<str>) -> Option<ReaderFace> {
+    let best: Option<ReaderFace> = .None
+    let order: u64 = 0
+    for selector in selectors {
+        if sheet.rules.lookup(selector) is .Some(rule) && rule.order >= order {
+            best = .Some(rule.face)
+            order = rule.order
+        }
+    }
+    best
+}
+
+priv fn SheetCache.linked(mut cache: SheetCache, archive: zip.Archive, file: str, href: str, limits: zip.Options) -> SheetRef {
+    if href.is_empty() || href.len() > 1024 { return SheetRef {} }
+    let .Some(path) = epub_path(file, href) else { return SheetRef {} }
+    if !std.text.lower(path).ends_with(".css") { return SheetRef {} }
+    let .Some(i) = archive.find(path) else { return SheetRef {} }
+    if cache.entries.lookup(i) is .Some(slot) { return SheetRef { linked: .Some(slot) } }
+    let slot = cache.sheets.len()
+    let _ = cache.entries.insert(i, slot)
+    let size = archive.entries()[i].uncompressed_size
+    let sheet = FaceSheet {}
+    if size > 0 && size <= cache.remaining && size <= 131072 {
+        cache.remaining -= size
+        if (try archive.bytes_at(i, zip.Options { max_entry_bytes: size, max_inflate_bytes: size, ..limits })) is .Ok(css) {
+            sheet = parse_sheet(css.to_str() ?? "")
+        }
+    }
+    cache.sheets.push(move sheet)
+    SheetRef { linked: .Some(slot) }
+}
+
+priv fn section_hints(data: [u8], archive: zip.Archive, path: str, limits: zip.Options, mut cache: SheetCache) -> FaceHints fails { xml.Error } {
+    let hints = FaceHints {}
+    let scanner = xml.Scanner.new()
+    scanner.try_push(data)?
+    scanner.finish()
+    let style = false
+    for _ in 0..125000 {
+        let .Token { token } = scanner.next()? else { break }
+        let buf = scanner.buffer()
+        if style && (token.kind == .Text || token.kind == .Cdata) {
+            let j = hints.sheets.len() - 1
+            let text = token.content(buf)
+            if hints.sheets[j].inline_css.len() + text.len() <= 131072 {
+                hints.sheets[j].inline_css.push(text.to_str() ?? "")
+            }
+        }
+        if token.kind == .EndTag && token.named(buf, "style") { style = false }
+        if token.kind != .StartTag && token.kind != .EmptyTag { continue }
+        if token.named(buf, "body") {
+            hints.body = selectors("body", attr(token, buf, "class"))
+            hints.inline_body = declared_face(attr(token, buf, "style"))
+        } else if !hints.body.is_empty() && token.named(buf, "p") {
+            hints.paragraph = selectors("p", attr(token, buf, "class"))
+            hints.inline_p = declared_face(attr(token, buf, "style"))
+            break
+        } else if hints.sheets.len() < 4 {
+            if token.named(buf, "style") && token.kind == .StartTag {
+                hints.sheets.push(SheetRef {})
+                style = true
+            } else if token.named(buf, "link") && std.text.lower(attr(token, buf, "rel")) == "stylesheet" {
+                hints.sheets.push(cache.linked(archive, path, attr(token, buf, "href"), limits))
+            }
+        }
+    }
+    hints.body.push("html")
+    move hints
+}
+
+fn section_face(data: [u8], archive: zip.Archive, path: str, limits: zip.Options, mut cache: SheetCache) -> Option<ReaderFace> {
+    let .Ok(hints) = try section_hints(data, archive, path, limits, mut cache) else { return .None }
+    if hints.inline_p.is_some() { return hints.inline_p }
+    let page: Option<ReaderFace> = .None
+    let paragraph: Option<ReaderFace> = .None
+    for ref in hints.sheets {
+        let (para, body) = if ref.linked is .Some(slot) {
+            (cache.sheets[slot].matching(hints.paragraph), cache.sheets[slot].matching(hints.body))
+        } else {
+            let sheet = parse_sheet(ref.inline_css)
+            (sheet.matching(hints.paragraph), sheet.matching(hints.body))
+        }
+        if para.is_some() { paragraph = para }
+        if body.is_some() { page = body }
+    }
+    if paragraph.is_some() { return paragraph }
+    if hints.inline_body.is_some() { return hints.inline_body }
+    page
+}

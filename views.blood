@@ -25,6 +25,8 @@ fn Palette.tint(t: Palette, amount: f32) -> ui.Color {
 
 fn Palette.primary(t: Palette) -> ui.Color { if t.contrast { t.ink } else { t.accent } }
 
+fn Palette.raised(t: Palette) -> ui.Color { if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper } }
+
 fn Palette.line(t: Palette, amount: f32) -> ui.Color { if t.contrast { t.ink } else { t.tint(amount) } }
 
 fn type_style(color: ui.Color, pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
@@ -104,10 +106,9 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     if msg is .PreviewAction { dims.pad = 0.0 }
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
     if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut))) { dims.pad = 0.0 }
-    let raised = if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper }
     let bg = if primary { t.primary() }
         else if selected && filter { ui.Color.mix_srgb(t.paper, t.accent, 0.16) }
-        else if selected { raised } else { ui.Color.clear() }
+        else if selected { t.raised() } else { ui.Color.clear() }
     let fg = if primary { t.paper } else if selected { t.ink }
         else if selection.is_some() { t.tint(0.8) } else { t.accent }
     let base = if primary || selected { bg } else { t.paper }

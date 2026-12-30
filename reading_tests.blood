@@ -56,7 +56,7 @@ test "native virtual reader restores a middle row, scrolls in both directions an
         small.close()
         let wide = ui.Scene.new<Msg>(1080.0, 750.0)
         s.options.size = 28
-        s.options.serif = false
+        s.options.face = .System
         s.align_reader()
         layout_text(mut s, mut wide)
         let .Some(view2) = wide.rect_of(id) else { assert false; return }

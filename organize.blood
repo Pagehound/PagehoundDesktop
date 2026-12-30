@@ -52,13 +52,6 @@ fn State.leave_book(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.cancel_edit()
 }
 
-@derive(Copy)
-struct Reading {
-    size: u64 = 20
-    serif: bool = true
-    marker: bool = true
-}
-
 @derive(Eq)
 enum Edit {
     None

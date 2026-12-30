@@ -22,13 +22,13 @@ fn State.align_along(mut s: State) {
     if row >= b.text.len() { return }
     let same = s.along.item == b.ebook && s.along.generation == generation && s.along.timing == b.timing.id &&
         s.along.rows.len() == b.text.len()
-    if !same || s.along.size != s.options.size || s.along.serif != s.options.serif {
-        let rows = estimated_rows(b.text.len(), s.options.size, row, 600.0)
+    if !same || !s.along.layout.same_layout(s.options) {
+        let rows = estimated_rows(b.text.len(), s.options, row, 600.0)
         if same && b.detached.is_some() && s.along.rows.anchor.row == row {
             rows.anchor.within = anchor_within(s.along.rows.anchor, s.along.rows.rows.height(row), rows.rows.height(row))
         }
         s.along = ReadingFlow { item: b.ebook.clone(), generation: generation.clone(), timing: b.timing.id.clone(),
-            section: TextSection { start: 0, end: b.text.len() }, rows: move rows, size: s.options.size, serif: s.options.serif }
+            section: TextSection { start: 0, end: b.text.len() }, rows: move rows, layout: s.options }
     }
     if b.detached.is_some() && s.along.rows.anchor.row != row { s.along.rows.anchor = ui.Anchor { row, within: 0 } }
     let _ = s.along.follow(b)
