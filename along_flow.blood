@@ -1,0 +1,100 @@
+namespace pagehound_desktop
+
+// This list follows the audio clock. Its anchor is deliberately independent
+// of the EPUB's saved paragraph and the settling timer used in Read.
+fn State.along_index(s: State) -> Option<u64> {
+    let .Some(i) = s.current else { return .None }
+    if !s.online() || s.mini.is_some() || s.mode != .Along || s.panel != .None || i >= s.books.len() { return .None }
+    let b = s.books[i]
+    if b.timing.id.is_empty() || b.text.len() != b.positions.len() || b.narrated >= b.text.len() { return .None }
+    .Some(i)
+}
+
+fn State.align_along(mut s: State) {
+    let .Some(i) = s.along_index() else {
+        if !s.along.item.is_empty() && (s.audio_mode() != .Along || s.audio_index().is_none()) { s.along = ReadingFlow {} }
+        return
+    }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.ebook) else { return }
+    let generation = b.editions[j].generation
+    let row = b.detached ?? b.narrated
+    if row >= b.text.len() { return }
+    let same = s.along.item == b.ebook && s.along.generation == generation && s.along.timing == b.timing.id &&
+        s.along.rows.len() == b.text.len()
+    if !same || s.along.size != s.options.size || s.along.serif != s.options.serif {
+        let rows = estimated_rows(b.text.len(), s.options.size, row, 600.0)
+        if same && b.detached.is_some() && s.along.rows.anchor.row == row {
+            rows.anchor.within = anchor_within(s.along.rows.anchor, s.along.rows.rows.height(row), rows.rows.height(row))
+        }
+        s.along = ReadingFlow { item: b.ebook.clone(), generation: generation.clone(), timing: b.timing.id.clone(),
+            section: TextSection { start: 0, end: b.text.len() }, rows: move rows, size: s.options.size, serif: s.options.serif }
+    }
+    if b.detached.is_some() && s.along.rows.anchor.row != row { s.along.rows.anchor = ui.Anchor { row, within: 0 } }
+    let _ = s.along.follow(b)
+}
+
+fn State.browse_along(mut s: State, row: u64) {
+    let .Some(i) = s.along_index() else { return }
+    if row >= s.books[i].text.len() { return }
+    s.books[i].detached = .Some(row)
+    s.align_along()
+    if row < s.along.rows.len() { s.along.rows.anchor = ui.Anchor { row, within: 0 } }
+}
+
+fn State.scroll_along(mut s: State, points: f32) {
+    let .Some(i) = s.along_index() else { return }
+    if s.along.item != s.books[i].ebook || s.along.timing != s.books[i].timing.id { return }
+    if s.along.move_by(points) { s.books[i].detached = .Some(s.along.rows.anchor.row) }
+}
+
+// Follow a whole paragraph when it fits. For longer paragraphs, use the
+// verified word index only to estimate the vertical position in the text.
+fn ReadingFlow.follow(mut f: ReadingFlow, b: Book) -> bool {
+    let row = b.narrated
+    if b.detached.is_some() || row >= f.rows.len() || f.rows.view <= 0 || f.timing != b.timing.id { return false }
+    let old = f.rows.offset()
+    let anchor = f.rows.anchor
+    f.rows.anchor = ui.Anchor { row, within: 0 }
+    let top = f.rows.offset()
+    f.rows.anchor = anchor
+    let height = f.rows.rows.height(row)
+    let view = f.rows.view
+    let total = f.rows.rows.total()
+    let focus = top
+    let bottom = top + height
+    if height > view {
+        if row < b.timing.endings.len() && b.timing.prior(b.frame) is .Some(point) && point.row == row {
+            let start = if row > 0 { b.timing.endings[row - 1] } else { 0 }
+            let end = b.timing.endings[row]
+            if point.word >= start && point.word < end {
+                focus += (height.to_f64() * (point.word - start).to_f64() / (end - start).to_f64()).to_i64()
+            }
+        }
+        bottom = std.num.min<i64>(top + height, focus + view / 5)
+    }
+    let limit = std.num.max<i64>(0, total - view)
+    if focus >= old && bottom <= old + view && old <= limit { return false }
+    let desired = std.num.max<i64>(focus - view / 4, bottom - view)
+    let target = std.num.clamp<i64>(desired, 0, limit)
+    if old == target { return false }
+    let hit = f.rows.rows.seek(target)
+    f.rows.anchor = ui.Anchor { row: hit.row, within: target - hit.top }
+    true
+}
+
+fn State.can_narrate(s: State, b: Book) -> bool {
+    if s.player.changed_recording() || s.player.drag.is_some() || b.timing.id.is_empty() || b.map_key() != b.timing.id ||
+        s.net.progress.changed || s.net.progress.conflict || !s.net.progress.problem.is_empty() { return false }
+    if s.net.progress.pending is .Some(p) && (p.recovered || p.intent.is_some() || p.request.item != b.audio) { return false }
+    true
+}
+
+fn Book.paragraph_frame(b: Book, row: u64) -> Option<u64> {
+    if row >= b.text.len() || b.timing.id.is_empty() { return .None }
+    let .Some(point) = b.timing.start(row) else { return .None }
+    if point.ms > b.duration / (RATE / 1000) { return .None }
+    let frame = point.ms * (RATE / 1000)
+    if frame >= b.duration || b.timing.at(frame) != .Some(row) { return .None }
+    .Some(frame)
+}

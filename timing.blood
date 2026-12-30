@@ -27,6 +27,7 @@ struct Timing {
     id: str = ""
     points: Vec<Point> = []
     first: Vec<Option<u64>> = []
+    endings: Vec<u64> = []
 }
 
 fn Edition.eligible(ed: Edition) -> bool {
@@ -49,7 +50,7 @@ fn Book.map_key(b: Book) -> str {
     id.clone()
 }
 
-fn Timing.at(map: Timing, frame: u64) -> Option<u64> {
+fn Timing.prior(map: Timing, frame: u64) -> Option<Point> {
     let ms = (frame + RATE / 2000) / (RATE / 1000)
     let lo: u64 = 0
     let hi = map.points.len()
@@ -57,13 +58,20 @@ fn Timing.at(map: Timing, frame: u64) -> Option<u64> {
         let mid = lo + (hi - lo) / 2
         if map.points[mid].ms <= ms { lo = mid + 1 } else { hi = mid }
     }
-    if lo == 0 || ms >= map.points[lo - 1].until { return .None }
-    .Some(map.points[lo - 1].row)
+    if lo == 0 { return .None }
+    .Some(map.points[lo - 1])
+}
+
+fn Timing.at(map: Timing, frame: u64) -> Option<u64> {
+    let .Some(point) = map.prior(frame) else { return .None }
+    if (frame + RATE / 2000) / (RATE / 1000) >= point.until { return .None }
+    .Some(point.row)
 }
 
 fn Timing.start(map: Timing, row: u64) -> Option<Point> {
     if row >= map.first.len() { return .None }
     let .Some(index) = map.first[row] else { return .None }
+    if index >= map.points.len() || map.points[index].row != row { return .None }
     .Some(map.points[index])
 }
 
@@ -129,5 +137,6 @@ fn validated_timing(b: Book, m: CueMap, table: Map<u32, str>) -> Option<Timing> 
         gap += 1
     }
     if gap != m.gaps.len() { return .None }
+    map.endings = move ends
     .Some(move map)
 }

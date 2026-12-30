@@ -23,6 +23,7 @@ fn Book.section_at(b: Book, row: u64) -> TextSection {
 struct ReadingFlow {
     item: str = ""
     generation: str = ""
+    timing: str = ""
     section: TextSection = TextSection { start: 0, end: 0 }
     rows: ui.VList = ui.VList.from(0, 0, [], [], 0.0, 0.0)
     width: f32 = 0.0
@@ -55,7 +56,16 @@ priv fn estimated_rows(count: u64, size: u64, anchor: u64, height: f32) -> ui.VL
     move rows
 }
 
+// Apply the same fraction of a paragraph to its estimate, then again to
+// its measured height. A reflow never changes the selected paragraph.
+fn anchor_within(anchor: ui.Anchor, before: i64, after: i64) -> i64 {
+    if before <= 0 || after <= 0 || anchor.within <= 0 { return 0 }
+    if before == after { return anchor.within }
+    std.num.min<i64>(after - 1, (anchor.within.to_f64() * after.to_f64() / before.to_f64()).to_i64())
+}
+
 fn State.align_reader(mut s: State) {
+    s.align_along()
     let .Some(i) = s.reading_index() else {
         if !s.flow.item.is_empty() { s.flow = ReadingFlow {} }
         return
@@ -66,21 +76,34 @@ fn State.align_reader(mut s: State) {
     let section = b.section_at(b.unmapped_paragraph)
     let count = section.end - section.start
     let rows = estimated_rows(count, s.options.size, b.unmapped_paragraph - section.start, 840.0)
+    // Short Read paragraphs reopen at their start. Keep the offset for
+    // paragraphs that would put the visible lines outside the viewport.
+    if s.flow.owns(b) && s.flow.rows.rows.height(s.flow.rows.anchor.row) > s.flow.rows.view {
+        let anchor = s.flow.rows.anchor
+        rows.anchor.within = anchor_within(anchor, s.flow.rows.rows.height(anchor.row), rows.rows.height(anchor.row))
+    }
     s.flow = ReadingFlow { item: b.ebook.clone(), generation: b.editions[j].generation.clone(),
         section, rows: move rows, size: s.options.size, serif: s.options.serif, dirty: b.text_waiting }
 }
 
-fn ReadingFlow.key(f: ReadingFlow) -> str { "text-${f.item}-${f.generation}-${f.section.start}" }
-
-fn ReadingFlow.list_id(f: ReadingFlow) -> ui.Id {
-    ui.key("window").child("page").child("work").child("body").child(f.key())
+fn ReadingFlow.key(f: ReadingFlow) -> str {
+    if !f.timing.is_empty() { return "along-${f.item}-${f.generation}-${f.timing}" }
+    "text-${f.item}-${f.generation}-${f.section.start}"
 }
+
+fn reading_body() -> ui.Id { ui.key("window").child("page").child("work").child("body") }
+
+fn ReadingFlow.list_id(f: ReadingFlow) -> ui.Id { reading_body().child(f.key()) }
+
+fn along_play_button() -> ui.Id { reading_body().child("player").child("transport").child("playback") }
 
 fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
     if f.rows.len() == 0 { return false }
     let id = f.list_id()
     let .Some(view) = scene.rect_of(id) else { return false }
     let shown = f.rows.shown()
+    let anchor = f.rows.anchor
+    let before = f.rows.rows.height(anchor.row)
     let changed = view.w != f.width || view.h != f.height
     if changed {
         let height = std.num.max<f32>(1.0, view.h)
@@ -95,23 +118,26 @@ fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
     }
     // VList.resize clamps near the end, which can move a restored paragraph
     // just because the window became taller. Retain the explicit anchor.
-    let anchor = f.rows.anchor
     for row in shown.first..shown.end {
         if scene.rect_of(id.index(f.section.start + row)) is .Some(rect) && rect.h > 0.0 {
             if f.rows.resize(row, rect.h) { changed = true }
         }
     }
     f.rows.anchor = anchor
-    if anchor.within >= f.rows.rows.height(anchor.row) { f.rows.anchor.within = 0; changed = true }
+    f.rows.anchor.within = anchor_within(anchor, before, f.rows.rows.height(anchor.row))
     changed
 }
 
 fn State.measure_reader(mut s: State, mut app: ui.app.Runner<u8, Msg>) {
-    if s.flow.item.is_empty() { return }
+    let index = s.along_index()
+    if index.is_none() && s.flow.item.is_empty() { return }
     let .Some(ix) = app.find_slot(1) else { return }
     let .Some(slot) = app.take_slot(ix) else { return }
     defer app.restore_slot(ix, move slot)
-    if s.flow.measure(slot.session.scene) { slot.session.invalidate() }
+    if index is .Some(i) {
+        let changed = s.along.measure(slot.session.scene)
+        if s.along.follow(s.books[i]) || changed { slot.session.invalidate() }
+    } else if s.flow.measure(slot.session.scene) { slot.session.invalidate() }
 }
 
 fn ReadingFlow.at_end(f: ReadingFlow) -> bool {
@@ -131,15 +157,8 @@ fn State.can_queue_text(s: State, b: Book) -> bool {
 fn State.scroll_text(mut s: State, points: f32, now: u64) {
     let .Some(i) = s.reading_index() else { return }
     if !s.flow.owns(s.books[i]) || !std.f32.is_finite(points) { return }
-    let old = s.flow.rows.offset()
-    // Near the last paragraph, an explicit jump can be below the usual
-    // bottom clamp. Wheel up smoothly from there instead of snapping back.
-    let limit = std.num.max<i64>(old, s.flow.rows.rows.total() - s.flow.rows.view)
-    let target = std.num.clamp<i64>(old.saturating_add((points * 64.0).to_i64()), 0, limit)
-    if target == old { return }
-    let hit = s.flow.rows.rows.seek(target)
-    s.flow.rows.anchor = ui.Anchor { row: hit.row, within: target - hit.top }
-    let row = s.flow.section.start + hit.row
+    if !s.flow.move_by(points) { return }
+    let row = s.flow.section.start + s.flow.rows.anchor.row
     if row != s.books[i].unmapped_paragraph {
         if !s.online() { s.books[i].finished = false; s.books[i].offer = .None }
         s.books[i].unmapped_paragraph = row
@@ -147,6 +166,19 @@ fn State.scroll_text(mut s: State, points: f32, now: u64) {
         s.books[i].text_waiting = true
     }
     s.flow.moved = now
+}
+
+fn ReadingFlow.move_by(mut f: ReadingFlow, points: f32) -> bool {
+    if f.rows.len() == 0 || !std.f32.is_finite(points) { return false }
+    let old = f.rows.offset()
+    // Near the last paragraph, an explicit jump can be below the usual
+    // bottom clamp. Wheel up smoothly from there instead of snapping back.
+    let limit = std.num.max<i64>(old, f.rows.rows.total() - f.rows.view)
+    let target = std.num.clamp<i64>(old.saturating_add((points * 64.0).to_i64()), 0, limit)
+    if target == old { return false }
+    let hit = f.rows.rows.seek(target)
+    f.rows.anchor = ui.Anchor { row: hit.row, within: target - hit.top }
+    true
 }
 
 fn State.flush_text_place(mut s: State) {

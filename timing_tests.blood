@@ -30,6 +30,10 @@ fn connected_handoff(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.
     assert s.books[0].detached == .Some(0) && s.net.progress.pending.is_none()
     assert s.stream_event(.Seek { frame: 11 * RATE }, mut c)
     assert s.stream_event(.Play, mut c)
+    let jump = Msg.Narrate { item: s.books[0].ebook.clone(), timing: s.books[0].timing.id.clone(), row: 2 }
+    assert s.stream_event(jump, mut c)
+    assert s.player.playing && s.books[0].detached.is_none() && s.books[0].frame == 12 * RATE
+    assert s.account_event(.BrowseText { row: 0 }, mut c)
     let original = s.stream.handle
     let contents = Msg.Show { panel: .Reading }
     assert !s.player_navigation(contents, mut c)
@@ -47,7 +51,7 @@ fn connected_handoff(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.
     assert s.books[0].detached.is_none() && s.books[0].unmapped_paragraph == 2
     assert s.stream_event(.Seek { frame: 32 * RATE }, mut c)
     exchange(mut s)
-    assert s.books[0].timing.at(32 * RATE).is_none() && s.books[0].narrated == 2 && !s.books[0].has_tie()
+    assert s.books[0].timing.at(32 * RATE).is_none() && s.books[0].narrated == 3 && !s.books[0].has_tie()
     assert s.account_event(.Select { mode: .Read }, mut c)
     exchange(mut s)
     assert s.net.handoff.choice == .Some(Mode.Read) && s.net.progress.pending.is_none()

@@ -214,6 +214,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.clear_fans()
     s.net.drop_companion()
     s.flow = ReadingFlow {}
+    s.along = ReadingFlow {}
     s.mini = .None
     s.seek_index = SeekIndex {}
     if !s.online() { return }

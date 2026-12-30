@@ -272,6 +272,8 @@ test "a late linked audio receipt rebases a newer Contents jump without moving i
     let s = text_with_audio()
     s.mode = .Along
     s.observe_place()
+    // The reader explicitly switched to Read before the listening receipt arrived.
+    s.mode = .Read
     let c = ui.Cmds.new<Msg>()
     assert s.account_event(.Show { panel: .Reading }, mut c)
     assert s.account_event(.Passage { paragraph: 9 }, mut c)
@@ -317,4 +319,216 @@ test "an explicit handoff supersedes a waiting local paragraph" {
     s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":12},\"otherRevision\":1,\"otherPlace\":{\"revision\":1,\"spine\":2,\"paragraph\":3},\"tied\":true}")
     assert s.books[0].unmapped_paragraph == 3 && !s.books[0].text_waiting && !s.flow.dirty
     assert s.mode == .Listen && s.panel == .None && s.net.progress.pending.is_none()
+}
+
+priv fn along_sample() -> State {
+    let s = text_with_audio()
+    s.mode = .Along
+    s.books[0].positions.clear()
+    s.books[0].sections = 2
+    s.books[0].toc = ["The pass", "The valley"]
+    let timing = Timing { id: "map" }
+    for row in 0..12 {
+        s.books[0].positions.push(Position { spine: row / 6, paragraph: row % 6 })
+        timing.endings.push((row + 1) * 6)
+        if row == 5 { timing.first.push(.None); continue }
+        timing.first.push(.Some(timing.points.len()))
+        timing.points.push(Point { row, word: row * 6, ms: row * 4000, until: row * 4000 + 3200 })
+    }
+    s.books[0].timing = move timing
+    s.books[0].follow_clock()
+    s.align_reader()
+    move s
+}
+
+priv fn turn_along(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .ScrollText || msg is .BrowseText || msg is .Rejoin
+    assert s.account_event(msg, mut cmds)
+    s.align_reader()
+    move cmds
+}
+
+priv fn layout_along(mut s: State, mut scene: ui.Scene<Msg>) {
+    let shell = ui.FakeShell {}
+    for _ in 0..10 {
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let resized = s.along.measure(scene)
+        if !s.along.follow(s.books[0]) && !resized { break }
+    }
+    assert s.along.height > 0.0 && s.along.width > 0.0
+}
+
+test "Read Along scrolls continuously across sections without changing the saved paragraph" {
+    provide { std.sys.Host } {
+        let s = along_sample()
+        let c = ui.Cmds.new<Msg>()
+        for width in [320.0f32, 1080.0] {
+            let scene = ui.Scene.new<Msg>(width, 660.0)
+            s.options.marker = width < 400.0
+            s.options.size = 24
+            s.align_reader()
+            layout_along(mut s, mut scene)
+            let id = s.along.list_id()
+            let .Some(view) = scene.rect_of(id) else { assert false; return }
+            let original = s.along.rows.offset()
+            scene.input_with(mut s, .Wheel { x: view.x + 14.0, y: view.y + 50.0, dy: 46.0 }, draw_book_window, turn_along)
+            assert s.books[0].detached.is_some() && s.along.rows.offset() > original
+            layout_along(mut s, mut scene)
+            let (nodes, names) = controls(scene)
+            let found: u64 = 0
+            for node in nodes {
+                let start = node.label_at.to_u64()
+                let label = names[start..start + node.label_len.to_u64()].to_str()?
+                if label == "Play" || label == "Rejoin audio" {
+                    assert node.x >= 0.0 && node.x + node.w <= width && node.y + node.h <= 660.0 && node.h >= 44.0
+                    found += 1
+                }
+            }
+            assert found == 2
+            scene.input_with(mut s, .Key { key: .PageDown }, draw_book_window, turn_along)
+            assert s.along.rows.offset() > original + 46 * 64
+            let old = s.books[0].detached
+            s.books[0].frame = 36 * RATE
+            s.books[0].follow_clock()
+            s.options.size = 26
+            s.align_reader()
+            layout_along(mut s, mut scene)
+            assert s.books[0].narrated == 9 && old == .Some(s.along.rows.anchor.row)
+            assert s.account_event(.Rejoin, mut c)
+            s.align_reader()
+            layout_along(mut s, mut scene)
+            let .Some(row) = scene.rect_of(id.index(9)) else { assert false; return }
+            assert row.y >= view.y - 0.5 && row.y < view.y + view.h
+            assert s.books[0].detached.is_none()
+            s.books[0].frame = 21 * RATE
+            s.books[0].follow_clock()
+            assert s.books[0].narrated == 4 && s.books[0].timing.at(s.books[0].frame).is_none()
+            s.books[0].frame = 12 * RATE
+            s.books[0].follow_clock()
+            assert s.books[0].unmapped_paragraph == 0 && !s.flow.dirty && !s.books[0].text_waiting && s.net.progress.pending.is_none()
+            scene.close()
+        }
+    }
+}
+
+test "only an available mapped paragraph can seek the current narration and rejoin" {
+    provide { std.sys.Host, HTTPS, Media } {
+        let s = along_sample()
+        let c = ui.Cmds.new<Msg>()
+        assert s.account_event(.BrowseText { row: 8 }, mut c)
+        let jump = Msg.Narrate { item: "e", timing: "map", row: 7 }
+        assert s.stream_event(.Narrate { item: "e", timing: "map", row: 5 }, mut c)
+        assert s.stream_event(.Narrate { item: "e", timing: "old", row: 7 }, mut c)
+        s.player.drag = .Some(Scrub { origin: 0, resume: false })
+        assert s.stream_event(jump, mut c)
+        s.player.drag = .None
+        assert s.books[0].detached == .Some(8) && s.net.progress.pending.is_none() && s.books[0].frame == 12 * RATE
+        assert s.stream_event(jump, mut c)
+        assert !s.player.playing && s.books[0].detached.is_none() && s.books[0].narrated == 7
+        assert s.net.progress.pending is .Some(op) && op.request.seconds == 28.0 && op.request.item == "audio" && op.later.is_none()
+        assert !s.flow.dirty && s.books[0].unmapped_paragraph == 0
+    }
+}
+
+test "Read Along Contents returns to the chosen passage without switching to Read" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = along_sample()
+        let c = ui.Cmds.new<Msg>()
+        s.stream.checkpoint = 10 * RATE
+        let msg = Msg.Show { panel: .Reading }
+        assert !s.player_navigation(msg, mut c) && s.account_event(msg, mut c)
+        assert s.mini.is_some() && s.net.progress.pending.is_none()
+        s.query = "valley"
+        assert s.player_navigation(.Passage { paragraph: 6 }, mut c)
+        assert s.query.is_empty() && s.stream.checkpoint == 10 * RATE && s.net.progress.pending.is_none()
+        assert s.mini.is_none() && s.panel == .None && s.mode == .Along && s.books[0].detached == .Some(6)
+        assert s.along.rows.anchor.row == 6 && s.books[0].frame == 12 * RATE
+        assert s.player_navigation(.Shelf, mut c) && s.player_navigation(.ReturnAudio, mut c)
+        assert s.along.rows.anchor.row == 6 && s.books[0].unmapped_paragraph == 0
+        assert s.net.progress.pending is .Some(save) && save.request.item == "audio" && save.request.seconds == 12.0
+    }
+}
+
+test "a paragraph taller than the window follows its word anchors until the reader scrolls" {
+    provide { std.sys.Host } {
+        let s = along_sample()
+        s.books[0].text[3] = std.text.repeat("Along the railway past the valley. ", 36)
+        s.books[0].timing.endings[3] = 234
+        s.books[0].timing.points[4] = Point { ms: 16000, until: 19000, row: 3, word: 174 }
+        let scene = ui.Scene.new<Msg>(320.0, 660.0)
+        layout_along(mut s, mut scene)
+        let old = s.along.rows.offset()
+        s.books[0].frame = 16 * RATE
+        s.books[0].follow_clock()
+        s.align_reader()
+        layout_along(mut s, mut scene)
+        assert s.along.rows.offset() > old + s.along.rows.view && s.books[0].detached.is_none()
+        s.scroll_along(-72.0)
+        let offset = s.along.rows.offset()
+        s.books[0].frame = 12 * RATE
+        s.books[0].follow_clock()
+        s.align_reader()
+        assert s.books[0].detached == .Some(3) && s.along.rows.offset() == offset
+        assert s.net.progress.pending.is_none() && !s.flow.dirty
+        scene.close()
+    }
+}
+
+test "browsing keeps the relative offset through column and type changes" {
+    provide { std.sys.Host } {
+        let s = along_sample()
+        s.books[0].text[6] = std.text.repeat("The train continued through the night. ", 80)
+        s.browse_along(6)
+        let small = ui.Scene.new<Msg>(320.0, 660.0)
+        layout_along(mut s, mut small)
+        s.scroll_along(s.along.rows.rows.height(6).to_f32() / 128.0)
+        assert s.along.rows.anchor.row == 6 && s.along.rows.anchor.within > 0
+        small.close()
+        let wide = ui.Scene.new<Msg>(920.0, 660.0)
+        for size in [s.options.size, 26] {
+            s.options.size = size
+            s.align_reader()
+            layout_along(mut s, mut wide)
+            let middle = s.along.rows.rows.height(6) / 2
+            assert s.along.rows.anchor.row == 6 && middle > 64
+            assert s.along.rows.anchor.within >= middle - 64 && s.along.rows.anchor.within <= middle + 64
+            assert s.net.progress.pending.is_none() && !s.flow.dirty
+        }
+        wide.close()
+    }
+}
+
+test "a stale browse cannot move the anchor of a missing Read Along map" {
+    let s = along_sample()
+    s.books[0].timing = Timing {}
+    s.along = ReadingFlow {}
+    s.browse_along(6)
+    assert s.books[0].detached.is_none() && s.along.rows.anchor.row == 0
+}
+
+test "a forward seek across a timing gap rejoins the last cue and restores keyboard focus" {
+    provide { std.sys.Host } {
+        let s = along_sample()
+        let scene = ui.Scene.new<Msg>(320.0, 660.0)
+        s.books[0].detached = .Some(0)
+        s.books[0].frame = 39 * RATE + RATE / 2
+        s.books[0].follow_clock()
+        assert s.books[0].narrated == 9 && s.books[0].timing.at(s.books[0].frame).is_none()
+        s.align_reader()
+        layout_along(mut s, mut scene)
+        let (nodes, names) = controls(scene)
+        let button = ui.Id.none()
+        for n in nodes {
+            let start = n.label_at.to_u64()
+            if names[start..start + n.label_len.to_u64()].to_str()? == "Rejoin audio" { button = ui.Id { bits: n.id } }
+        }
+        assert !button.is_none()
+        scene.input_with(mut s, .Focus { id: button }, draw_book_window, turn_along)
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, turn_along)
+        layout_along(mut s, mut scene)
+        assert s.books[0].detached.is_none() && s.net.progress.pending.is_none() && !s.flow.dirty
+        assert scene.focused() == along_play_button() && scene.rect_of(along_play_button()).is_some()
+        scene.close()
+    }
 }

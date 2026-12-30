@@ -403,7 +403,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         if s.online() && s.net.transfer.stage != .Closed {
             transfer_page(mut v, s, t, width)
         } else if s.current is .Some(i) {
-            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options, s.can_refresh_library(), s.flow, s.can_queue_text(s.books[i]) && s.net.progress.problem.is_empty(), s.net.companion) }
+            if s.panel == .None { opened(mut v, s, s.books[i], t, width) }
             else if s.panel == .Details && s.edit is .None { book_details(mut v, s, s.books[i], t, width) }
             else { book_panel(mut v, s, s.books[i], t, width) }
         } else if s.online() && (s.settings == .Profile || s.settings == .Defaults) {

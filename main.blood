@@ -34,6 +34,7 @@ enum Msg {
     StartAt { source: Mode }
     KeepPlace
     BrowseText { row: u64 }
+    Narrate { item: str, timing: str, row: u64 }
     Rejoin
     Follow { mode: str }
     SwitchDefault { mode: str }
@@ -181,6 +182,7 @@ struct State {
     next_list: u64 = 0
     options: Reading = Reading {}
     flow: ReadingFlow = ReadingFlow {}
+    along: ReadingFlow = ReadingFlow {}
     reading_tab: ReadingTab = .Contents
     whole_book: bool = false
     current: Option<u64> = .None

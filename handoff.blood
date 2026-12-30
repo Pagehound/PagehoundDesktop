@@ -38,7 +38,9 @@ fn State.receive_timing(mut s: State, code: i32, data: str) {
 }
 
 fn Book.follow_clock(mut b: Book) {
-    if b.timing.at(b.frame) is .Some(row) { b.narrated = row }
+    // A seek into a gap can cross several paragraphs in either direction.
+    // Keep the preceding passage in view. Only Timing.at may mark it as active.
+    b.narrated = if b.timing.prior(b.frame) is .Some(point) { point.row } else { 0 }
 }
 
 fn State.enter_mode(mut s: State, mode: Mode) {

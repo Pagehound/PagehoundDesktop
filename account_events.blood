@@ -303,7 +303,10 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if msg is .FinishText { s.finish_text(); return true }
-    if msg is .ScrollText { points } { s.scroll_text(points, s.net.edits.now); return true }
+    if msg is .ScrollText { points } {
+        if s.mode == .Along { s.scroll_along(points) } else { s.scroll_text(points, s.net.edits.now) }
+        return true
+    }
     if s.panel == .Reading && s.current is .Some(i) {
         if msg is .ReaderTab { tab } { s.reading_tab = tab; return true }
         if msg is .SearchBook { whole } {
@@ -313,6 +316,13 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             return true
         }
         if msg is .Passage { paragraph } && paragraph < s.books[i].positions.len() {
+            if s.mode == .Along {
+                if s.books[i].timing.id.is_empty() { return true }
+                s.panel = .None
+                s.query = ""
+                s.browse_along(paragraph)
+                return true
+            }
             s.mode = .Read
             s.panel = .None
             s.books[i].unmapped_paragraph = paragraph
@@ -330,11 +340,12 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         }
         return true
     }
-    if msg is .BrowseText { row } && s.current is .Some(i) && s.mode == .Along && s.panel == .None {
-        if row < s.books[i].text.len() { s.books[i].detached = .Some(row) }
+    if msg is .BrowseText { row } { s.browse_along(row); return true }
+    if msg is .Rejoin && s.along_index() is .Some(i) {
+        s.books[i].detached = .None
+        if !s.player.changed_recording() { cmds.focus(along_play_button()) }
         return true
     }
-    if msg is .Rejoin && s.current is .Some(i) { s.books[i].detached = .None; return true }
     if msg is .AlongBook {
         if s.panel == .Details { s.request_mode(.Along) }
         return true

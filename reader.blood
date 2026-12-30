@@ -57,22 +57,17 @@ fn reading_paragraph(b: Book) -> u64 {
 fn page_start(b: Book) -> u64 { reading_paragraph(b) / 2 * 2 }
 
 fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading) {
-    let synced = mode == .Along && !b.timing.id.is_empty()
-    let top = if synced { b.detached ?? b.narrated }
-        else if !b.positions.is_empty() { b.unmapped_paragraph } else { page_start(b) }
-    let first = top / 2 * 2
-    let following = synced && b.detached.is_none()
-    let matched = b.supports(.Along)
+    let top = page_start(b)
+    let first = top
     let marked: Option<u64> = if !options.marker { .None }
-        else if synced { b.timing.at(b.frame) }
-        else if matched && b.timing.id.is_empty() { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
+        else if b.supports(.Along) { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
     let selectable = mode == .Read
     let row = if selectable {
         v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     } else { ui.StyleId.none() }
     let body = v.style(reader_type(t, options))
     let body_group = v.open_col("passages", ui.Box { h: .Fill })
-    let key = if following { "following-$top" } else { "page-$top" }
+    let key = "page-$top"
     v.scroll(key, ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
         v.col("title", ui.Box { gap: 4.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             v.text("title", b.title, v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
@@ -95,22 +90,6 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading)
         }
     }
     v.end(move body_group)
-    if following {
-        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
-            match ev.kind {
-                .Wheel { dy, .. } => if dy != 0.0 { .Send(.BrowseText { row: top }) } else { .Pass }
-                _ => .Pass
-            }
-        }
-    }
-    if synced {
-        v.row("follow", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            if first >= 2 { action(mut v, t, "Previous", .BrowseText { row: first - 2 }) }
-            if b.detached.is_some() { action(mut v, t, "Rejoin audio", .Rejoin, true) }
-            else { v.text("number", "Page ${first / 2 + 1} of ${(b.text.len() + 1) / 2}", v.style(type_style(t.tint(0.72), 15.0))) }
-            if first + 2 < b.text.len() { action(mut v, t, "Next", .BrowseText { row: first + 2 }) }
-        }
-    }
     if mode == .Read {
         v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
             if top > 0 {
@@ -131,7 +110,9 @@ fn Book.show_modes(b: Book) -> bool {
     b.switchable || (b.supports(.Read) && b.supports(.Listen))
 }
 
-priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading, refresh: bool, flow: ReadingFlow, can_finish: bool, extra: CompanionArt) {
+priv fn opened(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let mode = s.mode
+    let refresh = s.can_refresh_library()
     let measure = std.num.min<f32>(width, if mode == .Listen { 1040.0 } else { 712.0 })
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
         if b.show_modes() { modes(mut v, t, b, mode, width) }
@@ -139,12 +120,15 @@ priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, 
             if !b.supports(mode) {
                 v.text("missing", "Can’t open this book. Check the original file.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {
-                listen(mut v, b, p, t, measure, refresh, extra)
+                listen(mut v, b, s.player, t, measure, refresh, s.net.companion)
+            } else if mode == .Along && !b.timing.id.is_empty() && !b.positions.is_empty() {
+                along_text(mut v, b, t, s.options, s.along, measure, s.can_narrate(b))
+                transport(mut v, b, s.player, t, measure, mode, refresh)
             } else if mode == .Read && !b.positions.is_empty() {
-                connected_text(mut v, b, t, options, flow, can_finish)
+                connected_text(mut v, b, t, s.options, s.flow, s.can_queue_text(b) && s.net.progress.problem.is_empty())
             } else {
-                prose(mut v, b, mode, t, options)
-                if mode == .Along { transport(mut v, b, p, t, measure, mode, refresh) }
+                prose(mut v, b, mode, t, s.options)
+                if mode == .Along { transport(mut v, b, s.player, t, measure, mode, refresh) }
             }
         }
     }

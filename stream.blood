@@ -420,7 +420,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         return false
     }
     if s.player.changed_recording() {
-        return msg is .Play || msg is .Skip || msg is .Seek || msg is .Scrub ||
+        return msg is .Play || msg is .Skip || msg is .Seek || msg is .Narrate || msg is .Scrub ||
             msg is .Speed || msg is .SpeedMenu || msg is .BookmarkTime
     }
     if msg is .Play {
@@ -451,7 +451,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         return true
     }
     // A pointer gesture owns the preview until release or cancellation.
-    if s.player.drag.is_some() && (msg is .Seek || msg is .Skip) { return true }
+    if s.player.drag.is_some() && (msg is .Seek || msg is .Narrate || msg is .Skip) { return true }
     let resume = s.player.playing
     if msg is .Skip || msg is .Scrub { kind: .Start, frame: _ } {
         s.sample_audio(false)
@@ -469,6 +469,13 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         resume = d.resume
         frame = if kind is .Cancel { d.origin } else { target }
         s.player.drag = .None
+    } else if msg is .Narrate { item, timing, row } {
+        if s.along_index() != .Some(i) || s.books[i].ebook != item || s.books[i].timing.id != timing ||
+            !s.can_narrate(s.books[i]) { return true }
+        let .Some(target) = s.books[i].paragraph_frame(row) else { return true }
+        frame = target
+        s.books[i].detached = .None
+        cmds.focus(along_play_button())
     } else if msg is .Seek { frame: target } { frame = target }
     else if msg is .Skip { forward } { frame = if forward { frame + 15 * RATE } else { frame - std.num.min(frame, 15 * RATE) } }
     else { return false }

@@ -54,6 +54,7 @@ fn State.return_audio(mut s: State) {
     s.expanded = false
     s.local.removing = false
     s.cancel_edit()
+    s.align_reader()
     if m.missing { s.check_missing(m.item.clone()) }
     s.queue_covers()
 }
@@ -70,8 +71,11 @@ fn State.player_navigation(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bo
         if i >= s.books.len() || s.books[i].duration == 0 || s.player.changed_recording() { return false }
         let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { return false }
         if s.player.drag.is_some() { let _ = s.stream_event(.Scrub { kind: .Cancel, frame: 0 }, mut cmds) }
-        s.audio_checkpoint()
-        s.device_checkpoint(true)
+        // Contents and Find are visual detours. Normal playback saves keep running.
+        if !(s.mode == .Along && msg is .Show { panel: .Reading }) {
+            s.audio_checkpoint()
+            s.device_checkpoint(true)
+        }
         s.player.speed_menu = .None
         if !note { s.player.saved = .None }
         s.net.from_book = false
@@ -101,6 +105,14 @@ fn State.player_navigation(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bo
         s.leave_book(msg, mut cmds)
         s.refresh_projection(owner)
         s.queue_covers()
+        return true
+    }
+    if same && s.audio_mode() == .Along && s.panel == .Reading && msg is .Passage { paragraph } {
+        if s.can_return_audio() && paragraph < s.books[owner].positions.len() && !s.books[owner].timing.id.is_empty() {
+            s.return_audio()
+            s.query = ""
+            s.browse_along(paragraph)
+        }
         return true
     }
     let back = same && (msg is .Show { panel: .None } ||

@@ -6,7 +6,7 @@ Pagehound keeps an ebook and its audiobook together under one cover. Sign in to 
 
 <p>
   <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="49%" alt="Home shows Night Mail, three other books in progress and six recently added books."></a>
-  <a href="docs/screenshots/read-along.png"><img src="docs/screenshots/read-along.png" width="49%" alt="Read Along with Paper & Ink’s dark colors. A line marks the current paragraph in The Sounding Line."></a>
+  <a href="docs/screenshots/read-along.png"><img src="docs/screenshots/read-along.png" width="49%" alt="Read Along follows the third paragraph of Night Mail while the audiobook plays."></a>
 </p>
 
 [Privacy policy](PRIVACY.md) · [Desktop feature status](docs/Parity.md)
@@ -45,7 +45,7 @@ Select your name in **Settings** to see storage and library totals or sign out o
 
 For books your server has matched, **Keep together** lets you turn a page and pick up the recording at that passage. Seek in **Listen** and the ebook moves with you. With **Ask me**, choose which saved place to start from. **Keep separate** disables Read Along for that book. Change this under **When switching formats** on the book page.
 
-In **Read Along**, the page follows the recording. Use **Previous** or **Next** to look around, then **Rejoin audio** to return to the narration. When a passage has no matching audio, Desktop keeps the last page in view and hides the marker.
+In **Read Along**, the text scrolls with the narration. Scroll on your own or use **Contents** or **Find** to look ahead while the recording plays. Choose **Rejoin audio** to follow along again. Select a matched paragraph to move the recording there. The marker disappears during gaps in the timing data.
 
 Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. Use the **15** arrows to skip back or ahead, or choose **1×** to change speed. A first jump deep into a variable-rate MP3 can take longer while the player indexes the recording.
 
@@ -81,7 +81,8 @@ Open either picker while an audiobook is playing. You can preview changes withou
 
 | Key | Action |
 | --- | --- |
-| ← / → | Turn pages in **Read** or skip one second when the playback slider has focus. |
+| ↑ / ↓ or Page Up / Page Down | Scroll by a line or a screen in **Read** and **Read Along**. |
+| ← / → | Go to the previous section or advance at the end of a section in **Read**. Skip one second when the playback slider has focus. |
 | Home / End | Jump to the start or end of the recording when the playback slider has focus. |
 | P | Play or pause in **Listen** and **Read Along**. |
 | Space | Select the focused paragraph or button, or toggle playback when neither has focus. |
