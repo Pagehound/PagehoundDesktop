@@ -343,13 +343,26 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
             v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 if s.return_point.is_some() { action(mut v, t, "Back", .PreviousBook) }
                 else { action(mut v, t, "All $page", .Group { id: "" }) }
-                for g in groups {
-                    if g.id == s.browser.group {
-                        v.text_box("name", g.name, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+                if section != .Authors {
+                    for g in groups {
+                        if g.id == s.browser.group {
+                            v.text_box("name", g.name, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+                        }
                     }
                 }
                 if inline_actions { list_actions(mut v, s, t) }
                 if share && width >= 540.0 { action(mut v, t, "Share series", msg.clone()) }
+            }
+            if section == .Authors {
+                let profile = s.net.author
+                if profile.owner.id == s.browser.group {
+                    let person = Group { id: profile.owner.id.clone(), name: profile.owner.name.clone(), portrait: profile.photo.clone() }
+                    author_heading(mut v, s.net, t, person, width, s.browser.offset == 0)
+                } else {
+                    for g in groups {
+                        if g.id == s.browser.group { author_heading(mut v, s.net, t, g, width, s.browser.offset == 0) }
+                    }
+                }
             }
             if share && width < 540.0 { action(mut v, t, "Share series", msg) }
         }
@@ -422,6 +435,31 @@ fn initial(name: str) -> str {
         return std.text.upper(first)
     }
     "?"
+}
+
+priv fn biography(mut v: ui.View<Msg>, p: AuthorProfile, t: Palette) {
+    let body = type_style(t.ink, 17.0, ui.FACE_USER + 1)
+    body.font.line_height = 26.0
+    if !p.expanded && !p.short.is_empty() { v.text_box("bio", p.short, .Fill, .Hug, v.style(body)) }
+    else { v.text_box("bio", p.text, .Fill, .Hug, v.style(body)) }
+    if !p.short.is_empty() { action(mut v, t, if p.expanded { "Less" } else { "More" }, .Synopsis) }
+}
+
+priv fn author_heading(mut v: ui.View<Msg>, c: Connection, t: Palette, g: Group, width: f32, first: bool) {
+    let compact = width < 520.0
+    let has_text = first && c.author.owner.id == g.id && !c.author.text.is_empty()
+    v.col("author", ui.Box { gap: 12.0, max_w: 800.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        v.row("byline", ui.Box { gap: if compact { 14.0 } else { 24.0 },
+            align: if has_text && !compact { .Start } else { .Center } }) { mut v =>
+            portrait(mut v, c, t, g, if compact { 56.0 } else { 88.0 })
+            v.col("credit", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text_box("name", g.name, .Fill, .Hug, v.style(type_style(t.ink, if compact { 24.0 } else { 30.0 }, ui.FACE_USER)))
+                v.describe_heading()
+                if has_text && !compact { biography(mut v, c.author, t) }
+            }
+        }
+        if has_text && compact { biography(mut v, c.author, t) }
+    }
 }
 
 priv fn portrait(mut v: ui.View<Msg>, c: Connection, t: Palette, g: Group, side: f32) {

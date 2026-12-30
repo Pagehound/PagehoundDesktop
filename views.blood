@@ -134,6 +134,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
         .Scope { value } => "scope-$value"
         .Filters => "toggle-filters"
         .Marker => "marker"
+        .Synopsis => "synopsis"
         _ => label.clone()
     }
     if (msg is .ConfirmUpload || msg is .ConfirmShare || msg is .ReviewFiles) &&

@@ -34,7 +34,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] BOOK-02 · [Related shelves](../related.blood) use directory order, starting after the current volume and wrapping. [Checks](../shelf_tests.blood) cover fractional volumes, distinct works, linked editions, scoped covers and Back. [Playback checks](../device_tests.blood) keep the compact player running across related books and credits.
 - [x] BROWSE-01 · [Home](../home.blood) shows Continue, In progress and Recently added. [Tests](../shelf_tests.blood) exercise both See all destinations, the latest active format, equivalent copies, delayed saves and keyboard navigation at 320–1220 points. Linux window checks covered device and disposable server libraries.
 - [ ] BROWSE-02 · Filter by authorized libraries and check totals against the server.
-- [ ] BROWSE-03 · Verify biographies and series order. Group covers load independently and Authors uses server portraits.
+- [x] BROWSE-03 · [Author tests](../author_tests.blood) cover scoped profiles, portrait changes, keyboard expansion and series order with fractional, equal and missing numbers. The [HTTPS test](../server_tests.blood) retrieves a biography and portrait from a disposable server. Linux window checks covered Authors, the book byline and returning from a book at 320–1380 points.
 - [ ] BROWSE-04 · Preserve jacket proportions in every view. Use a legible fallback for missing artwork.
 - [ ] BROWSE-05 · Match search folding and counts. Preserve filters, scroll and focus on Back and autosave.
 - [ ] CAT-02 · Refresh individual records and apply paginated changes atomically, including removals and expired snapshots.

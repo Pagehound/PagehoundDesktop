@@ -1,0 +1,206 @@
+namespace pagehound_desktop
+
+priv fn author_sample() -> State {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    s.net.account = .Some(Account { userId: "a", username: "reader", download: true, libraries: [
+        Person { id: "west", name: "West" }, Person { id: "east", name: "East" }] })
+    let text = edition("text", "epub", "voice")
+    let audio = edition("voice", "audio", "text")
+    text.library = "west"
+    audio.libraryId = "east"
+    text.contributors = [Person { id: "north", name: "Ellis North", portrait: "/v1/portraits/north" }]
+    audio.contributors = [Person { id: "other", name: "Ellis North", portrait: "/v1/portraits/other" }]
+    s.books = works(Catalog { items: [text, audio] })
+    s.net.job = .Idle
+    s.net.get_reading = false
+    s.net.usage = SessionUse {}
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    s.leave_book(.BrowseCredit { section: .Authors, id: "north" }, mut c)
+    s.queue_covers()
+    s.schedule()
+    move s
+}
+
+priv fn author_reply(text: str = "A writer.", id: str = "north", library: str = "west") -> str {
+    std.json.encode(AuthorReply { id: id.clone(), name: "Ellis North", libraryId: library.clone(), description: text.clone() })
+}
+
+test "an author credit loads its own profile and portrait before jackets" {
+    let s = author_sample()
+    assert s.browser.author_ids == ["other"] && s.net.job == .Biography
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.token == "first" && req.path == "/v1/authors/north" && req.limit == 262144
+    reply(mut s, 200, author_reply("<p>East &amp; West</p><script>hidden()</script><p>Paris</p>"))
+    assert s.net.author.text == "East & West\nParis"
+    s.browser.order = .Recent
+    s.queue_covers()
+    s.schedule()
+    assert s.net.job == .Cover && s.net.target == .Portrait { id: "north" }
+    assert s.request_for() is .Some(p) && p.path == "/v1/portraits/north"
+    s.set_scope("id:east")
+    assert s.net.author.text.is_empty() && s.browser.group.is_empty()
+    s.browser.group = "north"
+    s.queue_covers()
+    assert s.net.author.owner.id.is_empty()
+    s.browser.group = "other"
+    s.queue_covers()
+    s.schedule()
+    assert s.net.job == .Biography && s.net.author.owner.library == "east"
+    reply(mut s, 200, author_reply())
+    assert s.net.author.text.is_empty()
+}
+
+test "late, missing and malformed profiles stay out of other author pages" {
+    for body in [author_reply("wrong", "other"), author_reply("wrong", "north", "east"), "{}", ""] {
+        let s = author_sample()
+        reply(mut s, 200, body)
+        assert s.net.author.text.is_empty() && s.net.notice.is_empty() && !s.net.author.pending
+        s.queue_covers()
+        assert !s.net.author.pending
+    }
+    for status in [404i32, 410, 503, -1] {
+        let s = author_sample()
+        reply(mut s, status)
+        s.queue_covers()
+        s.schedule()
+        assert s.net.job == .Cover && s.net.author.text.is_empty() && s.net.notice.is_empty()
+    }
+    let s = author_sample()
+    s.browser.group = "other"
+    reply(mut s, 200, author_reply())
+    assert s.net.author.text.is_empty()
+    s.browser.group = "name:ellis north"
+    s.queue_covers()
+    assert s.net.author.owner.id.is_empty() && !s.net.author.pending
+    s.browser.group = "north"
+    s.net.account = .Some(Account { userId: "a", username: "reader", download: false, libraries: [] })
+    s.queue_covers()
+    assert s.net.author.owner.id.is_empty() && !s.net.author.pending
+}
+
+test "leaving author details cancels the request or its deferred retry" {
+    let s = author_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.net.request = 91
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    assert s.net.request == 0 && s.net.job == .Idle && s.net.author.owner.id.is_empty()
+    let renewing = author_sample()
+    reply(mut renewing, 401)
+    assert renewing.net.job == .Renew && renewing.net.retry == .Biography
+    renewing.browser = Browser {}
+    renewing.queue_covers()
+    assert renewing.net.job == .Renew && renewing.net.retry == .NoResume
+    let denied = author_sample()
+    reply(mut denied, 403)
+    assert denied.books.is_empty() && !denied.net.notice.is_empty() && denied.net.author.owner.id.is_empty()
+}
+
+test "biographies are native text with a character safe preview" {
+    assert description_text("1 < 2 &amp; 4 > 3") == "1 < 2 & 4 > 3"
+    assert description_text("<center>Praise</center>") == "Praise"
+    assert description_text("<center>Praise</center> x <y") == "Praise x <y"
+    assert description_text("<p>One</p><p>Dear <Name></p>") == "One\nDear <Name>"
+    assert description_text("Dear <Name>") == "Dear <Name>"
+    assert description_text("Dear <Name>, x <y") == "Dear <Name>, x <y"
+    assert description_text("<P>Dear <Name>, x <y") == "Dear <Name>, x <y"
+    assert description_text("if x <y it's true > false") == "if x <y it's true > false"
+    assert description_text("Born <1950, wrote > 40 novels") == "Born <1950, wrote > 40 novels"
+    assert description_text("<p class=author>Tea &amp; coffee</p>") == "Tea & coffee"
+    assert description_text("Born <1950 &amp; raised in Québec.") == "Born <1950 & raised in Québec."
+    assert description_text("&lt;p&gt;Été &amp; hiver&lt;/p&gt;") == "Été & hiver"
+    assert short_description("Ω李ø", 2) == "Ω李…" && short_description("Ω李", 2).is_empty()
+}
+
+priv fn expand_author(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Audio } {
+    assert msg is .Synopsis
+    on(mut s, move msg, mut cmds)
+    move cmds
+}
+
+test "a long biography expands and collapses by keyboard without losing focus" {
+    provide { std.sys.Host, Audio } {
+        for width in [320.0f32, 1080.0] {
+            let s = author_sample()
+            reply(mut s, 200, author_reply(std.text.repeat("An account of the valley. ", 14)))
+            let scene = ui.Scene.new<Msg>(width, 880.0)
+            let shell = ui.FakeShell {}
+            let button = ui.Id.none()
+            for expected in ["More", "Less"] {
+                scene.invalidate()
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let found = false
+                for node in nodes {
+                    let start = node.label_at.to_u64()
+                    let label = names[start..start + node.label_len.to_u64()].to_str()?
+                    if label != expected { continue }
+                    found = true
+                    assert node.x >= 0.0 && node.x + node.w <= width + 0.1 && node.h >= 44.0
+                    if button.is_none() {
+                        button = ui.Id { bits: node.id }
+                        scene.input_with(mut s, .Focus { id: button }, draw_book_window, expand_author)
+                    } else { assert button.bits == node.id && scene.focused() == button }
+                }
+                assert found
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, expand_author)
+                assert s.net.author.expanded == (expected == "More")
+            }
+            scene.close()
+        }
+    }
+}
+
+test "series order breaks equal numbers by title and leaves unnumbered books last" {
+    let items: Vec<Edition> = []
+    for title in ["Last", "Zebra", "Alpha", "Middle", "Start"] {
+        let ed = edition(title, "epub", "")
+        ed.title = title.clone()
+        let number = if title == "Last" { "" } else if title == "Start" { "2" } else if title == "Middle" { "2.5" } else { "10" }
+        ed.seriesList = [Series { id: "valley", name: "Valley", number }]
+        items.push(move ed)
+    }
+    let s = State { books: works(Catalog { items }), browser: Browser { section: .Series, group: "valley" } }
+    let groups = directory(s)
+    assert groups.len() == 1 && sorted_books(s, groups[0]) == [4u64, 3, 2, 1, 0]
+}
+
+test "the profile can remove cached art and restore a previously missing portrait" {
+    let s = author_sample()
+    let pic = Picture.Portrait { id: "north" }
+    let face = ui.ImageId { raw: 17 }
+    s.net.portraits.push(Face { id: "north", texture: face })
+    let key = s.art_key(pic)
+    assert !key.is_empty()
+    s.net.lookup.push(pic.clone())
+    let profile = AuthorReply { id: "north", name: "Ellis North", libraryId: "west", description: "", portrait: .Some("") }
+    reply(mut s, 200, std.json.encode(profile))
+    assert s.net.author.photo.is_empty() && s.net.release.contains(face) && s.net.face("north").is_none()
+    assert s.net.remove_art.contains(key) && !s.net.covers.contains(pic) && !s.net.lookup.contains(pic)
+    assert s.net.absent.contains("/v1/portraits/north")
+    s.browser.group = ""
+    s.queue_covers()
+    s.browser.group = "north"
+    s.queue_covers()
+    assert !s.net.covers.contains(pic)
+    s.schedule()
+    profile.portrait = .Some("/v1/portraits/north")
+    reply(mut s, 200, std.json.encode(profile))
+    assert s.net.covers.contains(pic) && !s.net.absent.contains("/v1/portraits/north")
+}
+
+test "Back preserves a loaded biography and its expanded state until the author changes" {
+    let s = author_sample()
+    let c = ui.Cmds.new<Msg>()
+    reply(mut s, 200, author_reply(std.text.repeat("A railway journey. ", 24)))
+    s.net.author.expanded = true
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    s.leave_book(.Shelf, mut c)
+    s.queue_covers()
+    assert s.net.author.expanded && !s.net.author.text.is_empty() && !s.net.author.pending
+    s.browser.group = "other"
+    s.queue_covers()
+    assert !s.net.author.expanded && s.net.author.text.is_empty() && s.net.author.pending
+}

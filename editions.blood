@@ -130,8 +130,28 @@ fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
     }
 }
 
+// A stray comparison or a placeholder like <Name> is ordinary text.
+priv fn description_element(tag: str) -> bool {
+    match tag {
+        "a" | "abbr" | "acronym" | "address" | "applet" | "area" | "article" | "aside" | "audio" | "b" | "base" |
+        "basefont" | "bdi" | "bdo" | "big" | "blink" | "blockquote" | "body" | "br" | "button" | "canvas" |
+        "caption" | "center" | "cite" | "code" | "col" | "colgroup" | "data" | "datalist" | "dd" | "del" |
+        "details" | "dfn" | "dialog" | "dir" | "div" | "dl" | "dt" | "em" | "embed" | "fieldset" | "figcaption" |
+        "figure" | "font" | "footer" | "form" | "frame" | "frameset" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" |
+        "head" | "header" | "hgroup" | "hr" | "html" | "i" | "iframe" | "img" | "input" | "ins" | "kbd" |
+        "keygen" | "label" | "legend" | "li" | "link" | "main" | "map" | "mark" | "marquee" | "menu" | "meta" |
+        "meter" | "nav" | "nobr" | "noembed" | "noframes" | "noscript" | "object" | "ol" | "optgroup" |
+        "option" | "output" | "p" | "param" | "picture" | "plaintext" | "pre" | "progress" | "q" | "rb" | "rp" |
+        "rt" | "rtc" | "ruby" | "s" | "samp" | "script" | "search" | "section" | "select" | "selectedcontent" |
+        "slot" | "small" | "source" | "span" | "strike" | "strong" | "style" | "sub" | "summary" | "sup" |
+        "svg" | "table" | "tbody" | "td" | "template" | "textarea" | "tfoot" | "th" | "thead" | "time" |
+        "title" | "tr" | "track" | "tt" | "u" | "ul" | "var" | "video" | "wbr" | "xmp" => true
+        _ => false
+    }
+}
+
 // Extract native text only. Never render provider markup or resolve URLs.
-priv fn fragment(raw: str) -> str fails { xml.Error } {
+priv fn fragment(raw: str, decoded: bool = false) -> str fails { xml.Error } {
     let scan = xml.Scanner.new()
     scan.try_push(std.bytes.of_str(raw))?
     scan.finish()
@@ -144,7 +164,8 @@ priv fn fragment(raw: str) -> str fails { xml.Error } {
         if token.kind == .Text && hidden.is_empty() {
             if split && !text.is_empty() { text.push("\n") }
             split = false
-            text.push(html.decode_entities(token.content(buf).to_str() ?? ""))
+            let part = token.content(buf).to_str() ?? ""
+            if decoded { text.push(part) } else { text.push(html.decode_entities(part)) }
         } else if token.kind == .StartTag || token.kind == .EndTag || token.kind == .EmptyTag {
             let tag = std.text.ascii_lower_str(token.local(buf).to_str() ?? "")
             if !hidden.is_empty() {
@@ -152,19 +173,88 @@ priv fn fragment(raw: str) -> str fails { xml.Error } {
             } else if token.kind == .StartTag && (tag == "script" || tag == "style" || tag == "head" || tag == "template") {
                 hidden = tag.clone()
             } else if tag == "p" || tag == "br" || tag == "div" || tag == "li" { split = true }
+            else if token.attr_count == 0 && !description_element(tag) {
+                if split && !text.is_empty() { text.push("\n") }
+                split = false
+                text.push(raw[token.start..token.end])
+            }
         }
     }
     text.trim()
 }
 
+// Some providers send HTML attributes without quotes, or comparisons that
+// are not tags. On XML failure, keep the text and discard tag attributes.
+// The result is always drawn as text, never evaluated as markup.
+priv fn readable_fragment(raw: str, decoded: bool = false) -> str {
+    if (try fragment(raw, decoded)) is .Ok(text) { return move text }
+    let bytes = std.bytes.of_str(raw)
+    let out = ""
+    let hidden = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] != 60 { i += 1; continue }
+        let close = i + 1 < bytes.len() && bytes[i + 1] == 47
+        let name = i + (if close { 2u64 } else { 1 })
+        let j = name
+        while j < bytes.len() && ((bytes[j] >= 65 && bytes[j] <= 90) || (bytes[j] >= 97 && bytes[j] <= 122)) { j += 1 }
+        if j == name { i += 1; continue }
+        while j < bytes.len() && bytes[j] >= 48 && bytes[j] <= 57 { j += 1 }
+        let tag = std.text.ascii_lower_str(raw[name..j].clone())
+        if !description_element(tag) { i = j; continue }
+        let quote: u8 = 0
+        while j < bytes.len() {
+            let ch = bytes[j]
+            if quote != 0 { if ch == quote { quote = 0 } }
+            else if (ch == 34 || ch == 39) && bytes[j - 1] == 61 { quote = ch }
+            else if ch == 62 || ch == 60 { break }
+            j += 1
+        }
+        if hidden.is_empty() {
+            out.push(raw[start..i])
+            if !close && (tag == "script" || tag == "style" || tag == "head" || tag == "template") {
+                hidden = tag.clone()
+            } else if (tag == "p" || tag == "br" || tag == "div" || tag == "li") && !out.ends_with("\n") {
+                out.push("\n")
+            }
+        } else if close && tag == hidden { hidden = "" }
+        if j < bytes.len() && bytes[j] == 62 { j += 1 }
+        start = j
+        i = j
+    }
+    if hidden.is_empty() { out.push(raw[start..raw.len()]) }
+    if decoded { out.trim() } else { html.decode_entities(out).trim() }
+}
+
+fn description_text(raw: str) -> str {
+    let source = raw.trim().replace("&nbsp;", " ")
+    if source.contains("<") && source.contains(">") { return readable_fragment(source) }
+    let plain = html.decode_entities(source).trim()
+    if plain != source && plain.contains("<") && plain.contains(">") {
+        let lower = std.text.ascii_lower_str(plain)
+        if lower.contains("</") || lower.contains("<br>") || lower.contains("<br/") || lower.contains("<br ") {
+            return readable_fragment(plain, true)
+        }
+    }
+    move plain
+}
+
 fn synopsis(b: Book) -> str {
     for ed in b.editions {
-        let raw = ed.description.trim()
-        if raw.is_empty() { continue }
-        let source = raw.replace("&nbsp;", " ")
-        let text = if source.contains("<") { fragment(source) ?? "" }
-            else { html.decode_entities(source) }
+        let text = description_text(ed.description)
         if !text.is_empty() { return move text }
+    }
+    ""
+}
+
+fn short_description(text: str, limit: u64) -> str {
+    let count: u64 = 0
+    let preview = ""
+    for ch in text.chars() {
+        if count == limit { return "${preview.trim()}…" }
+        std.text.push_char(mut preview, ch)
+        count += 1
     }
     ""
 }
@@ -181,17 +271,9 @@ priv fn fact(mut v: ui.View<Msg>, label: str, value: str, t: Palette, width: f32
 priv fn metadata(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let text = synopsis(b)
     if !text.is_empty() {
-        let long = std.text.char_count(text) > 380
-        let preview = ""
-        if long && !s.expanded {
-            let count: u64 = 0
-            for ch in text.chars() {
-                if count == 380 { break }
-                std.text.push_char(mut preview, ch)
-                count += 1
-            }
-            preview.push("…")
-        } else { preview = text.clone() }
+        let short = short_description(text, 380)
+        let long = !short.is_empty()
+        let preview = if long && !s.expanded { short.clone() } else { text.clone() }
         v.col("description", ui.Box { gap: 4.0, max_w: 800.0 }) { mut v =>
             let body = type_style(t.ink, 18.0, ui.FACE_USER + 1)
             body.font.line_height = 30.0

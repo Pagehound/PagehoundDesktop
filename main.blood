@@ -307,6 +307,11 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .Draft { text } => s.draft = text.clone()
         .Save => s.save_edit()
         .Cancel => s.cancel_edit()
+        .Synopsis => {
+            if s.current.is_some() && s.panel == .Details { s.expanded = !s.expanded }
+            else if s.current.is_none() && s.browser.section == .Authors && !s.net.author.short.is_empty() &&
+                s.net.author.owner.id == s.browser.group { s.net.author.expanded = !s.net.author.expanded }
+        }
         .FilterBy { value } => s.filter = value
         .SeeAll { active } => {
             s.browser = Browser { rows: s.browser.rows, scope: s.browser.scope.clone(),
@@ -364,7 +369,6 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         _ => {
             let .Some(i) = s.current else { return }
             match msg {
-                .Synopsis => { if s.panel == .Details { s.expanded = !s.expanded } }
                 .Select { mode } => {
                     if (s.panel == .None || s.panel == .Details) && s.books[i].supports(mode) {
                         s.inspecting = false

@@ -60,6 +60,10 @@ try:
         db.execute("""INSERT INTO portrait_edits(library,name,photo,revision,updated)
                       SELECT DISTINCT library,name,?,1,1 FROM bylines WHERE name='Ellis North'""",
                    ((root / "portrait.jpg").read_bytes(),))
+        db.execute("""INSERT INTO profiles(library,name,biography)
+                      SELECT DISTINCT library,name,? FROM bylines WHERE name='Ellis North'""",
+                   ("<p>Ellis North writes about small towns &amp; the railways that connect them.</p>"
+                    "<p>Night Mail began with a winter journey through the mountains.</p>",))
         db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
                       VALUES(?,?,?,?,'align','ready',0,0,?,100)""",
                    (job, session["userId"], audio["id"], ebook["id"], int(time.time() * 1000)))

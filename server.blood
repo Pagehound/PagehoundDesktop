@@ -111,6 +111,11 @@ fn State.request_for(s: State) -> Option<Request> {
             if path.is_empty() { return .None }
             .Some(Request { path, token: bearer.clone(), limit: 4194304 })
         }
+        .Biography => {
+            let owner = c.author.owner
+            if owner.id.is_empty() || owner != s.selected_author() { return .None }
+            .Some(Request { path: "/v1/authors/${owner.id}", token: bearer.clone(), limit: 262144, timeout_ms: 6000 })
+        }
         .Cover => {
             let path = s.picture_path(c.target)
             if path.is_empty() { return .None }
@@ -174,6 +179,9 @@ fn State.schedule(mut s: State) {
         s.net.job = .Appearance
     } else if s.net.next_review_cover() {
         s.net.job = .ShareCover
+    } else if s.net.author.pending {
+        s.net.author.pending = false
+        s.net.job = .Biography
     } else if s.net.lookup.is_empty() && !s.net.covers.is_empty() {
         s.net.target = s.net.covers.pop() ?? .None
         s.net.job = .Cover
@@ -401,6 +409,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
             if work_job(job) { s.work_result(job, -1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
+            if job == .Biography { return }
             if job == .Cover { s.net.covers.clear(); return }
             if job == .ShareCover { s.net.review_next += 1; return }
             if job == .CheckMedia { s.clear_remote(false); s.network_error("Refresh your library to check access."); return }
@@ -451,7 +460,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
     }
     if job == .Ebook && code == 404 && s.current is .Some(i) { s.check_missing(s.books[i].ebook.clone()); return }
     let protected = job == .CheckFollow || job == .CheckDecisions || edit_job(job) || checks_position(job) || job == .Ebook || job == .SavePlace
-    if (protected && (code == 403 || code == 404)) || ((job == .Cover || job == .LoadTiming) && code == 403) {
+    if (protected && (code == 403 || code == 404)) || ((job == .Cover || job == .Biography || job == .LoadTiming) && code == 403) {
         s.clear_remote()
         s.settings = .Appearance
         s.network_error("Access changed. Refresh the library to check your permissions.")
@@ -487,6 +496,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         }
         return
     }
+    if job == .Biography { s.receive_author(code, bytes.to_str() ?? ""); return }
     if job == .LoadTiming { s.receive_timing(code, bytes.to_str() ?? ""); return }
     if job == .ShareCover {
         if code == 200 && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) {
@@ -498,7 +508,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
     }
     if job == .Cover {
         if code == 200 { s.net.image_target = s.net.target.clone(); s.net.image = move bytes }
-        else if code == 404 || code == 410 { s.missing_picture() }
+        else if code == 404 || code == 410 { s.missing_picture(s.net.target.clone()) }
         return
     }
     if job == .Catalog && code == 410 { s.restart_snapshot(); return }

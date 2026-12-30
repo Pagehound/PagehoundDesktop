@@ -54,7 +54,7 @@ Select **Library** or press **Esc** to browse while you listen. Click the title 
 ### Browse the library
 
 - Choose **Refresh** beside the search field to get the latest books and artwork from your server.
-- Open **Authors** for portraits or **Series** for books in order. **Genres** and **Collections** show covers as you browse.
+- Open **Authors** or select an author’s name on a book to see their portrait, biography and books. Open **Series** to see books in order. **Genres** and **Collections** show covers as you browse.
 - **Filters → Read Along** finds books with both editions. Synchronized playback requires a matching timing map.
 
 ### Read and listen offline

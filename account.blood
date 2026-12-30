@@ -42,7 +42,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
@@ -119,6 +119,7 @@ struct Connection {
     save: Option<LookChange> = .None
     covers: Vec<Picture> = []
     lookup: Vec<Picture> = []
+    author: AuthorProfile = AuthorProfile {}
     portraits: Vec<Face> = []
     companion: CompanionArt = CompanionArt {}
     stale: std.Set<str> = std.Set.new<str>()
@@ -213,6 +214,7 @@ fn cover_path(b: Book) -> str {
 fn State.clear_remote(mut s: State, purge: bool = true) {
     s.clear_fans()
     s.net.drop_companion()
+    s.net.clear_author()
     s.flow = ReadingFlow {}
     s.along = ReadingFlow {}
     s.mini = .None

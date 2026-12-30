@@ -330,7 +330,15 @@ test "disposable Pagehound HTTPS server" {
         assert s.net.image_target is .Portrait
         let .Some(photo) = thumbnail(s.net.image, true) else { assert false; return }
         assert photo.w == 64 && photo.h == 64
+        let .Portrait { id: author } = s.net.image_target.clone() else { assert false; return }
+        s.browser.group = author.clone()
+        s.queue_covers()
+        exchange(mut s)
+        assert s.net.author.owner.id == author && s.net.author.photo == author
+        assert s.net.author.text == "Ellis North writes about small towns & the railways that connect them.\nNight Mail began with a winter journey through the mountains."
         s.browser = Browser {}
+        s.queue_covers()
+        assert s.net.author.text.is_empty()
         s.net.image.clear()
         check_range_recovery()
         assert s.net.password == "" && s.net.look_supported && !s.appearance.revision.is_empty()

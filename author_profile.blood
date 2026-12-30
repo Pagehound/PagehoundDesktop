@@ -1,0 +1,95 @@
+namespace pagehound_desktop
+
+// A credit can combine editions from different libraries. Only the exact
+// contributor chosen by the reader owns this portrait and biography.
+@derive(Eq)
+struct AuthorKey {
+    id: str = ""
+    library: str = ""
+    name: str = ""
+    portrait: str = ""
+}
+
+struct AuthorProfile {
+    owner: AuthorKey = AuthorKey {}
+    pending: bool = false
+    photo: str = ""
+    text: str = ""
+    short: str = ""
+    expanded: bool = false
+}
+
+@derive(std.Json)
+struct AuthorReply { id: str, libraryId: str, name: str, description: str, portrait: Option<str> = .None }
+
+priv fn credit_owner(books: Vec<Book>, id: str, account: Account) -> AuthorKey {
+    for b in books {
+        for ed in b.editions {
+            for p in ed.contributors {
+                if p.id != id || p.name.trim().is_empty() { continue }
+                let library = ed.library_id()
+                if !safe_item(library) || account.library_name(library).is_empty() { return AuthorKey {} }
+                return AuthorKey { id: id.clone(), library, name: p.name.trim(),
+                    portrait: if p.portrait == "/v1/portraits/$id" { id.clone() } else { "" } }
+            }
+        }
+    }
+    AuthorKey {}
+}
+
+fn State.selected_author(s: State) -> AuthorKey {
+    if !s.online() || s.current.is_some() || s.settings != .Closed || s.browser.section != .Authors ||
+        !safe_item(s.browser.group) || s.browser.group.starts_with("name:") { return AuthorKey {} }
+    let .Some(a) = s.net.account else { return AuthorKey {} }
+    if s.projecting() { return credit_owner(s.net.shelf, s.browser.group, a) }
+    if !s.browser.scope.is_empty() { return AuthorKey {} }
+    credit_owner(s.books, s.browser.group, a)
+}
+
+// The dispatch loop drops the old request handle. Never cancel a token
+// rotation, just prevent it from retrying a profile the reader has left.
+fn Connection.clear_author(mut c: Connection) {
+    if c.job == .Biography { c.request = 0; c.job = .Idle; c.retry = .Idle }
+    if c.retry == .Biography { c.retry = .NoResume }
+    c.author = AuthorProfile {}
+}
+
+fn State.select_author(mut s: State) {
+    // A visit to a book or Settings can temporarily cover the shelf.
+    // Preserve a settled profile and its disclosure on return.
+    if (s.current.is_some() || s.settings != .Closed) && s.online() && s.browser.section == .Authors &&
+        s.browser.group == s.net.author.owner.id && !s.net.author.pending &&
+        s.net.job != .Biography && s.net.retry != .Biography { return }
+    let key = s.selected_author()
+    if key == s.net.author.owner { return }
+    s.net.clear_author()
+    if !key.id.is_empty() { s.net.author = AuthorProfile { photo: key.portrait.clone(), owner: move key, pending: true } }
+}
+
+fn State.receive_author(mut s: State, code: i32, data: str) {
+    let owner = s.net.author.owner
+    if code != 200 || data.len() > 262144 || owner.id.is_empty() || s.selected_author() != owner { return }
+    let .Ok(profile) = try std.json.decode<AuthorReply>(data) else { return }
+    if profile.id != owner.id || profile.libraryId != owner.library || profile.name.trim() != owner.name { return }
+    // The catalog advertises a route even if the photo was removed.
+    // Rebuild the queues on a change so no disk hit can restore stale art.
+    if profile.portrait is .Some(path) {
+        let id = owner.id.clone()
+        if path.is_empty() {
+            s.missing_picture(.Portrait { id })
+            s.net.author.photo = ""
+            s.queue_covers()
+        } else if path == "/v1/portraits/$id" {
+            let missing = s.net.absent.contains(path)
+            let _ = s.net.absent.remove(path)
+            if missing || s.net.author.photo != id {
+                s.net.author.photo = move id
+                s.queue_covers()
+            }
+        }
+    }
+    let text = description_text(profile.description)
+    let short = short_description(text, 280)
+    s.net.author.short = move short
+    s.net.author.text = move text
+}

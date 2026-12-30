@@ -7,7 +7,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Area | Available in Desktop | Still needed |
 | --- | --- | --- |
 | Home and library | Continue the latest unfinished edition, browse other active and recently added books, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Large-library scrolling and incremental refresh |
-| Authors, series and genres | Show server portraits and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes | Biographies |
+| Authors, series and genres | Show server portraits, biographies and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes | Find and change portraits with permission |
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, rate a finished book, dismiss the prompt, set and clear stars | Bulk membership changes |
 | Reading | Open supported EPUBs, browse contents, search paragraphs, choose type and size, show or hide the marker | Images, richer layout, spacing and measure |
 | Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing, browse with a compact player | System controls |
@@ -22,6 +22,8 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 [Home](../home.blood) follows the last unfinished edition. A finished ebook can still have an audiobook in progress. **See all** beside **In progress** opens this same set in recency order. The ordinary **Finished** filter counts the whole book. **Recently added** shows six unstarted books, or the twelve newest books of any status when nothing is in progress. Its **See all** opens the full library by date added.
 
 [Related books](../related.blood) use the selected library, including for cover requests. Series start with the next volume, then wrap. A book already shown in the series stays out of the author row. When there are fewer than two rows, Desktop also checks genres. With no match it shows other library titles. **Back** or Escape retraces the books you opened. **Library** goes directly to the shelf.
+
+[Author profiles](../author_profile.blood) use the contributor ID from the selected library. Two editions may credit the same name in different libraries. Their books can appear together, but the portrait and biography both come from the selected ID. Desktop displays the biography as plain text on the first page. Opening a book and returning preserves an expanded biography. When the server removes a photo, Desktop drops its cached copy.
 
 [Native tests](../shelf_tests.blood) cover scope, links, progress receipts and accessible targets. Desktop uses the places the server supplies. Web’s hidden listening state is absent from the native catalog.
 
@@ -54,7 +56,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | Native v1 API | Desktop today | Next test or implementation |
 | --- | --- | --- |
 | `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, credential-store restore, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Offline server access |
-| `catalog`, `covers` | Full refresh, complete pages, account and grant checks, authenticated artwork, search, filters and groups | Incremental changes, author profiles and larger libraries |
+| `catalog`, `covers`, `authors`, `portraits` | Full refresh, complete pages, account and grant checks, authenticated artwork, search, filters and groups | Incremental changes and larger libraries |
 | `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Keyboard scrolling for longer server theme lists |
 | `files` | Download permitted EPUBs into memory, verify the scanner digest, read and search by section, follow the table of contents | Larger EPUBs, inline images and section-level recovery |
 | `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with the bundled decoder | Device controls and offline playback |

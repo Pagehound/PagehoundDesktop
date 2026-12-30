@@ -46,7 +46,8 @@ fn State.picture_path(s: State, target: Picture) -> str {
         index < s.books.len() && s.net.visible.contains(index) && !item.is_empty() && s.books[index].companion_item() == item {
         return "/v1/covers/$item"
     }
-    if target is .Portrait { id } && safe_item(id) && s.browser.section == .Authors {
+    if target is .Portrait { id } && safe_item(id) && s.browser.section == .Authors && s.current.is_none() &&
+        (s.browser.group.is_empty() || s.browser.group == id) {
         return "/v1/portraits/$id"
     }
     ""
@@ -115,8 +116,16 @@ fn State.queue_covers(mut s: State) {
     }
 }
 
+fn State.queue_portrait(mut s: State, id: str) {
+    let path = "/v1/portraits/$id"
+    if !id.is_empty() && (s.net.face(id).is_none() || s.net.stale.contains(path)) && !s.net.absent.contains(path) {
+        s.net.covers.push(.Portrait { id: id.clone() })
+    }
+}
+
 priv fn State.request_covers(mut s: State) {
     s.invalidate_cover()
+    s.select_author()
     if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
     if s.current is .Some(i) {
         s.queue_jacket(i)
@@ -137,6 +146,8 @@ priv fn State.request_covers(mut s: State) {
         for j in s.home.recent { visible.push(j) }
         for j in visible { s.queue_jacket(j) }
     } else {
+        let person = s.net.author.photo.clone()
+        if !person.is_empty() { s.queue_portrait(person) }
         let groups = directory(s)
         let rows = s.rows_for(groups)
         if s.browser.directory_view() {
@@ -146,10 +157,7 @@ priv fn State.request_covers(mut s: State) {
             for j in first..last {
                 let g = groups[rows[j]]
                 if s.browser.section == .Authors {
-                    let id = g.portrait.clone()
-                    if !id.is_empty() && (s.net.face(id).is_none() || s.net.stale.contains("/v1/portraits/$id")) && !s.net.absent.contains("/v1/portraits/$id") {
-                        s.net.covers.push(.Portrait { id })
-                    }
+                    s.queue_portrait(g.portrait)
                 } else {
                     let members = fan_members(s, g)
                     if stacks.contains(members) { continue }
@@ -176,13 +184,13 @@ priv fn State.request_covers(mut s: State) {
     }
 }
 
-fn State.missing_picture(mut s: State) {
-    let path = s.picture_path(s.net.target)
+fn State.missing_picture(mut s: State, target: Picture) {
+    let path = s.picture_path(target)
     if path.is_empty() { return }
-    let key = s.art_key(s.net.target)
+    let key = s.art_key(target)
     if !key.is_empty() { s.net.remove_art.push(key) }
     let _ = s.net.absent.insert(path)
-    if s.net.target is .Portrait { id } {
+    if target is .Portrait { id } {
         for i in 0..s.net.portraits.len() {
             if s.net.portraits[i].id == id {
                 s.net.release.push(s.net.portraits[i].texture)
@@ -190,9 +198,9 @@ fn State.missing_picture(mut s: State) {
                 break
             }
         }
-    } else if s.net.target is .Companion {
+    } else if target is .Companion {
         s.net.drop_companion()
-    } else if s.net.target is .Jacket { index } {
+    } else if target is .Jacket { index } {
         let old = if s.projected_jacket(index) { std.mem.replace(mut s.net.shelf[index].cover, ui.ImageId.none()) }
             else { std.mem.replace(mut s.books[index].cover, ui.ImageId.none()) }
         if !old.is_none() { s.net.release.push(old) }
