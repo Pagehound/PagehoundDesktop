@@ -74,7 +74,9 @@ fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
     let c = s.net
     if s.online() && !c.catalog_ready && !c.loading() && !c.reload && !c.conflict { action(mut v, t, "Retry", .Reload, true) }
     if !s.online() {
-        action(mut v, t, "Sign in to Pagehound", .Settings { screen: .Account }, true)
+        if !s.login.marker.is_empty() && !s.login.failed {
+            action(mut v, t, "Server library", .RestoreLogin, true)
+        } else { action(mut v, t, "Sign in to Pagehound", .Settings { screen: .Account }, true) }
         return
     }
     v.col("account", ui.Box { gap: 2.0 }) { mut v =>
@@ -91,6 +93,7 @@ fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
         if c.catalog_ready {
             if !c.no_reading || c.managed_settings() { settings_link(mut v, t, "defaults", "Reading and listening", .Narration, .Defaults) }
             settings_link(mut v, t, "activity", "Activity", .Activity, .Jobs)
+            if s.may_switch() { action(mut v, t, "On this device", .LocalLibrary) }
         }
     }
 

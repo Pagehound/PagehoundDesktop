@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 dst=$2/audio-source
-mkdir -p "$dst/release"
-cp "$1/FFmpeg-LICENSE.txt" .blood/release/downloads/ffmpeg-8.1.4.tar.xz stream.c tools/audio-library tools/build-audio "$dst/"
-cp tools/release/common.sh "$dst/release/"
+mkdir -p "$dst/tools/release"
+cp "$1/FFmpeg-LICENSE.txt" .blood/release/downloads/ffmpeg-8.1.4.tar.xz stream.c package.blood "$dst/"
+cp tools/audio-library tools/build-audio "$dst/tools/"
+cp tools/release/common.sh "$dst/tools/release/"

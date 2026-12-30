@@ -3,10 +3,11 @@ set -euo pipefail
 image=$(realpath "$1")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+folder="$PWD/fixtures/audio"
 cd "$tmp"
 "$image" --appimage-extract > /dev/null
 app="$tmp/squashfs-root"
-test -f "$app/fixtures/catalog.json"
+test -f "$app/assets/appearance.json"
 test -s "$app/assets/pagehound.png"
 ldd "$app/usr/bin/Pagehound" > deps
 cat deps
@@ -16,6 +17,8 @@ grep -F 'libPagehoundAudio.so =>' deps | grep -F "$app/"
 grep -F 'libSDL2-2.0.so.0 =>' deps | grep -F "$app/"
 export XDG_DATA_HOME="$tmp/data" SDL_AUDIODRIVER=dummy APPIMAGE_EXTRACT_AND_RUN=1
 unset WAYLAND_DISPLAY
+timeout 30 "$app/usr/bin/Pagehound" --check-audio "$folder"
+test ! -e "$app/fixtures"
 timeout 90 xvfb-run -a bash -ec '
     "$1" &
     pid=$!

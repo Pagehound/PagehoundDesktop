@@ -48,7 +48,7 @@ fn Player.source_frame(p: Player, left: u64, end: u64) -> u64 {
     p.anchor + played * (end - p.anchor) / p.queued
 }
 fn Player.sample(mut p: Player, mut b: Book) needs { Audio } {
-    if !p.playing { return }
+    if !p.playing || b.duration > 0 { return }
     let left = Audio.remaining(p.device).to_u64() / 2
     b.frame = p.source_frame(left, b.frames())
     if left == 0 {

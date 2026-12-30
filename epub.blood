@@ -45,12 +45,12 @@ fn track_digest(bytes: [u8]) -> str {
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(content)))
 }
 
-priv fn attr(t: xml.Token, buf: [u8], key: str) -> str {
+fn attr(t: xml.Token, buf: [u8], key: str) -> str {
     if t.attr(buf, key) is .Some(a) { return a.value(buf) }
     ""
 }
 
-priv fn container_path(data: [u8]) -> str fails { xml.Error } {
+fn container_path(data: [u8]) -> str fails { xml.Error } {
     let scan = xml.Scanner.new()
     scan.try_push(data)?
     scan.finish()
@@ -100,7 +100,7 @@ fn reading_order(data: [u8]) -> Vec<str> fails { xml.Error } {
     move order
 }
 
-priv fn epub_path(package: str, href: str) -> Option<str> {
+fn epub_path(package: str, href: str) -> Option<str> {
     let name = ""
     let .Ok(_) = try std.url.decode_component(std.text.split(href, "#")[0], mut name) else { return .None }
     if name.starts_with("/") || name.contains(":") || name.contains("\\") { return .None }

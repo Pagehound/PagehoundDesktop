@@ -60,7 +60,9 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     }
     // Reserve the full toolbar even in Collections so changing tabs never moves the group.
     let upload = if v.width() >= 520.0 { action_width(mut v, "Upload", .Upload) + 4.0 } else { 48.0 }
-    let tools = (if s.net.can_upload() { upload } else { 0.0 }) + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
+    let tools = (if s.net.can_upload() { upload } else if !s.online() && s.local.loaded {
+        if v.width() >= 520.0 { action_width(mut v, "Add books", .AddBooks) + 4.0 } else { 48.0 }
+    } else { 0.0 }) + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
         action_width(mut v, "Covers", .ViewAs { rows: false }) + action_width(mut v, "List", .ViewAs { rows: true })
     let room = width - 16.0
     let inline = v.measure_text("Library", title.font) + tabs + tools + 3.0 * 16.0 <= room
@@ -199,6 +201,31 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     // Keep the tabs in place while scrolling through each section. The outer
     // scroll lets the header move out of the way in very short windows.
     v.scroll("shelf", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+        if !s.online() && s.local.loaded {
+            if !s.local.problem.is_empty() {
+                v.row("problem", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    v.text_box("message", s.local.problem, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                    if !s.local.blocked { action(mut v, t, "Dismiss", .DismissNotice) }
+                }
+            }
+            if !s.local.pending.is_empty() {
+                account_text(mut v, t, "adding", "Adding books… ${s.local.pending.len()} remaining")
+                v.describe_live_polite()
+                return
+            }
+            if s.books.is_empty() && s.lists.is_empty() {
+                if !s.local.blocked {
+                    v.col("empty", ui.Box { align: .Center, gap: 18.0, pad: ui.Insets.xy(0.0, 72.0) }) { mut v =>
+                        glyph(mut v, "library", .Library, 48.0, t.primary())
+                        v.text("title", "On this device", v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+                        v.describe_heading()
+                        action(mut v, t, "Add books", .AddBooks, true)
+                        v.text("formats", "EPUB, MP3, M4A, M4B", v.style(type_style(t.tint(0.68), 15.0)))
+                    }
+                }
+                return
+            }
+        }
         shelf_header(mut v, s, t, width)
         if s.projecting() { shelf_results(mut v, s, s.net.shelf, t, width) }
         else { shelf_results(mut v, s, s.books, t, width) }
@@ -262,7 +289,7 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                         for j in resume_rows {
                             let b = books[j]
                             if !b.started || b.recent <= clock { continue }
-                            let can_resume = if !s.online() { b.supports(b.resume) }
+                            let can_resume = if !s.online() { b.source.is_some() || b.supports(b.resume) }
                                 else if b.resume == .Listen { s.recording(b) > 0 }
                                 else { s.net.account is .Some(a) && a.download && b.epub_file().is_some() }
                             if can_resume {

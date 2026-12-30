@@ -4,7 +4,7 @@ test "the server default, an explicit dark theme and same as light remain distin
     provide { std.sys.Host, Audio } {
         let s = samples()?
         let cmds = ui.Cmds.new<Msg>()
-        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
         assert s.appearance.theme == "" && s.appearance.night == "same"
         assert s.appearance.mode == "system" && s.appearance.revision == "sample"
         assert s.appearance.sample("autumn", true).generated
@@ -45,7 +45,7 @@ test "Style previews override colors without editing the selected themes" {
     provide { std.sys.Host, Audio } {
         let s = samples()?
         let cmds = ui.Cmds.new<Msg>()
-        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
         s.appearance.night = "autumn"
         s.device.night = true
         on(mut s, .Pick { kind: .Style, trigger: ui.Id.none() }, mut cmds)
@@ -78,7 +78,7 @@ test "Style previews override colors without editing the selected themes" {
 
 test "Day and Night uses local date, daylight saving, polar days and the Web fallback" {
     provide { std.sys.Host } {
-        let data = std.sys.Fs.read_text("fixtures/zones.json")?
+        let data = std.sys.Fs.read_text("assets/zones.json")?
         let city = "America/New_York"
         let point = coordinates(data, city)
         assert point.is_some() && coordinates(data, "unknown").is_none()
@@ -187,7 +187,7 @@ test "pickers preview by keyboard, keep actions on screen and return focus on Es
         let s = samples()?
         s.current = .Some(0)
         s.mode = .Listen
-        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
         let options = ui.key("window").child("look").child("center").child("sheet").child("options")
         for width in [320.0f32, 1080.0] {
             let height: f32 = if width == 320.0 { 480.0 } else { 750.0 }

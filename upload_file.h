@@ -105,3 +105,9 @@ static int read_piece(uint64_t handle, uint64_t start, char *buf, size_t n) {
 #endif
     return ph_file_size(handle) != 0;
 }
+
+// Reading a selected local file uses the same size and mtime checks as upload.
+// The file never goes to a network worker.
+int32_t ph_read_piece(uint64_t handle, uint64_t start, char *out, size_t n) {
+    return n <= 16777216 && read_piece(handle, start, out, n);
+}

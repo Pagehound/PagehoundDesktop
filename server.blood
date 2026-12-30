@@ -6,6 +6,7 @@ extern service HTTPS {
     fn pick(mut out: [u8]) -> i32 = "ph_pick"
     fn open_file(path: [u8]) -> u64 = "ph_open_file"
     fn file_size(handle: u64) -> u64 = "ph_file_size"
+    fn read_piece(handle: u64, offset: u64, mut out: [u8]) -> i32 = "ph_read_piece"
     fn close_file(handle: u64) = "ph_close_file"
     fn chunk(url: [u8], token: [u8], handle: u64, offset: u64, size: u64) -> u64 = "ph_chunk"
     fn range(url: [u8], token: [u8], digest: [u8], start: u64, total: u64) -> u64 = "ph_range"

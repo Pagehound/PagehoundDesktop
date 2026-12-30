@@ -18,7 +18,7 @@ function Test-Installer($Path) {
 # Check a fresh install and an in-place reinstall before removing it.
 Test-Installer $setup
 Test-Installer $setup
-foreach ($path in @($shortcut, $key, "$app\assets\pagehound.png", "$app\fixtures\catalog.json", "$app\PRIVACY.md")) {
+foreach ($path in @($shortcut, $key, "$app\assets\pagehound.png", "$app\assets\appearance.json", "$app\PRIVACY.md")) {
     if (!(Test-Path $path)) { throw "Missing $path" }
 }
 $expected = if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
@@ -27,6 +27,9 @@ foreach ($file in @('Pagehound.exe', 'PagehoundAudio.dll', 'SDL2.dll')) {
     $offset = [BitConverter]::ToInt32($bytes, 0x3c)
     if ([BitConverter]::ToUInt16($bytes, $offset + 4) -ne $expected) { throw "Wrong architecture for $file" }
 }
+if (Test-Path "$app\fixtures") { throw "Unexpected sample library" }
+$audio = Start-Process "$app\Pagehound.exe" -ArgumentList "--check-audio", "fixtures/audio" -WorkingDirectory $PWD -PassThru
+if (!$audio.WaitForExit(30000) -or $audio.ExitCode -ne 0) { throw "Decoder test failed" }
 $process = Start-Process "$app\Pagehound.exe" -WorkingDirectory $env:TEMP -PassThru
 try {
     if ($process.WaitForExit(6000)) { throw "Launch failed with $($process.ExitCode)" }

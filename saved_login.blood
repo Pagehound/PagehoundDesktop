@@ -31,7 +31,8 @@ fn State.restore_login(mut s: State) needs { HTTPS } {
     if s.login.home.is_empty() || s.login.worker != 0 || s.login.forget { return }
     s.settings = .Account
     s.net.notice = ""
-    if s.login.record.is_some() {
+    if s.login.record is .Some(saved) {
+        s.net.origin = saved.origin.clone()
         s.net.saved = true
         s.net.restoring = true
         s.net.job = .Discover

@@ -1,0 +1,41 @@
+namespace pagehound_desktop
+
+test "device library reopens EPUB metadata and state without a server" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        let uuid = std.Uuid.v4()?
+        let root = ".blood/test-${uuid.text()}-"
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        s.open_device()
+        assert s.local.active && s.local.loaded && !s.online()
+        assert s.add_device_file("fixtures/mail.epub")
+        assert !s.add_device_file("fixtures/mail.epub")
+        assert !s.add_device_file("fixtures/catalog.json")
+        assert s.books[0].title == "Night Mail" && s.books[0].author == "Ellis North"
+        s.prepare_device(0)
+        assert s.books[0].text.len() > 1
+        s.books[0].rating = 4
+        s.books[0].unmapped_paragraph = 1
+        s.books[0].marks.push(Bookmark { label: "Look here", paragraph: 1, frame: 0, mode: .Read })
+        s.lists.push(Collection { id: "local-1", name: "Next", items: [s.books[0].id()] })
+        s.save_device()
+        let next = State { books: [], login: LoginStore { home: root.clone() } }
+        next.open_device()
+        assert !next.local.blocked && next.books.len() == 1 && next.lists.len() == 1
+        assert next.books[0].rating == 4 && next.books[0].unmapped_paragraph == 1 && next.books[0].marks[0].label == "Look here"
+        assert next.net.request == 0 && next.net.progress.pending.is_none()
+        std.sys.Fs.write_atomic("${root}device-books.json", [0u8])?
+        let broken = State { books: [], login: LoginStore { home: root.clone() } }
+        broken.open_device()
+        assert broken.local.blocked && !broken.add_device_file("fixtures/mail.epub")
+        broken.save_device()
+        assert std.sys.Fs.read("${root}device-books.json")?.len() == 1
+    }
+}
+
+test "built-in decoder opens and seeks MP3 and M4B" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        assert check_decoder("fixtures/audio")
+    }
+}

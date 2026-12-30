@@ -1,0 +1,356 @@
+namespace pagehound_desktop
+
+// Only file references and personal state are stored here. In particular,
+// no server-issued object, route, session or download enters this index.
+@derive(std.Json)
+struct DeviceFile {
+    path: str
+    bytes: u64
+    modified: i64
+    seconds: f64 = 0.0
+    title: str = ""
+    author: str = ""
+    series: str = ""
+    genres: Vec<str> = []
+    picture: bool = false
+}
+
+@derive(std.Json)
+struct DeviceEntry {
+    source: DeviceFile
+    rating: u64
+    frame: u64
+    paragraph: u64
+    recent: u64
+    added: u64
+    marks: Vec<Bookmark>
+}
+
+@derive(std.Json)
+struct DeviceIndex {
+    version: u64 = 1
+    entries: Vec<DeviceEntry> = []
+    lists: Vec<Collection> = []
+}
+
+struct DeviceShelf {
+    loaded: bool = false
+    blocked: bool = false
+    active: bool = false
+    removing: bool = false
+    problem: str = ""
+    saved: str = ""
+    pending: Vec<str> = []
+    skipped: u64 = 0
+    checkpoint: u64 = 0
+}
+
+fn DeviceFile.key(f: DeviceFile) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(f.path)))
+}
+
+fn DeviceFile.matches(f: DeviceFile) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.lstat(f.path) else { return false }
+    st.kind == .File && st.len == f.bytes && st.modified.ns == f.modified
+}
+
+priv fn local_mime(path: str) -> str {
+    let name = std.text.lower(path)
+    if name.ends_with(".epub") { return "application/epub+zip" }
+    if name.ends_with(".mp3") { return "audio/mpeg" }
+    if name.ends_with(".m4a") || name.ends_with(".m4b") { return "audio/mp4" }
+    ""
+}
+
+fn DeviceEntry.book(entry: DeviceEntry) -> Option<Book> {
+    let f = entry.source
+    let mime = local_mime(f.path)
+    let text = mime == "application/epub+zip"
+    if mime.is_empty() || f.path.len() > 131072 || f.title.is_empty() || entry.rating > 5 ||
+        f.bytes == 0 || f.bytes > 8589934592 || !std.f64.is_finite(f.seconds) ||
+        (text && (f.seconds != 0.0 || f.bytes > 16777216)) ||
+        (!text && (f.seconds < 0.001 || f.seconds > 31536000.0)) { return .None }
+    let id = f.key()
+    let track = Track { path: f.path.clone(), bytes: f.bytes, mime, seconds: f.seconds, sha256: "" }
+    let ed = Edition { id: id.clone(), title: f.title.clone(), author: f.author.clone(),
+        kind: if text { "epub" } else { "audio" }, pair: .None, tracks: [move track], added: entry.added,
+        generation: "${f.modified}", genres: f.genres.clone(), series: f.series.clone() }
+    let b = Book { title: f.title.clone(), author: f.author.clone(), source: .Some(f.clone()),
+        ebook: if text { id.clone() } else { "" }, audio: if text { "" } else { id.clone() },
+        rating: entry.rating, marks: entry.marks.clone(), editions: [move ed],
+        duration: to_frame(f.seconds), unmapped_paragraph: entry.paragraph }
+    b.index_metadata()
+    b.frame = std.num.min(entry.frame, b.duration)
+    b.remember(if text { .Read } else { .Listen }, entry.recent)
+    .Some(move b)
+}
+
+fn State.read_device(mut s: State) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let path = "${s.login.home}device-books.json"
+    if !(std.os.exists(path) ?? true) { return true }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 16777216) else { return false }
+    let .Ok(text) = try bytes.to_str() else { return false }
+    let .Ok(index) = try std.json.decode<DeviceIndex>(text) else { return false }
+    if index.version != 1 || index.entries.len() > 10000 { return false }
+    let books: Vec<Book> = []
+    let seen = std.Set.new<str>()
+    for item in index.entries {
+        let .Some(b) = item.book() else { return false }
+        if !seen.insert(b.id()) { return false }
+        s.clock = std.num.max(s.clock, std.num.max(item.recent, item.added))
+        books.push(move b)
+    }
+    s.books = move books
+    s.lists = move index.lists
+    s.local.saved = move text
+    true
+}
+
+fn State.save_device(mut s: State) needs { std.sys.Fs, std.os.Libc } {
+    if !s.local.loaded || s.local.blocked || s.online() || s.login.home.is_empty() { return }
+    let index = DeviceIndex { lists: s.lists.clone() }
+    for b in s.books {
+        let .Some(f) = b.source else { return }
+        index.entries.push(DeviceEntry { source: f.clone(), rating: b.rating, paragraph: b.unmapped_paragraph,
+            marks: b.marks.clone(), frame: b.frame, added: b.added, recent: b.recent })
+    }
+    let text = std.json.encode(index)
+    if text == s.local.saved { return }
+    if text.len() > 16777216 || (try std.sys.Fs.write_atomic("${s.login.home}device-books.json", std.bytes.of_str(text))) is .Err {
+        s.local.problem = "Couldn’t save the local library. Check your disk space and permissions."
+        return
+    }
+    s.local.saved = move text
+}
+
+fn State.may_switch(s: State) -> bool {
+    s.current.is_none() && !s.net.loading() && s.login.worker == 0 && !s.login.forget &&
+        !s.net.reload && !s.net.conflict && s.net.transfer.stage == .Closed &&
+        (s.net.job == .Idle || s.net.job == .Cover) && s.can_refresh_library()
+}
+
+fn State.open_device(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    if !s.may_switch() { return }
+    if s.online() {
+        HTTPS.drop(s.net.request)
+        s.disconnect("")
+        s.login.forget = false
+        s.artwork.purge = false
+    }
+    s.net.clear_password()
+    s.net.notice = ""
+    s.settings = .Closed
+    s.local.active = true
+    if (try std.sys.Fs.write_atomic("${s.login.home}source", std.bytes.of_str("device"))) is .Err {
+        s.local.problem = "Couldn’t save your library choice."
+    }
+    if !s.local.loaded {
+        s.local.loaded = true
+        if !s.read_device() {
+            s.local.blocked = true
+            s.local.problem = "Couldn’t read this device’s library. Its saved file has been left intact."
+        }
+    }
+    s.queue_covers()
+}
+
+priv fn tag_text(data: [u8]) -> str {
+    for j in 0..data.len() { if data[j] == 0 { return (data[0..j].to_str() ?? "").trim() } }
+    ""
+}
+
+priv fn DeviceFile.audio_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool needs { Media } {
+    let buf = Vec.filled<u8>(4196356, 0)
+    f.seconds = Media.probe(std.bytes.of_str(f.path), codec(local_mime(f.path)), mut buf)
+    if !std.f64.is_finite(f.seconds) || f.seconds < 0.001 || f.seconds > 31536000.0 { return false }
+    f.title = tag_text(buf[0..1024])
+    f.author = tag_text(buf[1024..2048])
+    let size: u64 = 0
+    for j in 0..4 { size = 256 * size + buf[2051 - j].to_u64() }
+    if size > 0 && size <= 4194304 { cover = buf[2052..2052 + size].to_vec() }
+    true
+}
+
+priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool needs { std.sys.Fs } fails { zip.Error, xml.Error } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, 16777216) else { return false }
+    let limits = zip.Options { max_entries: 4096, max_archive_bytes: 16777216, max_entry_bytes: 8388608,
+        max_inflated_bytes: 67108864, max_inflate_bytes: 67108864 }
+    let archive = zip.Archive.from_bytes_with(bytes, limits)?
+    let package = container_path(archive.bytes("META-INF/container.xml", limits)?)?
+    let opf = archive.bytes(package, limits)?
+    if reading_order(opf)?.is_empty() { return false }
+    let scan = xml.Scanner.new()
+    scan.try_push(opf)?
+    scan.finish()
+    let field = ""
+    let jacket = ""
+    let name = "cover"
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        if token.kind is .StartTag || token.kind is .EmptyTag {
+            for tag in ["title", "creator", "subject"] {
+                if token.named(buf, tag) { field = tag.clone() }
+            }
+            if token.named(buf, "meta") {
+                if attr(token, buf, "name") == "cover" { name = attr(token, buf, "content") }
+                if attr(token, buf, "name") == "calibre:series" { f.series = attr(token, buf, "content") }
+            }
+            if token.named(buf, "item") && (attr(token, buf, "properties").contains("cover-image") ||
+                (!name.is_empty() && attr(token, buf, "id") == name)) { jacket = attr(token, buf, "href") }
+        } else if token.kind is .Text && !field.is_empty() {
+            let value = xml.decode(token.content(buf)).trim()
+            if !value.is_empty() && value.len() <= 1024 {
+                if field == "title" && f.title.is_empty() { f.title = value.clone() }
+                if field == "creator" && f.author.is_empty() { f.author = value.clone() }
+                if field == "subject" && f.genres.len() < 32 { f.genres.push(value.clone()) }
+            }
+        } else if token.kind is .EndTag { field = "" }
+    }
+    if !jacket.is_empty() && epub_path(package, jacket) is .Some(path) { cover = archive.bytes(path, limits) ?? [] }
+    true
+}
+
+fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys.Fs, std.os.Libc } {
+    if s.online() || s.local.blocked || !s.local.loaded || s.books.len() >= 10000 || path.len() > 131072 { return false }
+    let mime = local_mime(path)
+    if mime.is_empty() { return false }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if st.kind != .File || st.len == 0 || st.len > 8589934592 { return false }
+    let f = DeviceFile { path: path.clone(), bytes: st.len, modified: st.modified.ns }
+    let id = f.key()
+    for b in s.books { if b.id() == id { return false } }
+    let cover: Vec<u8> = []
+    if mime == "application/epub+zip" {
+        if st.len > 16777216 || !(f.epub_info(mut cover) ?? false) { return false }
+    } else if !f.audio_info(mut cover) { return false }
+    if !f.matches() { return false }
+    if f.title.is_empty() {
+        let parts = std.text.split(path, if std.os.windows() { "\\" } else { "/" })
+        f.title = parts[parts.len() - 1].clone()
+    }
+    if !cover.is_empty() && thumbnail(cover, false) is .Some(small) {
+        let data = image.jpeg_encode(small, 90) ?? []
+        f.picture = !data.is_empty() && (try std.sys.Fs.write_atomic("${s.login.home}cover-$id.jpg", data)) is .Ok
+    }
+    s.clock = s.clock.saturating_add(1)
+    let entry = DeviceEntry { source: move f, rating: 0, paragraph: 0, frame: 0, marks: [], recent: 0, added: s.clock }
+    let .Some(b) = entry.book() else { return false }
+    s.books.push(move b)
+    true
+}
+
+fn State.prepare_device(mut s: State, i: u64) needs { std.sys.Fs } {
+    if i >= s.books.len() { return }
+    let .Some(f) = s.books[i].source else { return }
+    let b = s.books[i]
+    if !f.matches() { s.books[i].duration = 0; return }
+    if !b.audio.is_empty() { s.books[i].duration = to_frame(f.seconds); return }
+    if !b.text.is_empty() { return }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, 16777216) else { return }
+    let positions: Vec<Position> = []
+    let toc: Vec<str> = []
+    let count: u64 = 0
+    let lines = epub_text(raw, mut positions, mut count, mut toc) ?? []
+    if lines.is_empty() { return }
+    s.books[i].unmapped_paragraph = std.num.min(s.books[i].unmapped_paragraph, lines.len() - 1)
+    s.books[i].text = move lines
+    s.books[i].positions = move positions
+    s.books[i].toc = move toc
+    s.books[i].sections = count
+}
+
+priv fn State.pick_device(mut s: State) needs { HTTPS } {
+    if s.current.is_some() || s.settings != .Closed || s.local.blocked || !s.local.pending.is_empty() { return }
+    let data = Vec.filled<u8>(4194304, 0)
+    let n = HTTPS.pick(mut data)
+    if n == 0 { return }
+    if n < 0 || n.to_u64() > data.len() {
+        s.local.problem = "Couldn’t open the file chooser."
+        return
+    }
+    s.local.skipped = 0
+    s.local.problem = ""
+    let start: u64 = 0
+    for i in 0..n.to_u64() {
+        if data[i] != 0 { continue }
+        if i > start && (try data[start..i].to_str()) is .Ok(path) {
+            s.local.pending.push(move path)
+        }
+        start = i + 1
+    }
+    s.local.pending.reverse()
+}
+
+fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if msg is .LocalLibrary { s.open_device(); return true }
+    if s.online() || !s.local.loaded || s.net.loading() { return false }
+    if msg is .AddBooks { s.pick_device(); return true }
+    if msg is .DismissNotice { s.local.problem = ""; return true }
+    if msg is .Poll && (try s.local.pending.pop()) is .Ok(path) {
+        if !s.add_device_file(path) { s.local.skipped += 1 }
+        if s.local.pending.is_empty() || s.local.pending.len() % 20 == 0 {
+            if s.local.skipped > 0 { s.local.problem = "Skipped ${s.local.skipped} duplicate or unreadable files." }
+            s.browser = Browser { rows: s.browser.rows }
+            s.filter = .All
+            s.save_device()
+            s.queue_covers()
+        }
+        return true
+    }
+    if !s.local.pending.is_empty() && !(msg is .Quit) { return true }
+    if msg is .BrowsePage { offset } {
+        if offset % PAGE_SIZE == 0 { s.browser.offset = offset }
+        s.queue_covers()
+        return true
+    }
+    if msg is .ScrollText { points } { s.scroll_text(points, std.sys.Clock.now() / 1000000); return true }
+    let target: Option<u64> = match msg {
+        .Inspect { index, .. } => .Some(index)
+        .Resume { index } => .Some(index)
+        _ => .None
+    }
+    if target is .Some(index) {
+        if s.current.is_none() && index < s.books.len() {
+            s.prepare_device(index)
+            if msg is .Resume && !s.books[index].supports(s.books[index].resume) {
+                s.inspect_book(index, ui.Id.none())
+                return true
+            }
+        }
+    }
+    if s.current is .Some(i) && s.panel == .Details {
+        if msg is .RemoveLocal { s.local.removing = true; return true }
+        if s.local.removing && msg is .ConfirmRemove {
+            let key = s.books[i].id()
+            let cover = s.books[i].cover
+            if !cover.is_none() { s.net.release.push(cover) }
+            let _ = s.books.try_remove(i)
+            for j in 0..s.lists.len() {
+                let kept: Vec<str> = []
+                for item in s.lists[j].items { if item != key { kept.push(item.clone()) } }
+                s.lists[j].items = move kept
+            }
+            s.local.removing = false
+            s.leave_book(.Shelf, mut cmds)
+            s.save_device()
+            std.os.unlink_bytes_quiet(std.bytes.of_str("${s.login.home}cover-$key.jpg"))
+            s.queue_covers()
+            return true
+        }
+        if !(msg is .Tick || msg is .Poll) { s.local.removing = false }
+    }
+    false
+}
+
+fn State.device_checkpoint(mut s: State, final: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if !s.local.loaded || s.online() || !s.local.active { return }
+    if s.current is .Some(i) && !s.inspecting && s.player.drag.is_none() {
+        let now = std.sys.Clock.now()
+        if !final && now - s.local.checkpoint < 3000000000 { return }
+        s.local.checkpoint = now
+        if s.books[i].recent != s.clock || s.clock == 0 { s.clock = s.clock.saturating_add(1) }
+        s.books[i].remember(s.mode, s.clock)
+    }
+    s.save_device()
+}

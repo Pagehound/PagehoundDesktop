@@ -57,7 +57,7 @@ for size in 16 32 128 256 512; do
     fi
 done
 iconutil -c icns "$work/Pagehound.iconset" -o "$resources/Pagehound.icns"
-cp -R assets fixtures "$resources"
+cp -R assets "$resources"
 cp LICENSE NOTICE PRIVACY.md "$sdk/SDL2-2.32.10-LICENSE.txt" "$resources"
 cp "$sdk/lib/$lib" "$sdk/lib/$audio" "$contents/Frameworks"
 tools/release/audio-source "$out/ff-arm64" "$resources"

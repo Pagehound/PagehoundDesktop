@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 source tools/release/common.sh
 prefix=$1
 shift
+if [[ -f ffmpeg-8.1.4.tar.xz ]]; then cp ffmpeg-8.1.4.tar.xz "$work/downloads/"; fi
 archive=$(fetch https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac)
 stamp=$(shasum -a 256 "$0" | cut -d' ' -f1)
 [[ ! -f "$prefix/$stamp" ]] || exit 0

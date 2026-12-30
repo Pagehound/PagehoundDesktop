@@ -1,0 +1,26 @@
+namespace pagehound_desktop
+
+// The package smoke test runs the installed executable outside its project.
+// Use the real device-file reader and a silent SDL sink, without opening a
+// vault, window, library or network connection.
+fn check_decoder(folder: str) -> bool needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for file in ["test.mp3", "test.m4b"] {
+        let s = State { books: [], local: DeviceShelf { loaded: true }, mode: .Listen }
+        defer s.stop_stream()
+        if !s.add_device_file(std.path.join(folder, file)) { return false }
+        s.current = .Some(0)
+        s.stream.silent = true
+        s.books[0].frame = RATE
+        s.player.quarters = 5
+        s.play_stream()
+        let heard = false
+        for _ in 0..1000 {
+            s.stream_step(false)
+            if !s.player.playing { break }
+            if s.books[0].frame > RATE + RATE / 5 { heard = true }
+            std.time.sleep(std.time.millis(5))
+        }
+        if !heard || s.player.playing || s.player.failed || s.books[0].frame != s.books[0].duration { return false }
+    }
+    true
+}

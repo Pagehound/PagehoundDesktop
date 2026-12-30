@@ -167,7 +167,13 @@ fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.
     // Present warm hits before waiting for a slow server. Bound work per frame.
     let start = std.sys.Clock.now()
     while (try s.net.lookup.pop()) is .Ok(target) {
-        if !s.cached_picture(target, mut window) { s.net.covers.push(target.clone()) }
+        if !s.online() {
+            if target is .Jacket { index } && index < s.books.len() && s.books[index].source is .Some(f) {
+                let path = "${s.login.home}cover-${f.key()}.jpg"
+                if (try std.sys.Fs.read_regular_bounded_nofollow(path, 1048576)) is .Ok(file) &&
+                    thumbnail(file.view_of(), false) is .Some(small) { s.show_picture(target, small, mut window) }
+            }
+        } else if !s.cached_picture(target, mut window) { s.net.covers.push(target.clone()) }
         if s.net.lookup.is_empty() { s.net.covers.reverse(); break }
         if std.sys.Clock.now() - start > 6000000 { break }
     }

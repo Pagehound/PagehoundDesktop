@@ -1,31 +1,5 @@
 namespace pagehound_desktop
 
-// Store the envelope once per fixture. One bin per stroke stays within
-// ui.canvas's 256 stroke limit, including the playhead.
-fn peaks(pcm: [u8]) -> Vec<f32> {
-    let bins: Vec<f32> = []
-    let count = std.num.min<u64>(160, pcm.len / 2)
-    // A single loud sample would flatten most of a spoken-word recording.
-    // Use RMS per time bin, scaled against the loudest bin in this book.
-    let peak: f32 = 0.0
-    for i in 0..count {
-        let start = i * (pcm.len / 2) / count
-        let stop = (i + 1) * (pcm.len / 2) / count
-        let energy: f32 = 0.0
-        for j in start..stop {
-            let sample = std.bytes.load_i16_le(pcm, j * 2).to_f32() / 32768.0
-            energy += sample * sample
-        }
-        let rms = std.f32.sqrt(energy / (stop - start).to_f32())
-        bins.push(rms)
-        peak = std.num.max(peak, rms)
-    }
-    if peak > 0.0 { for i in 0..count { bins[i] = bins[i] / peak } }
-    move bins
-}
-
-// Web's compact progress meter (activity.rs, 96 half-heights in a
-// 72-unit viewBox). A visual scale for streams, independent of the media.
 fn meter_bars(mode: Mode, samples: u64) -> u64 {
     if mode != .Listen { return 0 }
     if samples == 0 { 96 } else { std.num.min<u64>(160, samples) }

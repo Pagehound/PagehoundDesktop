@@ -35,7 +35,7 @@ struct ReadingFlow {
 
 fn State.reading_index(s: State) -> Option<u64> {
     let .Some(i) = s.current else { return .None }
-    if !s.online() || s.mode != .Read || s.panel != .None || i >= s.books.len() { return .None }
+    if (!s.online() && !s.local.loaded) || s.mode != .Read || s.panel != .None || i >= s.books.len() { return .None }
     let b = s.books[i]
     if b.unmapped_paragraph >= b.positions.len() || b.positions.len() != b.text.len() { return .None }
     .Some(i)

@@ -71,11 +71,14 @@ typedef struct {
     AVPacket *packet;
     AVRational timebase;
     int64_t origin, samples;
+    int rate, format, errors;
+    AVChannelLayout channels;
     double position;
 } Reader;
 
 static void dispose(Reader *r) {
     avfilter_graph_free(&r->graph);
+    av_channel_layout_uninit(&r->channels);
     av_packet_free(&r->packet);
     av_frame_free(&r->input);
     av_frame_free(&r->output);
@@ -99,10 +102,16 @@ static int open_input(Reader *r, int codec, void *user, int (*read_fn)(void *,ui
     f->pb = r->io;
     f->flags |= AVFMT_FLAG_CUSTOM_IO;
     f->max_streams = 32;
-    f->probesize = 65536;
+    // Use the MP3 demuxer's Xing index / CBR byte seek instead of
+    // constructing a linear packet index all the way to the saved place.
+    if (codec == 0) f->flags |= AVFMT_FLAG_FAST_SEEK;
+    f->probesize = 524288;
     f->max_analyze_duration = 300000;
-    if (avformat_open_input(&r->file, NULL, fmt, NULL) < 0 ||
-        avformat_find_stream_info(f, NULL) < 0) return -1;
+    AVDictionary *opts = NULL;
+    if (codec == 1 && read_fn == read_block) av_dict_set(&opts, "ignore_chapters", "1", 0);
+    int status = avformat_open_input(&r->file, NULL, fmt, &opts);
+    av_dict_free(&opts);
+    if (status < 0 || avformat_find_stream_info(f, NULL) < 0) return -1;
     return av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
 }
 
@@ -120,12 +129,15 @@ static int configure(Reader *r, AVFrame *frame, double speed) {
     char layout[128], options[320];
     const char *fmt = av_get_sample_fmt_name(frame->format);
     if (!fmt || frame->ch_layout.nb_channels < 1 || frame->ch_layout.nb_channels > 8) return -1;
-    if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
-        av_channel_layout_default(&frame->ch_layout, frame->ch_layout.nb_channels);
     int len = av_channel_layout_describe(&frame->ch_layout, layout, sizeof layout);
     if (len < 0 || len >= (int)sizeof layout) return -1;
     snprintf(options, sizeof options, "time_base=1/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
              frame->sample_rate, frame->sample_rate, fmt, layout);
+    r->rate = frame->sample_rate;
+    r->format = frame->format;
+    r->samples = 0;
+    av_channel_layout_uninit(&r->channels);
+    if (av_channel_layout_copy(&r->channels, &frame->ch_layout) < 0) return -1;
     r->graph = avfilter_graph_alloc();
     if (!r->graph) return -1;
     r->graph->nb_threads = 1;
@@ -138,7 +150,7 @@ static int configure(Reader *r, AVFrame *frame, double speed) {
     }
     if (speed != 1) {
         int n = (int)(speed * 1000 + 0.5);
-        snprintf(options, sizeof options, "%d.%03d", n/1000, n%1000);
+        snprintf(options, sizeof options, "%d/1000", n);
         if (append(r, &last, "atempo", options)) return -1;
     }
     if (append(r, &last, "aformat", "sample_fmts=s16:sample_rates=48000:channel_layouts=stereo") ||
@@ -159,7 +171,7 @@ static int output(Reader *r, Stream *s, AVFrame *input) {
         int ret = av_buffersink_get_frame(r->sink, r->output);
         if (ret == (input ? AVERROR(EAGAIN) : AVERROR_EOF)) return 0;
         if (ret < 0) return -1;
-        while (SDL_GetQueuedAudioSize(s->device) > 96000) {
+        while (SDL_GetQueuedAudioSize(s->device) > 960000) {
             if (cancelled(s)) return -1;
             SDL_Delay(5);
         }
@@ -174,17 +186,28 @@ static int output(Reader *r, Stream *s, AVFrame *input) {
 }
 
 static int decode(Reader *r, Stream *s, AVPacket *packet) {
-    if (avcodec_send_packet(r->decoder, packet) < 0) return -1;
+    int sent = avcodec_send_packet(r->decoder, packet);
+    if (packet && sent == AVERROR_INVALIDDATA && ++r->errors <= 16) return 0;
+    if (sent < 0) return -1;
     AVFrame *f = r->input;
     for (;;) {
         int ret = avcodec_receive_frame(r->decoder, f);
         if (ret == (packet ? AVERROR(EAGAIN) : AVERROR_EOF)) return 0;
+        if (packet && ret == AVERROR_INVALIDDATA && ++r->errors <= 16) continue;
         if (ret < 0 || f->sample_rate <= 0 || cancelled(s)) return -1;
+        r->errors = 0;
         if (f->best_effort_timestamp != AV_NOPTS_VALUE)
             r->position = ((double)f->best_effort_timestamp - r->origin) * av_q2d(r->timebase);
         double skip = (s->offset - r->position) * f->sample_rate;
         r->position += (double)f->nb_samples / f->sample_rate;
         if (skip < f->nb_samples) {
+            if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+                av_channel_layout_default(&f->ch_layout, f->ch_layout.nb_channels);
+            if (r->graph && (r->rate != f->sample_rate || r->format != f->format ||
+                av_channel_layout_compare(&r->channels, &f->ch_layout))) {
+                if (output(r, s, NULL)) return -1;
+                avfilter_graph_free(&r->graph);
+            }
             if (!r->graph && configure(r, f, s->speed) < 0) return -1;
             if (skip >= 1) {
                 int planes = av_sample_fmt_is_planar(f->format) ? f->ch_layout.nb_channels : 1;
@@ -203,6 +226,8 @@ static int decode(Reader *r, Stream *s, AVPacket *packet) {
 static int play(Reader *r, Stream *s) {
     int index = open_input(r, s->codec, s, read_block, seek_block);
     if (index < 0) return -1;
+    for (unsigned i = 0; i < r->file->nb_streams; ++i)
+        if (i != (unsigned)index) r->file->streams[i]->discard = AVDISCARD_ALL;
     AVStream *stream = r->file->streams[index];
     const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
     r->decoder = avcodec_alloc_context3(codec);
@@ -222,12 +247,12 @@ static int play(Reader *r, Stream *s) {
         avcodec_flush_buffers(r->decoder);
         r->position = s->offset - 0.25;
     }
-    int rc;
+    int rc = AVERROR_EXIT;
     while (!cancelled(s) && (rc = av_read_frame(r->file, r->packet)) >= 0) {
         if (r->packet->stream_index == index && decode(r, s, r->packet)) return -1;
         av_packet_unref(r->packet);
     }
-    if (cancelled(s) || rc != AVERROR_EOF || decode(r, s, NULL)) return -1;
+    if (cancelled(s) || rc != AVERROR_EOF || decode(r, s, NULL) || r->errors) return -1;
     return r->graph ? output(r, s, NULL) : 0;
 }
 
@@ -266,14 +291,14 @@ API void ph_stream_close(uint64_t id) {
 
 API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent) {
     if (codec < 0 || codec >= 6 || !size || size > INT64_MAX ||
-        !(start >= 0 && start <= duration && duration < 1e9 && speed >= 0.5 && speed <= 4)) return 0;
+        !(start >= 0 && duration > 0 && start <= duration + 0.001 && duration < 1e9 && speed >= 0.5 && speed <= 4)) return 0;
     SDL_SetMainReady();
     if (silent && !SDL_SetHintWithPriority("SDL_AUDIODRIVER", "dummy", SDL_HINT_OVERRIDE)) return 0;
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
     Stream *s = SDL_calloc(1, sizeof *s);
     if (!s) { SDL_QuitSubSystem(SDL_INIT_AUDIO); return 0; }
     s->size = size;
-    s->offset = start;
+    s->offset = start > duration ? duration : start;
     s->duration = duration;
     s->speed = speed;
     s->codec = codec;
@@ -317,9 +342,61 @@ API double ph_stream_clock(uint64_t id) {
     Stream *s = (Stream *)(uintptr_t)id;
     SDL_LockMutex(s->mutex);
     uint32_t pending = SDL_GetQueuedAudioSize(s->device);
-    uint64_t played = s->queued - pending;
+    uint64_t played = s->queued > pending ? s->queued - pending : 0;
+    if (SDL_GetAudioDeviceStatus(s->device) == SDL_AUDIO_STOPPED) {
+        SDL_UnlockMutex(s->mutex);
+        return -2;
+    }
     double time = s->end && !pending ? s->end :
         played ? s->offset + played * s->speed / 192000.0 : -1;
     SDL_UnlockMutex(s->mutex);
     return time;
+}
+
+static int read_local(void *user, uint8_t *out, int size) {
+    int n = (int)SDL_RWread(user, out, 1, size);
+    return n ? n : AVERROR_EOF;
+}
+static int64_t seek_local(void *user, int64_t offset, int whence) {
+    whence &= ~AVSEEK_FORCE;
+    if (whence == AVSEEK_SIZE) return SDL_RWsize(user);
+    return SDL_RWseek(user, offset, whence);
+}
+
+// File metadata stays local. Fixed-width title and artist slots are followed
+// by a length-prefixed picture. No FFmpeg URL handler is ever enabled.
+API double ph_probe(const char *name, size_t n, int32_t codec, uint8_t *out, size_t capacity) {
+    if (!n || n > 131072 || memchr(name, 0, n) || capacity < 2052) return 0;
+    char *path = SDL_malloc(n + 1);
+    if (!path) return 0;
+    memcpy(path, name, n);
+    path[n] = 0;
+    SDL_RWops *file = SDL_RWFromFile(path, "rb");
+    SDL_free(path);
+    if (!file) return 0;
+    Reader r = {0};
+    int index = open_input(&r, codec, file, read_local, seek_local);
+    double seconds = 0;
+    if (index >= 0) {
+        AVStream *a = r.file->streams[index];
+        if (a->duration > 0) seconds = a->duration * av_q2d(a->time_base);
+        else if (r.file->duration > 0) seconds = (double)r.file->duration / AV_TIME_BASE;
+        for (int i = 0; i < 2; ++i) {
+            const char *key = i ? "artist" : "title";
+            AVDictionaryEntry *tag = av_dict_get(r.file->metadata, key, NULL, 0);
+            if (!tag) tag = av_dict_get(a->metadata, key, NULL, 0);
+            if (tag && strlen(tag->value) < 1024)
+                memcpy(out + 1024 * i, tag->value, strlen(tag->value));
+        }
+        for (unsigned i = 0; i < r.file->nb_streams; ++i) {
+            const AVPacket *pic = &r.file->streams[i]->attached_pic;
+            if (pic->size <= 0 || (size_t)pic->size > capacity - 2052) continue;
+            for (int j = 0; j < 4; ++j) out[2048+j] = (uint8_t)(pic->size >> (8*j));
+            memcpy(out + 2052, pic->data, pic->size);
+            break;
+        }
+    }
+    dispose(&r);
+    SDL_RWclose(file);
+    return seconds;
 }

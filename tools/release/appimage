@@ -23,7 +23,7 @@ cp -L "$4" "$app/usr/lib/libSDL2-2.0.so.0"
 patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/Pagehound"
 test "$(patchelf --print-rpath "$app/usr/bin/Pagehound")" = '$ORIGIN/../lib'
 for lib in "$app"/usr/lib/*.so*; do patchelf --remove-rpath "$lib"; done
-cp -R assets fixtures LICENSE NOTICE PRIVACY.md "$app"
+cp -R assets LICENSE NOTICE PRIVACY.md "$app"
 cp "$5" "$app/SDL2-2.32.10-LICENSE.txt"
 cp linux/AppRun linux/Pagehound.desktop assets/pagehound.png linux/*LICENSE* "$app"
 ln -s pagehound.png "$app/.DirIcon"

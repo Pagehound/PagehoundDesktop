@@ -192,7 +192,7 @@ test "both sample themes decode, reject malformed colors and preserve reading op
     provide { std.sys.Host, Audio } {
         let s = samples()?
         let cmds = ui.Cmds.new<Msg>()
-        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
         assert s.appearance.themes.len() == 2 && s.colors().paper == palette(false).paper
         on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
         on(mut s, .ChooseTheme { id: "autumn", dark: false }, mut cmds)

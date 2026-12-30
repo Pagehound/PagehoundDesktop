@@ -6,6 +6,7 @@ struct Cue { start: u64, end: u64 }
 struct Chapter { frame: u64, title: str }
 
 struct Book {
+    source: Option<DeviceFile> = .None
     title: str
     author: str
     ebook: str
@@ -74,42 +75,6 @@ fn works(catalog: Catalog) -> Vec<Book> {
     move books
 }
 
-// The sample EPUBs have a single spine item at this path. Read only its
-// paragraphs, without loading styles, scripts, images or external resources.
-fn chapter(raw: [u8]) -> Vec<str> fails { zip.Error, xml.Error } {
-    let limits = zip.Options { max_entries: 16, max_archive_bytes: 65536, max_entry_bytes: 32768 }
-    let archive = zip.Archive.from_bytes_with(raw, limits)?
-    let body = archive.bytes("chapter.xhtml", limits)?
-    paragraphs_in(body)? ?? []
-}
-
-fn paragraphs_in(body: [u8]) -> Option<Vec<str>> fails { xml.Error } {
-    let scanner = xml.Scanner.new()
-    scanner.try_push(body)?
-    scanner.finish()
-    let paragraphs: Vec<str> = []
-    let inside = false
-    let line = ""
-    loop {
-        match scanner.next()? {
-            .Token { token } => {
-                if token.kind is .StartTag && token.named(scanner.buffer(), "p") {
-                    inside = true
-                    line.clear()
-                } else if inside && token.kind is .Text {
-                    line.push(xml.decode(token.content(scanner.buffer())))
-                } else if inside && token.kind is .EndTag && token.named(scanner.buffer(), "p") {
-                    if paragraphs.len() >= 50000 { return .None }
-                    paragraphs.push(line.trim())
-                    inside = false
-                }
-            }
-            .NeedMore | .Eof => break
-        }
-    }
-    .Some(move paragraphs)
-}
-
 fn Book.frames(b: Book) -> u64 { if b.duration > 0 { b.duration } else { b.pcm.len() / 2 } }
 
 // Reject unusable chapter lists independently of the text-to-audio map.
@@ -135,17 +100,6 @@ fn Book.current_chapter(b: Book) -> Option<u64> {
     active
 }
 
-// Fixture cue index is the paragraph index. Do not estimate a cue in a gap.
-fn valid_cues(cues: Vec<Cue>, paragraphs: u64, frames: u64) -> bool {
-    if cues.is_empty() || cues.len() != paragraphs { return false }
-    let prev: u64 = 0
-    for cue in cues {
-        if cue.start < prev || cue.start >= cue.end || cue.end > frames { return false }
-        prev = cue.end
-    }
-    true
-}
-
 fn passage(cues: Vec<Cue>, frame: u64) -> Option<u64> {
     for i in 0..cues.len() {
         if frame >= cues[i].start && frame < cues[i].end { return .Some(i) }
@@ -159,33 +113,4 @@ fn library_state(catalog: Catalog) -> State {
         if item.place is .Some(p) { clock = std.num.max(clock, p.updated) }
     }
     State { books: works(catalog), lists: (catalog.collections ?? []).clone(), clock }
-}
-
-fn samples(root: str = "") -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let raw = std.sys.Fs.read_text("${root}fixtures/catalog.json")?
-    let pages = std.json.decode<Vec<Catalog>>(raw)?
-    let .Some(catalog) = snapshot(pages) else { fail std.Malformed { at: 0 } }
-    let s = library_state(catalog)
-    for b in mut s.books {
-        if !b.ebook.is_empty() {
-            let data = std.sys.Fs.read("${root}fixtures/${b.ebook}.epub") ?? []
-            b.text = chapter(data) ?? []
-        }
-        if !b.audio.is_empty() {
-            let pcm = std.sys.Fs.read("${root}fixtures/${b.audio}.pcm") ?? []
-            if pcm.len() % 2 == 0 && pcm.len() <= std.u32.MAX.to_u64() {
-                b.peaks = peaks(pcm)
-                b.pcm = move pcm
-                for j in 0..b.editions.len() {
-                    if b.editions[j].id == b.audio { b.chapters = audio_chapters(b.editions[j].chapters, b.frames()) }
-                }
-            }
-            if !b.text.is_empty() {
-                let json = std.sys.Fs.read_text("${root}fixtures/${b.audio}.json") ?? ""
-                let cues = std.json.decode<Vec<Cue>>(json) ?? []
-                if valid_cues(cues, b.text.len(), b.frames()) { b.cues = move cues }
-            }
-        }
-    }
-    move s
 }

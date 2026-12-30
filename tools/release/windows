@@ -19,6 +19,9 @@ CC="$cpu-w64-mingw32-clang" tools/audio-library "$work/ff-$cpu" "$build/sdl" "$b
 tools/release/audio-source "$work/ff-$cpu" "$build/app"
 cp -R windows/licenses "$build/app/llvm-mingw-licenses"
 if [[ $machine == AMD64 ]]; then
+    llvm-readobj --file-headers --coff-imports "$build/app/PagehoundAudio.dll" > "$build/headers"
+    grep -q 'Machine: IMAGE_FILE_MACHINE_AMD64 ' "$build/headers"
+    if grep -Ei 'Name: (vcruntime|msvcp|libwinpthread|libunwind|libgcc)' "$build/headers"; then exit 1; fi
     cp "$build/sdl/lib/PagehoundAudio.lib" "$build/"
     exit 0
 fi
@@ -35,7 +38,7 @@ for f in "$build/app/PagehoundAudio.dll" "$build/app/Pagehound.exe" "$build/app/
     grep -q "Machine: IMAGE_FILE_MACHINE_$machine " "$build/headers"
     if grep -Ei 'Name: (vcruntime|msvcp|libwinpthread|libunwind)' "$build/headers"; then exit 1; fi
 done
-cp -R assets fixtures LICENSE NOTICE PRIVACY.md "$build/app/"
+cp -R assets LICENSE NOTICE PRIVACY.md "$build/app/"
 cp "$build/src/LICENSE.txt" "$build/app/SDL2-2.32.10-LICENSE.txt"
 out="$dist/Pagehound-Windows-arm64-Setup.exe"
 makensis -V2 -DCPU="$machine" -DVERSION="$version" -DOUTPUT="$out" -DPAYLOAD="$build/app" \

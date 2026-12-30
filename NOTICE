@@ -20,5 +20,5 @@ license, original source and the scripts for rebuilding the shared library.
 Windows includes LLVM and MinGW-w64 notices in llvm-mingw-licenses.
 Windows x64 includes the Microsoft Visual C++ runtime.
 
-The time zone coordinates in fixtures/zones.json come from Pagehound Web's
+The time zone coordinates in assets/zones.json come from Pagehound Web's
 copy of public-domain IANA zone.tab data and its aliases.

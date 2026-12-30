@@ -29,6 +29,10 @@ fn State.queue_jacket(mut s: State, index: u64) {
     if index >= s.books.len() || s.net.visible.contains(index) { return }
     s.net.visible.push(index)
     let missing = if s.projecting() { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
+    if !s.online() {
+        if missing && s.books[index].source is .Some(f) && f.picture { s.net.lookup.push(.Jacket { index }) }
+        return
+    }
     let path = s.shelf_path(index)
     if !missing && !s.net.stale.contains(path) { return }
     if !path.is_empty() && !s.net.absent.contains(path) { s.net.covers.push(.Jacket { index }) }
@@ -36,7 +40,7 @@ fn State.queue_jacket(mut s: State, index: u64) {
 
 fn State.queue_covers(mut s: State) {
     s.invalidate_cover()
-    if !s.online() || s.settings != .Closed { return }
+    if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
     if s.current is .Some(i) { s.queue_jacket(i) }
     else {
         let groups = directory(s)

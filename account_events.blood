@@ -355,7 +355,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         s.queue_covers()
         return true
     }
-    // Allow-list browsing and account controls. The sample editor and player
+    // Allow-list browsing and account controls. The local editor and player
     // never receive commands for server records.
     if msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
         msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear {
@@ -378,6 +378,7 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.device_event(msg, mut cmds) { return }
     if msg is .RestoreLogin && !s.online() && !s.net.loading() { s.restore_login(); return }
     if msg is .SignIn { s.net.usage.now = wall_ms() }
     if s.online() {
@@ -387,6 +388,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             msg is .Quit || msg is .SignOut || msg is .Shelf || msg is .ByAuthor || msg is .Show ||
             msg is .Select || msg is .Reload) { s.flush_text_place() }
     }
+    let was_open = s.current
+    let leaving = msg is .Shelf || msg is .ByAuthor
+    let persist = leaving || msg is .Quit || msg is .Play || msg is .Save || msg is .ConfirmRemove ||
+        msg is .BookmarkTime || msg is .Rate || msg is .Membership || msg is .Seek || msg is .Show
     let poll = msg is .Poll
     let tick = msg is .Tick
     if poll || tick { s.stream_step(tick) }
@@ -402,7 +407,15 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let prior = if cancel { s.appearance.clone() } else { Appearance {} }
     if !handled && !s.account_event(msg, mut cmds) && !(msg is .RefreshLook) { on(mut s, move msg, mut cmds) }
     if cancel { s.appearance = move prior }
-    if s.online() && reindex { s.queue_covers() }
+    if !s.online() && s.local.loaded {
+        if leaving && was_open is .Some(i) && i < s.books.len() {
+            s.books[i].text.clear()
+            s.books[i].positions.clear()
+            s.books[i].toc.clear()
+        }
+        if !poll && (persist || s.current.is_some()) { s.device_checkpoint(persist) }
+    }
+    if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
     s.pump(poll)
     s.align_reader()

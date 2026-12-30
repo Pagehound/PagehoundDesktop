@@ -7,7 +7,7 @@ trap 'hdiutil detach "$mountpoint" || hdiutil detach -force "$mountpoint"' EXIT
 app="$mountpoint/Pagehound.app"
 test "$(readlink "$mountpoint/Applications")" = /Applications
 test -s "$app/Contents/Frameworks/libPagehoundAudio.dylib"
-test -s "$app/Contents/Resources/fixtures/catalog.json"
+test -s "$app/Contents/Resources/assets/appearance.json"
 test -s "$app/Contents/Resources/assets/pagehound.png"
 codesign --verify --deep --strict "$app"
 for file in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Pagehound"; do
@@ -16,6 +16,8 @@ for file in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Pagehound"; 
 done
 if [[ ${3:-} == launch ]]; then
     test "$(uname -m)" = "$2"
+    "$app/Contents/MacOS/Pagehound" --check-audio "$PWD/fixtures/audio"
+    test ! -e "$app/Contents/Resources/fixtures"
     cd /tmp
     "$app/Contents/MacOS/Pagehound" &
     pid=$!

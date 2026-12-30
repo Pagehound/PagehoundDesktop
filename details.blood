@@ -150,8 +150,17 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
         if !s.online() {
             let modes: Vec<Mode> = []
             for mode in [Mode.Read, .Listen, .Along] { if b.supports(mode) { modes.push(mode) } }
-            if modes.is_empty() { account_text(mut v, t, "missing", "Book unavailable. Restore the sample files and reopen Pagehound.") }
+            if modes.is_empty() { account_text(mut v, t, "missing", "Can’t open this book. Check the original file.") }
             else { detail_modes(mut v, modes, s.mode, t, width, compact, false) }
+            if b.source.is_some() {
+                if s.local.removing {
+                    account_text(mut v, t, "confirm", "Remove this book and its saved place? The file stays on your device.")
+                    v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
+                        action(mut v, t, "Cancel", .Cancel)
+                        action(mut v, t, "Remove", .ConfirmRemove, true)
+                    }
+                } else { action(mut v, t, "Remove from library", .RemoveLocal) }
+            }
             return
         }
         let read = s.epub_track().is_some()

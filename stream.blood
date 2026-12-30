@@ -2,6 +2,7 @@ namespace pagehound_desktop
 
 extern service Media {
     fn available() -> i32 = "ph_stream_available"
+    fn probe(path: [u8], codec: i32, mut out: [u8]) -> f64 = "ph_probe"
     fn open(bytes: u64, codec: i32, start: f64, duration: f64, speed: f64, silent: i32) -> u64 = "ph_stream_open"
     fn wanted(id: u64) -> i64 = "ph_stream_wanted"
     fn feed(id: u64, offset: u64, data: [u8]) = "ph_stream_feed"
@@ -11,6 +12,7 @@ extern service Media {
 
 struct Stream {
     handle: u64 = 0
+    file: u64 = 0
     item: str = ""
     generation: str = ""
     continuing: bool = false
@@ -106,7 +108,8 @@ fn State.adopt_audio(mut s: State, frame: u64) {
 
 fn State.owns_audio(s: State) -> bool {
     let .Some(i) = s.current else { return false }
-    if i >= s.books.len() || s.mode == .Read || s.panel != .None || !s.online() { return false }
+    if i >= s.books.len() || s.mode == .Read || s.panel != .None { return false }
+    if !s.online() && s.books[i].source.is_none() { return false }
     let b = s.books[i]
     let .Some(j) = b.edition_index(b.audio) else { return false }
     let ed = b.editions[j]
@@ -136,6 +139,7 @@ fn State.listen_book(mut s: State) {
 fn State.stop_stream(mut s: State, failed: bool = false) needs { HTTPS, Media } {
     HTTPS.drop(s.stream.request)
     Media.close(s.stream.handle)
+    HTTPS.close_file(s.stream.file)
     s.stream = Stream { silent: s.stream.silent, checkpoint: s.stream.checkpoint, replay: s.stream.replay,
         continuing: s.stream.continuing, elapsed: s.stream.elapsed }
     s.player.playing = false
@@ -162,17 +166,29 @@ fn State.play_stream(mut s: State) needs { HTTPS, Media } {
     while index + 1 < tracks.len() && to_frame(tracks[index + 1].offset) <= start { index += 1 }
     let track = tracks[index]
     let offset = (start - std.num.min(start, to_frame(track.offset))).to_f64() / RATE.to_f64()
+    if !s.online() {
+        let .Some(f) = b.source else { return }
+        let file = HTTPS.open_file(std.bytes.of_str(f.path))
+        if file == 0 || HTTPS.file_size(file) != f.bytes {
+            HTTPS.close_file(file)
+            s.player.failed = true
+            return
+        }
+        s.stream.file = file
+    }
     let id = Media.open(track.bytes, codec(track.mime), offset, track.seconds, s.player.quarters.to_f64() / 4.0, if s.stream.silent { 1 } else { 0 })
     s.stream.item = b.audio.clone()
     s.stream.generation = b.editions[j].generation.clone()
     s.stream.handle = id
     s.stream.track = index
-    s.player.failed = id == 0
+    if id == 0 { s.stop_stream(true); return }
+    s.player.failed = false
     s.player.playing = id != 0
     s.player.buffering = id != 0
 }
 
 fn State.audio_checkpoint(mut s: State, finished: bool = false) {
+    if !s.online() { return }
     let .Some(i) = s.current else { return }
     if i >= s.books.len() || s.books[i].duration == 0 || s.player.drag.is_some() || s.mode == .Read || s.panel != .None { return }
     if s.stream.handle != 0 && !s.owns_audio() { return }
@@ -222,6 +238,18 @@ fn State.stream_step(mut s: State, tick: bool) needs { HTTPS, Media, std.sys.Clo
     let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { s.stop_stream(true); return }
     let track = s.books[i].editions[j].tracks[s.stream.track]
     let id = s.stream.handle
+    if !s.online() {
+        let at = Media.wanted(id)
+        if at >= 0 {
+            let pos = at.to_u64()
+            if pos >= track.bytes { s.stop_stream(true); return }
+            let data = Vec.filled<u8>(std.num.min<u64>(262144, track.bytes - pos), 0)
+            if HTTPS.read_piece(s.stream.file, pos, mut data) == 0 { s.stop_stream(true); return }
+            Media.feed(id, pos, data)
+        }
+        s.sample_audio(true)
+        return
+    }
     if s.stream.request != 0 {
         let req = s.stream.request
         let status = HTTPS.status(req)
@@ -342,10 +370,12 @@ fn State.finish_stream(mut s: State) needs { HTTPS, Media } {
 }
 
 fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media } {
-    if !s.online() || s.mode == .Read { return false }
+    if s.mode == .Read { return false }
     let .Some(i) = s.current else { return false }
     if i >= s.books.len() || s.books[i].duration == 0 || s.panel != .None { return false }
+    if !s.online() && s.books[i].source.is_none() { return false }
     if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream(); return false }
+    if msg is .Tick { return true }
     let note = msg is .AddNote { token } && s.player.notice == token && s.player.saved.is_some() && s.net.edits.free()
     if (msg is .DiscardEdit && s.net.edits.changed) || note || msg is .Shelf || msg is .Show || msg is .ByAuthor || msg is .Quit || msg is .SignOut ||
         msg is .UseServer || (msg is .Select { mode } && mode != s.mode) {

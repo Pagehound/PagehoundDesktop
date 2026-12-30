@@ -39,6 +39,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .ManageEdition { value: .Ebooks } => .Some(.Book)
         .Reload => .Some(.Refresh)
         .Upload => .Some(.Upload)
+        .AddBooks => .Some(.Plus)
+        .LocalLibrary | .RestoreLogin => .Some(.Library)
         .Shelf => .Some(.Library)
         .Show { panel: .Details } => .Some(.Details)
         .Show { panel: .Marks } | .Edit { task: .AddMark } => .Some(.Bookmark)
@@ -251,6 +253,10 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
     if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() {
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { screen: .Appearance })
+        if !s.online() && s.local.loaded {
+            v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .AddBooks)
+            v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .AddBooks)
+        }
         if s.net.can_upload() && s.transfer_ready() {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Upload)
             v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .Upload)
@@ -348,7 +354,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                 if quick {
                     let settings = Msg.Settings { screen: .Appearance }
                     let needed = gap + action_width(mut v, "Settings", settings)
-                    let search = width >= 700.0
+                    let search = width >= 700.0 && (s.online() || !s.books.is_empty())
                     let reserve: f32 = if search { 176.0 + gap } else { 0.0 }
                     let cost = if refresh { gap + action_width(mut v, "Refresh", .Reload) } else { 0.0 }
                     let words = room >= needed + labeled + reserve + cost
@@ -370,7 +376,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     action(mut v, t, "Style", style, false, .None, words)
                     action(mut v, t, "Settings", settings, false, .None, show_settings)
                 } else if s.settings == .Account {
-                    if !s.net.loading() { action(mut v, t, "Sample library", .Settings { screen: .Closed }, false, .None, room >= library_width + 70.0) }
+                    if !s.net.loading() { action(mut v, t, "On this device", .LocalLibrary, false, .None, room >= library_width + 70.0) }
                 } else { action(mut v, t, "Library", .Settings { screen: .Closed }, false, .None, room >= library_width) }
             }
         }

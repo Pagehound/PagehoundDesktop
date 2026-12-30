@@ -33,7 +33,7 @@ git diff --exit-code HEAD -- package.lock
 blood --frozen check
 blood --frozen build --release -o "$app\Pagehound.exe"
 
-Copy-Item assets, fixtures, LICENSE, NOTICE, PRIVACY.md -Destination $app -Recurse -Force
+Copy-Item assets, LICENSE, NOTICE, PRIVACY.md -Destination $app -Recurse -Force
 Copy-Item "$sdl\lib\x64\SDL2.dll" $app
 Copy-Item "$sdl\LICENSE.txt" "$app\SDL2-2.32.10-LICENSE.txt"
 $runtime = @(Get-Item "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\vcruntime140.dll")

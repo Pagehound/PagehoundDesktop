@@ -256,7 +256,7 @@ fn State.rows_for(s: State, groups: Vec<Group>) -> Vec<u64> {
 }
 
 fn State.page_bounds(s: State, count: u64) -> (u64, u64) {
-    if !s.online() || count <= PAGE_SIZE { return (0, count) }
+    if (!s.online() && !s.local.loaded) || count <= PAGE_SIZE { return (0, count) }
     let first = std.num.min(s.browser.offset, ((count - 1) / PAGE_SIZE) * PAGE_SIZE)
     (first, std.num.min(first + PAGE_SIZE, count))
 }

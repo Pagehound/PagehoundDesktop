@@ -17,7 +17,7 @@ fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
         return
     }
     let b = s.books[index]
-    if b.frames() > TEMPO_LIMIT { s.player.quarters = 4 }
+    if b.duration == 0 && b.frames() > TEMPO_LIMIT { s.player.quarters = 4 }
     s.mode = if s.filter == .Audio && b.supports(.Listen) { .Listen }
         else if s.filter == .Ebooks && b.supports(.Read) { .Read }
         else if b.started && b.supports(b.resume) { b.resume }
@@ -57,6 +57,7 @@ enum Edit {
     RemoveMark { index: u64 }
 }
 
+@derive(std.Json)
 struct Bookmark {
     label: str
     mode: Mode
