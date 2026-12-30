@@ -1,0 +1,252 @@
+namespace pagehound_desktop
+
+priv fn scope_count(s: State, expected: u64, library: str) {
+    let group = directory(s)
+    assert group.len() == 1 && group[0].members.len() == expected
+    for i in group[0].members {
+        assert s.visible_book(i)
+        if !library.is_empty() {
+            assert !s.net.shelf[i].editions.is_empty()
+            for ed in s.net.shelf[i].editions { assert ed.library_id() == library }
+        }
+    }
+}
+
+test "disposable Pagehound library filters" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [], settings: .Account }
+        assert !s.net.allows_scope("id:unavailable") && !s.net.allows_scope("private")
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
+        if std.sys.Env.var("PAGEHOUND_TEST_REJECT").is_some() { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535
+        defer HTTPS.drop(s.net.request)
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "branches"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        let c = ui.Cmds.new<Msg>()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        assert s.online() && a.libraries.len() == 3 && !s.net.private_enabled()
+        s.browser.section = .Books
+        scope_count(s, 57, "")
+        for lib in a.libraries {
+            let key = "id:${lib.id}"
+            let count: u64 = if lib.name == "Books" { 56 } else if lib.name == "Sections" { 1 } else { 0 }
+            assert count > 0 || lib.name == "Empty"
+            assert s.account_event(.Scope { value: key.clone() }, mut c)
+            assert s.browser.scope == key && s.projecting()
+            scope_count(s, count, lib.id)
+            if count == 56 {
+                s.browser.offset = 48
+                s.browser.rows = true
+                s.browser.order = .Added
+                s.filter = .Ebooks
+                s.browser.query = "Night Mail"
+                s.browser.status = .New
+                scope_count(s, 54, lib.id)
+            }
+            assert s.account_event(.Reload, mut c)
+            exchange(mut s)
+            assert s.browser.scope == key && s.projecting() && s.browser.section == .Books
+            if count == 56 {
+                assert s.browser.offset == 48 && s.browser.rows && s.browser.order == .Added
+                assert s.browser.query == "Night Mail" && s.filter == .Ebooks && s.browser.status == .New
+                scope_count(s, 54, lib.id)
+                s.browser.query = ""
+                s.filter = .All
+                s.browser.status = .Any
+            }
+            scope_count(s, count, lib.id)
+            if count == 0 {
+                s.browser.section = .Home
+                s.queue_covers()
+                assert s.net.covers.is_empty() && s.home.active.is_empty() && s.home.recent.is_empty()
+                s.browser.section = .Books
+            }
+        }
+        s.set_scope("")
+        scope_count(s, 57, "")
+        s.leave_account()
+        exchange(mut s)
+        assert !s.online() && s.browser.scope.is_empty() && s.net.shelf.is_empty()
+    }
+}
+
+test "refresh keeps a renamed library across 410 and drops removed views on the next valid snapshot" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.browser.section = .Authors
+    s.set_scope("id:home")
+    let people = directory(s)
+    assert people.len() == 1
+    s.browser.group = people[0].id.clone()
+    s.browser.author_ids = ["old"]
+    s.browser.rows = true
+    s.browser.offset = 48
+    s.browser.directory_offset = 72
+    s.browser.order = .Recent
+    s.filter = .Audio
+    s.net.job = .Catalog
+    reply(mut s, 410)
+    reply(mut s, 200, page.replace("Household", "Family"))
+    assert s.online() && s.net.catalog_ready && s.projecting()
+    assert s.net.account is .Some(account) && scope_label(account, s.browser.scope) == "Family"
+    assert s.browser.group == people[0].id && s.browser.author_ids.is_empty()
+    assert s.browser.order == .Recent && s.browser.rows && s.filter == .Audio
+    assert s.browser.offset == 0 && s.browser.directory_offset == 0
+    assert s.net.shelf[0].title == "House Audio" && s.shelf_path(0) == "/v1/covers/a"
+
+    s.net.job = .Catalog
+    reply(mut s, 200, page.replace("Household", "Family").replace("June", "Jean"))
+    assert s.browser.group.is_empty() && s.browser.section == .Authors
+    assert directory(s)[0].name == "Jean"
+    s.browser.query = "House"
+    let revoked = page.replace("{\"id\":\"home\",\"name\":\"Household\",\"visibility\":\"shared\"},", "")
+    let text = s.books[0].editions[0].clone()
+    text.pair = .None
+    let .Ok(at) = try revoked.find("\"items\":[") else { assert false; return }
+    let clean = revoked[0..at].clone()
+    clean.push("\"items\":${std.json.encode<Vec<Edition>>([text])},\"snapshot\":\"next\"}")
+    s.net.job = .Catalog
+    reply(mut s, 200, clean)
+    assert !s.net.catalog_ready && s.net.shelf.is_empty() && s.books.is_empty()
+    reply(mut s, 200, clean)
+    assert s.online() && s.net.catalog_ready && s.browser.scope.is_empty() && !s.projecting()
+    assert s.browser.query.is_empty() && s.browser.author_ids.is_empty() && s.filter == .All
+    assert s.net.shelf.is_empty() && s.books.len() == 1 && s.books[0].audio.is_empty()
+    assert directory(s).len() == 1 && directory(s)[0].name == "Elise"
+    assert !s.net.allows_scope("id:home") && s.shelf_path(0) == "/v1/covers/e"
+}
+
+test "refresh never reuses device or account navigation after a failed request and sign out" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.set_scope("private")
+    s.browser.query = "Secret"
+    s.browser.section = .Books
+    s.net.feedback = "Saved"
+    s.network_error("Offline")
+    assert s.net.refresh_view.is_some() && s.books.is_empty() && s.net.shelf.is_empty()
+    s.net.job = .Catalog
+    reply(mut s, 200, page)
+    assert s.browser.query == "Secret" && s.browser.scope == "private" && s.projecting()
+    scope_count(s, 1, "mine")
+    s.await_catalog(true)
+    s.disconnect("")
+    assert s.net.refresh_view.is_none() && s.browser.query.is_empty() && s.browser.scope.is_empty()
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    assert s.browser.section == .Home && s.browser.scope.is_empty() && s.net.shelf.is_empty()
+}
+
+test "both sides of a linked work count once in each authorized library" {
+    let s = author_sample()
+    s.browser.section = .Books
+    s.browser.group = ""
+    scope_count(s, 1, "")
+    for lib in ["east", "west"] {
+        s.set_scope("id:$lib")
+        scope_count(s, 1, lib)
+        assert s.net.shelf[0].editions.len() == 1
+    }
+    let .Some(a) = s.net.account else { assert false; return }
+    let ed = s.books[0].editions[0].clone()
+    ed.libraryId = "denied"
+    assert !s.net.permitted(a, ed)
+    let revoked = a.clone()
+    revoked.libraries.clear()
+    assert !s.net.permitted(revoked, ed)
+    ed.library = "east"
+    ed.libraryId = ""
+    assert !s.net.permitted(revoked, ed)
+    ed.library = ""
+    assert s.net.permitted(revoked, ed)
+}
+
+test "no search results and the last finished book leave the scoped genre open" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.browser.section = .Genres
+    s.set_scope("id:home")
+    s.browser.group = "mystery"
+    s.browser.query = "nothing"
+    s.browser.offset = 24
+    s.net.job = .Catalog
+    reply(mut s, 200, page)
+    assert s.browser.group == "mystery" && s.browser.offset == 0 && directory(s).is_empty()
+    assert s.group_heading("mystery") is .Some(g) && g.name == "Mystery" && g.members.is_empty()
+    assert s.group_heading("personal").is_none()
+    s.browser.query = ""
+    s.browser.status = .Active
+    assert directory(s).len() == 1
+    s.net.job = .Catalog
+    reply(mut s, 200, page.replace("\"finished\":false", "\"finished\":true"))
+    assert s.browser.group == "mystery" && s.browser.status == .Active && directory(s).is_empty()
+    s.net.job = .Catalog
+    reply(mut s, 200, page.replace("Mystery", "Fiction"))
+    assert s.browser.group.is_empty() && s.browser.section == .Genres
+}
+
+test "opening a newly transferred book outside the chosen library reveals its details" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s).replace("\"pair\":\"a\"", "\"pair\":null").replace("\"pair\":\"e\"", "\"pair\":null")
+    reply(mut s, 200, page)
+    assert s.books.len() == 2
+    s.set_scope("id:home")
+    s.net.reopen = "e"
+    s.net.job = .Catalog
+    reply(mut s, 200, page)
+    let .Some(i) = s.current else { assert false; return }
+    assert s.browser.scope.is_empty() && s.visible_book(i) && s.books[i].ebook == "e" && s.panel == .Details
+}
+
+priv fn draw_branches(s: State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    v.col("filters", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        filter_options(mut v, s, palette(false), width)
+    }
+}
+
+priv fn select_branch(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .Scope && s.account_event(msg, mut cmds)
+    move cmds
+}
+
+test "keyboard selects an authorized library with counts and one checked row at both widths" {
+    provide { std.sys.Host } {
+        for width in [320.0f32, 1080.0] {
+            let s = author_sample()
+            s.browser = Browser { section: .Home }
+            let scene = ui.Scene.new<Msg>(width, 600.0)
+            let shell = ui.FakeShell {}
+            for key in ["", "id:west", "id:east"] {
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_branches)
+                scene.input_with(mut s, .Key { key: .Tab }, draw_branches, select_branch)
+                scene.input_with(mut s, .Key { key: if key == "id:west" { .Space } else { .Enter } }, draw_branches, select_branch)
+                assert s.browser.scope == key
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_branches)
+                let (nodes, names) = controls(scene)
+                let rows: u64 = 0
+                for n in nodes {
+                    if n.role != ui.engine.Role.RadioButton.raw() { continue }
+                    assert n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width
+                    let start = n.label_at.to_u64()
+                    let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    assert label.ends_with(", 1 book")
+                    assert (n.flags & ui.CHECKED != 0) == (scene.focused() == ui.Id { bits: n.id })
+                    rows += 1
+                }
+                assert rows == 3
+            }
+            scene.close()
+            s.books[0].editions[1].libraryId = "west"
+            assert library_counts(s.books).lookup("west") == .Some(1)
+        }
+    }
+}

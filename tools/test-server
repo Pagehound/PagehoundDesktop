@@ -88,6 +88,7 @@ pagehound library-add Empty "$dir/empty"
 pagehound library-add Sections "$dir/sections"
 printf '%s\n' sample-local-127 | pagehound user-add sections --library Sections --download
 printf '%s\n' sample-local-127 | pagehound user-add travelers --library Sections --download
+printf '%s\n' sample-local-127 | pagehound user-add branches --library Books --library Sections --library Empty --download
 printf '%s\n' sample-local-127 | pagehound user-add switchers --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --download
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
@@ -113,3 +114,7 @@ python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/c
     -- tools/blood-linux test -k 'disposable Pagehound HTTPS server' \
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180' \
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server sync=90'
+# The server accepts two simultaneous logins. Do not race a third account
+# against the reader and two-client sync scenarios.
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound library filters' --timeout 90

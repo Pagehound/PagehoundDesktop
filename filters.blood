@@ -45,7 +45,7 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
             if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) && !s.local.blocked { action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 520.0) }
             if s.net.can_upload() && s.transfer_ready() { action(mut v, t, "Upload", .Upload, false, .None, v.width() >= 520.0) }
             if s.browser.section == .Home && !s.multiple_libraries() { return }
-            action(mut v, t, "Filters", .Filters)
+            action(mut v, t, "Filters", .Filters, false, .None, s.browser.section == .Home || v.width() >= 400.0)
             if showing_books(s.browser) {
                 v.row("layout", segments(mut v, t)) { mut v =>
                     choice(mut v, t, "Covers", .ViewAs { rows: false }, !s.browser.rows)
@@ -103,34 +103,60 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
 }
 
 fn State.multiple_libraries(s: State) -> bool {
-    s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1)
+    s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1 || !s.browser.scope.is_empty())
+}
+
+// Count works before applying search and progress. An ebook and recording
+// count once in a shared library or once in each if their libraries differ.
+fn library_counts(books: Vec<Book>) -> Map<str, u64> {
+    let counts = Map.new<str, u64>()
+    for b in books {
+        let prior = ""
+        for ed in b.editions {
+            let id = ed.library_id()
+            if id.is_empty() || id == prior { continue }
+            let count = counts.lookup(id) ?? 0
+            counts.insert(id.clone(), count + 1)
+            prior = move id
+        }
+    }
+    move counts
+}
+
+priv fn library_choice(mut v: ui.View<Msg>, t: Palette, label: str, key: str, selected: bool, total: u64) {
+    let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
+    let count = if total == 1 { "1 book" } else { "$total books" }
+    let color = if selected { t.accent } else { t.ink }
+    v.row("branch-$key", ui.Box { min_h: 48.0, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 7.0),
+        style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
+        activate(mut v, .Scope { value: key.clone() }, "$label, $count")
+        v.describe_radio(selected)
+        glyph(mut v, "library", if key.is_empty() { .Library } else { .Volume }, 20.0, color)
+        v.decorative()
+        v.text_box("name", label, .Fill, .Hug, v.style(type_style(color, 16.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
+        v.text("count", count, v.style(type_style(t.tint(0.74), 15.0)))
+        if selected { glyph(mut v, "selected", .Tick, 18.0, t.accent); v.decorative() }
+        else { v.rect("tick-space", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) }
+    }
 }
 
 fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    if s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1) {
-        v.col("audience", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-            let bar = if width >= 285.0 { v.open_row("scope", segments(mut v, t)) } else { v.open_col("scope", segments(mut v, t)) }
-            for value in ["", "shared", "private"] {
-                if !value.is_empty() && !s.net.private_enabled() { continue }
-                choice(mut v, t, scope_label(a, value), .Scope { value: value.clone() }, s.browser.scope == value ||
-                    (value == "shared" && s.browser.scope.starts_with("id:")))
-            }
-            v.end(move bar)
-            if s.net.private_enabled() && (s.browser.scope.is_empty() || s.browser.scope == "private") { return }
+    if s.multiple_libraries() && s.net.account is .Some(a) {
+        v.col("audience", ui.Box { gap: 4.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            if s.net.private_enabled() {
+                let bar = if width >= 285.0 { v.open_row("scope", segments(mut v, t)) } else { v.open_col("scope", segments(mut v, t)) }
+                for value in ["", "shared", "private"] {
+                    choice(mut v, t, scope_label(a, value), .Scope { value: value.clone() }, s.browser.scope == value ||
+                        (value == "shared" && s.browser.scope.starts_with("id:")))
+                }
+                v.end(move bar)
+                if s.browser.scope.is_empty() || s.browser.scope == "private" { return }
+            } else { library_choice(mut v, t, "All books", "", s.browser.scope.is_empty(), s.books.len()) }
+            let counts = library_counts(s.books)
             for lib in a.libraries {
                 if lib.visibility == "private" { continue }
                 let key = "id:${lib.id}"
-                let selected = key == s.browser.scope
-                let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
-                v.row(key, ui.Box { min_h: 44.0, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 7.0),
-                    style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
-                    activate(mut v, .Scope { value: key.clone() }, lib.library_label())
-                    v.describe_radio(selected)
-                    glyph(mut v, "library", .Library, 19.0, t.accent)
-                    v.decorative()
-                    v.text_box("name", lib.library_label(), .Fill, .Hug, v.style(type_style(if selected { t.accent } else { t.ink }, 16.0)))
-                    if selected { glyph(mut v, "selected", .Tick, 18.0, t.accent); v.decorative() }
-                }
+                library_choice(mut v, t, lib.library_label(), key, key == s.browser.scope, counts.lookup(lib.id) ?? 0)
             }
         }
     }

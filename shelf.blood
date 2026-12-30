@@ -325,6 +325,9 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
             return
         }
         let groups = directory(s)
+        if grouped && s.rows_for(groups).is_empty() {
+            if s.group_heading(s.browser.group) is .Some(heading) { groups.push(heading.clone()) }
+        }
         let inline_actions = section == .Collections && grouped && width >= 680.0 && s.edit is .None && s.personal(s.browser.group).is_some()
         if s.return_point.is_some() && !grouped { action(mut v, t, "Back", .PreviousBook) }
         if grouped {

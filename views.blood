@@ -38,6 +38,7 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .ManageEdition { value: .Audio } => .Some(.Headphones)
         .ManageEdition { value: .Ebooks } => .Some(.Book)
         .CloseAudio => .Some(.Close)
+        .Filters => if label == "Filters" { .Some(.Filter) } else { .None }
         .Reload => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
@@ -91,7 +92,7 @@ priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
 
 fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
     let dims = button_size(v.width(), msg)
-    let icon: f32 = if symbol(msg).is_some() { dims.side + 8.0 } else { 0.0 }
+    let icon: f32 = if symbol(msg, label).is_some() { dims.side + 8.0 } else { 0.0 }
     dims.pad * 2.0 + icon + v.measure_text(label, dims.font)
 }
 

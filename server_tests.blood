@@ -355,7 +355,9 @@ test "disposable Pagehound HTTPS server" {
             assert !s.online() && s.net.account.is_none()
             return
         }
-        assert s.online() && s.books.len() == 56 && !s.net.image.is_empty()
+        assert s.online()
+        assert s.books.len() == 56
+        assert !s.net.image.is_empty()
         s.browser.section = .Authors
         s.net.image.clear()
         s.queue_covers()

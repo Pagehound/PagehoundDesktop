@@ -156,6 +156,20 @@ fn directory(s: State) -> Vec<Group> {
     groups_for(s, s.books, s.browser, s.filter)
 }
 
+// A filter can hide every member while the group itself remains open.
+// Resolve only the heading, with no hidden members or cross-library data.
+fn State.group_heading(s: State, id: str) -> Option<Group> {
+    let raw = Browser { section: s.browser.section, scope: s.browser.scope.clone(),
+        group: id.clone(), author_ids: s.browser.author_ids.clone() }
+    let groups = if s.projecting() { groups_for(s, s.net.shelf, raw, .All) } else { groups_for(s, s.books, raw, .All) }
+    for g in groups {
+        if g.id != id { continue }
+        if g.shared && !raw.scope.is_empty() && g.members.is_empty() { return .None }
+        return .Some(Group { id: g.id.clone(), name: g.name.clone(), portrait: g.portrait.clone(), shared: g.shared })
+    }
+    .None
+}
+
 fn groups_for(s: State, books: Vec<Book>, browser: Browser, filter: Filter) -> Vec<Group> {
     let groups: Vec<Group> = []
     let ids = Map.new<str, u64>()

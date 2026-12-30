@@ -198,7 +198,7 @@ fn State.network_error(mut s: State, reason: str) {
         // Keep a same-account draft even if the new catalog is unavailable.
         // Until a retry succeeds, no edition can use stale switching revisions.
         let form = std.mem.replace(mut s.net.personal, PersonalSettings {})
-        s.clear_remote(false)
+        s.await_catalog(false)
         s.net.personal = move form
         s.net.keep_settings = true
         s.net.notice = reason.clone()
@@ -208,7 +208,7 @@ fn State.network_error(mut s: State, reason: str) {
     if !s.net.feedback.is_empty() && s.online() {
         // A receipt remains authoritative even if fetching the replacement catalog fails.
         s.net.notice = "${s.net.feedback} Couldn’t refresh the library. $reason"
-        s.clear_remote(false)
+        s.await_catalog(false)
     }
     if !s.online() {
         s.net.clear_password()
@@ -257,7 +257,7 @@ fn State.authenticated(mut s: State, data: str) {
             // replacing the catalog, even when the old target disappeared.
             if s.net.transfer.stage == .CancelDraft && safe_item(s.net.transfer.draft) {
                 let draft = s.net.transfer.draft.clone()
-                s.clear_remote()
+                s.await_catalog(true)
                 s.net.tokens = move tokens
                 s.net.account = .Some(move account)
                 s.net.transfer = Transfer { stage: .CancelDraft, draft, cancel: true,
@@ -267,7 +267,7 @@ fn State.authenticated(mut s: State, data: str) {
                 return
             }
             if !s.park_upload() && targets_changed { s.net.feedback = "Your upload choices changed. Check the library before continuing." }
-            s.clear_remote()
+            s.await_catalog(true)
             s.net.tokens = move tokens
             s.net.account = .Some(move account)
             if next == .Catalog && s.net.restarted && s.net.pages.is_empty() {
@@ -298,7 +298,7 @@ fn State.accept_page(mut s: State, data: str) {
     if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
     if s.net.restoring && s.net.pages.is_empty() { s.net.account = .Some(grants.clone()) }
     else if account != grants {
-        s.clear_remote()
+        s.await_catalog(true)
         s.net.account = .Some(grants.clone())
         // The first page following a 410 already starts a fresh snapshot.
         if !s.net.restarted || !s.net.pages.is_empty() {

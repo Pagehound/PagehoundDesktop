@@ -109,6 +109,10 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Private libraries and uploads
 
+**Filters** lists the libraries you can browse. Each count includes all books in that library before search, format and progress filters. A linked ebook and recording count once in the same library. If they belong to different libraries, each counts the book once. With a private library, choose **Shared** to see the individual shared libraries.
+
+**Refresh** keeps your current library, search, layout, sort and filters when you still have access. It returns to the directory if your group disappeared and to **All books** if the selected library is no longer available. [Library tests](../scope_tests.blood) cover a renamed library, an expired snapshot, a lost grant, an empty library and signing out.
+
 Desktop negotiates private library support at sign-in. Filters apply to editions before search, grouping, artwork and counts. A book can have a private ebook and a shared audiobook. Each lock refers to one format. The server decides which libraries and actions the account can use.
 
 The native chooser accepts one EPUB, M4B or M4A, or up to 512 MP3 tracks. The local limits are 128 MiB per EPUB and 8 GiB total. The server may impose smaller limits. Desktop sends one chunk at a time and shows the server’s track order. If the server finds a companion, the default is Keep private. A readable identical edition can be opened even without permission to contribute to its library. Changing the destination requires a new review. A removed destination never switches to another library automatically.
