@@ -31,6 +31,14 @@ struct ReadingFlow {
     layout: Reading = Reading {}
     dirty: bool = false
     moved: u64 = 0
+    // Opening the tools can cover the bottom of a page already read.
+    // Retain its boundary actions until the next navigation or reflow.
+    revealed_end: bool = false
+    // Following may scroll to keep narration above the expanded player.
+    // On closing it, restore the same line if the passage is still current.
+    before_tools: Option<ui.Anchor> = .None
+    before_row: u64 = 0
+    window_height: f32 = 0.0
 }
 
 fn State.reading_index(s: State) -> Option<u64> {
@@ -104,6 +112,11 @@ fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
     if f.rows.len() == 0 { return false }
     let id = f.list_id()
     let .Some(view) = scene.rect_of(id) else { return false }
+    if scene.rect_of(ui.key("window")) is .Some(window) && window.h != f.window_height {
+        f.window_height = window.h
+        f.revealed_end = false
+        f.before_tools = .None
+    }
     let shown = f.rows.shown()
     let anchor = f.rows.anchor
     let before = f.rows.rows.height(anchor.row)
@@ -111,6 +124,8 @@ fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
     if changed {
         let height = std.num.max<f32>(1.0, view.h)
         if f.width > 0.0 && f.width != view.w {
+            f.revealed_end = false
+            f.before_tools = .None
             // No wrapped heights from the previous column width remain.
             f.rows = estimated_rows(f.rows.len(), f.layout, f.rows.anchor.row, height)
         }
@@ -144,7 +159,7 @@ fn State.measure_reader(mut s: State, mut app: ui.app.Runner<u8, Msg>) {
 }
 
 fn ReadingFlow.at_end(f: ReadingFlow) -> bool {
-    f.height > 0.0 && f.rows.offset() + f.rows.view + 32 >= f.rows.rows.total()
+    f.revealed_end || (f.height > 0.0 && f.rows.offset() + f.rows.view + 32 >= f.rows.rows.total())
 }
 
 fn State.can_queue_text(s: State, b: Book) -> bool {

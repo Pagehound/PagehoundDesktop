@@ -7,6 +7,7 @@ enum Mode { Read, Listen, Along }
 enum Filter { All, Ebooks, Audio, Both, MissingAudio, MissingText }
 
 enum Msg {
+    ReadingControls { keyboard: bool }
     Upload
     PickFiles
     ChangeDestination
@@ -149,6 +150,7 @@ enum Msg {
 }
 
 struct State {
+    reader_controls: bool = false
     local: DeviceShelf = DeviceShelf {}
     local_files: Vec<u64> = []
     from_login: bool = false

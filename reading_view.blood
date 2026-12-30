@@ -51,42 +51,6 @@ priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
     }
 }
 
-fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, can_finish: bool) {
-    if b.blocked_section is .Some(n) { unavailable_section(mut v, b, t, n); return }
-    if !f.owns(b) { return }
-    let compact = options.column(v.width() - 2.0 * page_margin(v.width())) < 460.0
-    let section = f.section
-    let current = b.positions[section.start].spine
-    let can_leave = b.source.is_some() || !b.text_waiting || can_finish
-    paragraph_list(mut v, b, t, options, f, false, true)
-    v.row("sections", ui.Box { align: .Center, min_h: 44.0 }) { mut v =>
-        let prior = if section.start > 0 { b.section_at(section.start - 1).start } else { 0 }
-        let prev = b.gap_between(if section.start > 0 { b.positions[prior].spine + 1 } else { 0 }, current)
-        if (section.start > 0 || prev.is_some()) && (prev.is_none() || can_leave) {
-            let msg: Msg = if prev is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: prior } }
-            v.key(.Left, ui.Mods {}, msg.clone())
-            action(mut v, t, if compact { "Previous" } else { "Previous section" }, msg)
-        }
-        v.space()
-        let number = "${current + 1} of ${b.sections}"
-        if b.sections > 1 {
-            v.text("number", if compact { number } else { "Section $number" }, v.style(type_style(t.tint(0.72), 15.0)))
-        }
-        v.space()
-        let more = section.end < b.positions.len()
-        let gap = b.gap_between(current + 1, if more { b.positions[section.end].spine } else { b.sections })
-        if f.at_end() && (more || gap.is_some()) && (gap.is_none() || can_leave) {
-            let msg: Msg = if gap is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: section.end } }
-            v.key(.Right, ui.Mods {}, msg.clone())
-            action(mut v, t, if compact { "Next" } else { "Next section" }, msg)
-        } else if can_finish && !(b.source.is_some() && b.finished) && f.at_end() && b.has_ending() && b.edition_index(b.ebook) is .Some(j) {
-            if !(b.editions[j].place is .Some(p) && p.finished && !f.dirty) {
-                action(mut v, t, "Finish book", .FinishText, true)
-            }
-        }
-    }
-}
-
 priv fn excerpt(line: str, cap: u64) -> str {
     if line.len() <= cap { return line.clone() }
     let end = line.floor_char_boundary(cap)
@@ -158,7 +122,7 @@ fn reading_tools(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
 }
 
 
-priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, along: bool, enabled: bool, width: f32 = 0.0) {
+priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, along: bool, enabled: bool, width: f32) {
     let at = f.rows.shown()
     let hover = v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     let marker = v.style(ui.Style { radius: 1.5, bg: .Some(t.accent) })
@@ -179,7 +143,7 @@ priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Readin
     v.key(.Up, ui.Mods {}, .ScrollText { points: -line })
     v.key(.Down, ui.Mods {}, .ScrollText { points: line })
 
-    let line_width: ui.Sizing = if along { .Fixed { pt: options.column(width) } } else { .Fill }
+    let line_width: ui.Sizing = .Fixed { pt: options.column(width) }
     v.list(f.key(), ui.Box { w: line_width, h: .Fill }, at) { mut v =>
         for j in at.first..at.end {
             let i = section.start + j
@@ -208,21 +172,4 @@ priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Readin
             _ => .Pass
         }
     }
-}
-
-fn along_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, width: f32, enabled: bool) {
-    let row = b.detached ?? b.narrated
-    if f.item != b.ebook || f.timing != b.timing.id || f.rows.len() != b.text.len() || row >= b.positions.len() { return }
-    let spine = b.positions[row].spine
-    let label = if spine < b.toc.len() && !b.toc[spine].is_empty() { b.toc[spine].clone() }
-        else if b.sections > 1 { "Section ${spine + 1} of ${b.sections}" } else { b.title.clone() }
-    v.row("following", ui.Box { align: .Center, h: .Fixed { pt: 48.0 }, gap: 8.0 }) { mut v =>
-        let title = type_style(t.ink, if width < 420.0 { 18.0 } else { 22.0 }, ui.FACE_USER)
-        let room = width - (if b.detached.is_some() { action_width(mut v, "Rejoin audio", .Rejoin) + 8.0 } else { 0.0 })
-        v.text("title", fit_line(mut v, label, title, std.num.max<f32>(40.0, room)), v.style(title))
-        v.describe_heading()
-        v.space()
-        if b.detached.is_some() { action(mut v, t, "Rejoin audio", .Rejoin, true) }
-    }
-    paragraph_list(mut v, b, t, options, f, true, enabled, width)
 }

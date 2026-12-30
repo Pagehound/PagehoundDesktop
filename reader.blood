@@ -111,6 +111,7 @@ fn Book.show_modes(b: Book) -> bool {
 }
 
 priv fn opened(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    if s.reading_page() { reading_page(mut v, s, b, t, width); return }
     let mode = s.mode
     let refresh = s.can_refresh_library()
     let measure = if mode == .Listen { std.num.min<f32>(width, 1040.0) }
@@ -123,11 +124,8 @@ priv fn opened(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
                 v.text("missing", "Can’t open this book. Check the original file.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {
                 listen(mut v, b, s.player, t, measure, refresh, s.net.companion)
-            } else if mode == .Along && !b.timing.id.is_empty() && !b.positions.is_empty() {
-                along_text(mut v, b, t, s.options, s.along, measure, s.can_narrate(b))
-                transport(mut v, b, s.player, t, measure, mode, refresh)
-            } else if mode == .Read && !b.positions.is_empty() {
-                connected_text(mut v, b, t, s.options, s.flow, s.can_queue_text(b) && s.net.progress.problem.is_empty())
+            } else if mode == .Read && b.blocked_section is .Some(n) {
+                unavailable_section(mut v, b, t, n)
             } else {
                 prose(mut v, b, mode, t, s.options)
                 if mode == .Along { transport(mut v, b, s.player, t, measure, mode, refresh) }

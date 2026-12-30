@@ -123,6 +123,7 @@ fn Book.release_text(mut b: Book) {
     if b.source.is_some() { b.local_place = b.device_position() }
     b.text.clear()
     b.positions.clear()
+    b.text_offsets.clear()
     b.toc.clear()
     b.faces.clear()
     b.unreadable.clear()

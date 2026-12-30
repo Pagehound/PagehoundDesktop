@@ -176,6 +176,7 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
     if result.is_empty() { return false }
     b.text = move result
     b.positions = move positions
+    b.index_text_length()
     b.faces = move faces
     b.sections = order.len()
     b.toc = read_labels(archive, opf, package, paths, limits)

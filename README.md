@@ -45,11 +45,13 @@ Select your name in **Settings** to see storage and library totals or sign out o
 
 For books your server has matched, **Keep together** lets you turn a page and pick up the recording at that passage. Seek in **Listen** and the ebook moves with you. With **Ask me**, choose which saved place to start from. **Keep separate** disables Read Along for that book. Change this under **When switching formats** on the book page.
 
+**Read** and **Read Along** open with just the text and a footer showing the chapter and your progress through the book. Click the footer or the top edge of the page, or press **F10**, to show the controls. Scroll or press **Esc** to tuck them away. In **Read Along**, you can play or pause right from the footer.
+
 In **Read Along**, the text scrolls with the narration. Scroll on your own or use **Contents** or **Find** to look ahead while the recording plays. Choose **Rejoin audio** to follow along again. Select a matched paragraph to move the recording there. The marker disappears during gaps in the timing data.
 
 Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. Use the **15** arrows to skip back or ahead, or choose **1×** to change speed. A first jump deep into a variable-rate MP3 can take longer while the player indexes the recording.
 
-Select **Library** or press **Esc** to browse while you listen. Click the title in the bottom player to return to the book. If you paused before leaving, the recording stays paused.
+Select **Library** or press **Esc** with the controls hidden to browse while you listen. Click the title in the bottom player to return to the book. If you paused before leaving, the recording stays paused.
 
 In **Contents → Text**, preview a passage as you change the typeface, size, spacing and page width. **Book’s own** uses the section’s typeface when Desktop recognizes it. Text settings stay on this computer.
 
@@ -83,6 +85,7 @@ Open either picker while an audiobook is playing. You can preview changes withou
 
 | Key | Action |
 | --- | --- |
+| F10 | Show or hide the controls in **Read** and **Read Along**. |
 | ↑ / ↓ or Page Up / Page Down | Scroll by a line or a screen in **Read** and **Read Along**. |
 | ← / → | Go to the previous section or advance at the end of a section in **Read**. Skip one second when the playback slider has focus. |
 | Home / End | Jump to the start or end of the recording when the playback slider has focus. |

@@ -475,7 +475,7 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         let .Some(target) = s.books[i].paragraph_frame(row) else { return true }
         frame = target
         s.books[i].detached = .None
-        cmds.focus(along_play_button())
+        cmds.focus(s.reading_play_target())
     } else if msg is .Seek { frame: target } { frame = target }
     else if msg is .Skip { forward } { frame = if forward { frame + 15 * RATE } else { frame - std.num.min(frame, 15 * RATE) } }
     else { return false }

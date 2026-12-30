@@ -109,6 +109,7 @@ test "changing type from Text preserves the within-paragraph anchor and sends no
 test "detached Read Along changes column without moving playback or its transport" {
     provide { std.sys.Host } {
         let s = along_sample()
+        s.reader_controls = true
         s.books[0].text[6] = std.text.repeat("Chapter two. ", 300)
         s.browse_along(6)
         let scene = ui.Scene.new<Msg>(1200.0, 850.0)
@@ -194,6 +195,7 @@ test "explicit jumps to this paragraph reset its offset on server and device" {
 test "section controls respect the narrow prose column on a wide monitor" {
     provide { std.sys.Host } {
         let s = reader_sample(3, 1)
+        s.reader_controls = true
         for n in 0..3 { s.books[0].positions[n] = Position { spine: n, paragraph: 0 } }
         s.books[0].sections = 3
         s.options.measure = .Narrow
@@ -206,7 +208,7 @@ test "section controls respect the narrow prose column on a wide monitor" {
             let .Some(bar) = scene.rect_of(key) else { assert false; return }
             let .Some(left) = scene.rect_of(key.child("Previous")) else { assert false; return }
             let .Some(right) = scene.rect_of(key.child("Next")) else { assert false; return }
-            let .Some(label) = scene.rect_of(key.child("number")) else { assert false; return }
+            let .Some(label) = scene.rect_of(key.child("controls")) else { assert false; return }
             assert bar.w == s.options.column(984.0)
             assert left.x >= bar.x && left.x + left.w <= label.x
             assert label.x + label.w <= right.x && right.x + right.w <= bar.x + bar.w + 0.01

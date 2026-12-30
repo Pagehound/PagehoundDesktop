@@ -357,7 +357,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .BrowseText { row } { s.browse_along(row); return true }
     if msg is .Rejoin && s.along_index() is .Some(i) {
         s.books[i].detached = .None
-        if !s.player.changed_recording() { cmds.focus(along_play_button()) }
+        if !s.player.changed_recording() { cmds.focus(s.reading_play_target()) }
         return true
     }
     if msg is .AlongBook {
@@ -401,6 +401,21 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .ReadingControls { keyboard } {
+        let was_open = s.reader_controls
+        s.toggle_reader(keyboard, mut cmds)
+        if s.online() && was_open != s.reader_controls { s.net.usage.input(wall_ms(), false) }
+        return
+    }
+    if (msg is .ScrollText || msg is .BrowseText || msg is .ReadAt || msg is .Narrate) &&
+        (s.player.drag.is_some() || s.player.speed_menu.is_some()) && s.reading_page() { return }
+    if msg is .ScrollText || msg is .ReadAt || msg is .BrowseText || msg is .Narrate ||
+        msg is .Passage || msg is .SectionGap || msg is .Select || msg is .Show ||
+        msg is .Inspect || msg is .Resume || msg is .Shelf || msg is .ReturnAudio || msg is .SignOut {
+        s.reader_controls = false
+        s.flow.revealed_end = false
+        s.along.before_tools = .None
+    }
     if !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount ||
         msg is .PollWork || msg is .ClearNotice) { s.shelf_focus = ShelfFocus {} }
     if msg is .Inspect { index, .. } && showing_books(s.browser) && s.current.is_none() {
@@ -436,8 +451,18 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             return
         }
     }
+    let starting = msg is .Play && s.reader_controls && s.along_index().is_some() && !s.player.playing &&
+        s.player.drag.is_none() && s.player.speed_menu.is_none()
     let prior = s.options
     s.dispatch(move msg, mut cmds)
+    if s.reader_controls && !s.reading_page() {
+        s.reader_controls = false
+        s.flow.revealed_end = false
+        s.along.before_tools = .None
+    }
+    if starting && s.player.playing && s.reader_controls {
+        s.toggle_reader(false, mut cmds)
+    }
     if s.preview_size.is_some() && !s.shows_text_options() { s.preview_size = .None }
     if !prior.same_layout(s.options) {
         s.type_unsaved = !s.options.store(s.login.home)

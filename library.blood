@@ -30,6 +30,7 @@ struct Book {
     cover_ratio: f32 = 0.666667
     text: Vec<str> = []
     positions: Vec<Position> = []
+    text_offsets: Vec<u64> = []
     timing: Timing = Timing {}
     detached: Option<u64> = .None
     narrated: u64 = 0

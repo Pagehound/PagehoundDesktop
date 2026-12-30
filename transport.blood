@@ -117,12 +117,16 @@ fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: 
     }
 }
 
-fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool) {
-    let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
+fn playback_keys(mut v: ui.View<Msg>, p: Player) {
     if !p.changed_recording() {
         v.key(.Space, ui.Mods {}, .Play)
         v.key(.Char { ch: 'p' }, ui.Mods {}, .Play)
     }
+}
+
+fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool) {
+    let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
+    playback_keys(mut v, p)
     v.col("player", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         let player = v.scope_id()
         if p.speed_menu.is_some() {
