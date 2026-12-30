@@ -1,0 +1,128 @@
+namespace pagehound_desktop
+
+test "directory fan dimensions mirror web and fit both sides of the compact breakpoint" {
+    let front = jacket_pose(3, 0, false)
+    let right = jacket_pose(3, 1, false)
+    let left = jacket_pose(3, 2, false)
+    assert front.x == 0.5 && front.degrees == 0.0 && front.h == 0.64
+    assert left.degrees == -10.0 && right.degrees == 10.0
+    assert std.f32.abs(left.x + right.x - 1.0) < 0.0001
+    assert std.f32.abs(right.x - front.x - front.w * 0.46) < 0.0001
+    assert left.h == front.h * 0.9 && left.h == right.h
+    assert jacket_pose(2, 0, true).degrees == -5.0 && jacket_pose(2, 1, true).degrees == 8.0
+    assert jacket_pose(1, 0, true).h == 0.58 && jacket_pose(3, 0, true).w == 0.49
+    for width in [320.0f32, 619.0, 620.0, 621.0, 1080.0, 1220.0] {
+        let room = width - (if width < 620.0 { 24.0f32 } else { 96.0f32 })
+        let grid = fan_grid(room, width)
+        assert grid.cols >= 2 && grid.art <= grid.width && grid.width > 0.0
+        assert (grid.width + grid.gap) * grid.cols.to_f32() - grid.gap <= room + 0.01
+        if width <= 621.0 { assert grid.cols == 2 }
+    }
+}
+
+test "the first book paints last and cover replacement hides the old fan" {
+    let s = State { books: [] }
+    for n in 0..3 {
+        let id = ui.ImageId { raw: n.to_u32() + 1 }
+        s.books.push(Book { title: "Title", author: "Author", ebook: "item$n", audio: "", cover: id })
+        let pixels: Vec<u8> = [0, 0, 0, 255]
+        pixels[n] = 255
+        s.fans.remember(n, id, image.Image { w: 1, h: 1, pixels: move pixels })
+    }
+    let members: Vec<u64> = [0, 1, 2]
+    let art = compose_fan(members, s.books, s.fans.sources)
+    let mid = FAN_H / 2 * FAN_W
+    assert art[3] == 0 && art[(mid + 240) * 4] == 255
+    assert art[(mid + 396) * 4 + 1] == 255 && art[(mid + 84) * 4 + 2] == 255
+    let id = ui.ImageId { raw: 10 }
+    s.fans.page.push(Fan { members: members.clone(), covers: [s.books[0].cover, s.books[1].cover, s.books[2].cover], texture: id, dirty: false })
+    assert s.fans.picture(members, s.books) == id
+    assert s.fans.picture([2u64, 1, 0], s.books).is_none()
+    s.fans.page[0].covers[2] = ui.ImageId.none()
+    assert s.fans.picture(members, s.books) == id
+    s.fans.page[0].covers[2] = s.books[2].cover
+    s.books[2].cover = ui.ImageId.none()
+    assert s.fans.picture(members, s.books).is_none()
+    s.invalidate_cover()
+    assert s.fans.page.is_empty() && s.net.release == [id]
+}
+
+test "square audiobook fans fade completely at all texture boundaries" {
+    let books: Vec<Book> = []
+    for i in 0..3 { books.push(Book { title: "A", author: "B", ebook: "", audio: "a$i" }) }
+    let groups: Vec<Vec<u64>> = [[0, 1], [0, 1, 2]]
+    for members in groups {
+        let pixels = compose_fan(members, books, [])
+        for i in 0..FAN_H {
+            assert pixels[i * FAN_W * 4 + 3] == 0 && pixels[(i + 1) * FAN_W * 4 - 1] == 0
+        }
+        for i in 0..FAN_W {
+            assert pixels[i * 4 + 3] == 0 && pixels[((FAN_H - 1) * FAN_W + i) * 4 + 3] == 0
+        }
+    }
+}
+
+priv fn open_fan(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Group { id } { s.browser.group = id.clone() }
+    move cmds
+}
+
+test "each directory tile is one focusable group including empty collections" {
+    provide { std.sys.Host } {
+        for width in [320.0f32, 619.0, 620.0, 621.0, 1220.0] {
+            for enter in [true, false] {
+                let s = State { books: [], local: DeviceShelf { loaded: true, active: true } }
+                s.browser.section = .Collections
+                s.lists = [Collection { id: "a", name: "A very long name for a shelf without any members" },
+                    Collection { id: "b", name: "Weekend" }]
+                let scene = ui.Scene.new<Msg>(width, 940.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let hits: u64 = 0
+                for n in nodes {
+                    let at = n.label_at.to_u64()
+                    let label = names[at..at + n.label_len.to_u64()].to_str()?
+                    if label != "Weekend, 0 books" { continue }
+                    assert n.role == ui.engine.Role.Button.raw()
+                    assert n.x >= 0.0 && n.w >= 44.0 && n.h >= 44.0 && n.x + n.w <= width + 0.01
+                    hits += 1
+                    scene.input_with(mut s, .Focus { id: ui.Id { bits: n.id } }, draw_book_window, open_fan)
+                    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                    if enter { scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, open_fan) }
+                    else { scene.input_with(mut s, .Key { key: .Space }, draw_book_window, open_fan) }
+                }
+                assert hits == 1 && s.browser.group == "b"
+            }
+        }
+    }
+}
+
+test "finishing a book in the mini-player updates filtered fans on device and on the server" {
+    provide { std.sys.Host, std.os.Libc } {
+        for remote in [true, false] {
+            let s = State { books: [] }
+            if remote {
+                fake_login(mut s)
+                reply(mut s, 200, empty_page())
+            } else { s.local = DeviceShelf { loaded: true, active: true } }
+            s.browser.section = .Collections
+            s.browser.status = .Active
+            for n in 0..3 {
+                let ed = Edition { id: "a$n", title: "Book $n", author: "A", kind: "audio", generation: "g", pair: .None }
+                s.books.push(Book { title: "Book $n", author: "A", audio: "a$n", ebook: "", editions: [ed],
+                    duration: 60 * RATE, frame: 60 * RATE, started: true })
+            }
+            s.lists = [Collection { id: "list", name: "Reading", items: ["a0", "a1", "a2"] }]
+            s.mini = .Some(MiniPlayer { index: 0, item: "a0", generation: "g", mode: .Listen, trigger: ui.Id.none() })
+            s.queue_covers()
+            assert s.fans.page[0].members == [0u64, 1, 2]
+            if remote {
+                s.net.progress.pending = .Some(Pending { request: PlaceChange { item: "a0", base: 0, pairRevision: 0, generation: "g", seconds: 60.0, finished: true } })
+                s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":60,\"finished\":true},\"tied\":false}")
+            } else { s.device_checkpoint(true) }
+            assert s.books[0].finished && s.fans.page.len() == 1
+            assert s.fans.page[0].members == [1u64, 2] && s.net.visible == [1u64, 2, 0]
+        }
+    }
+}

@@ -158,26 +158,101 @@ fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
     }
 }
 
-fn group_row(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, g: Group, i: u64, width: f32) {
+priv fn open_group(mut v: ui.View<Msg>, g: Group) {
+    let open = Msg.Group { id: g.id.clone() }
+    v.on_click(open.clone())
+    v.on_key(.Space, ui.Mods {}, open.clone())
+    v.on_key(.Enter, ui.Mods {}, open)
+    v.describe_click_label("Open ${g.name}")
+}
+
+priv fn group_count(g: Group) -> str {
+    let count = if g.members.len() == 1 { "1 book" } else { "${g.members.len()} books" }
+    if g.shared { "$count · Shared" } else { count }
+}
+
+priv fn author_row(mut v: ui.View<Msg>, s: State, t: Palette, g: Group, i: u64, width: f32) {
     v.row_ix(i, row_target(mut v, t)) { mut v =>
-        v.on_click(.Group { id: g.id.clone() })
-        v.on_key(.Space, ui.Mods {}, .Group { id: g.id.clone() })
-        v.describe_click_label("Open ${g.name}")
-        if s.browser.section == .Authors {
-            portrait(mut v, s.net, t, g, if width > 600.0 { 56.0 } else { 44.0 })
+        open_group(mut v, g)
+        portrait(mut v, s.net, t, g, if width > 600.0 { 56.0 } else { 44.0 })
+        v.text_box("group", g.name, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
+        v.text("count", group_count(g), v.style(type_style(t.tint(0.76), 15.0)))
+    }
+}
+
+@derive(Copy)
+struct FanGrid { cols: u64, gap: f32, width: f32, art: f32 }
+
+fn fan_grid(width: f32, window: f32) -> FanGrid {
+    let small = window <= 620.0
+    let gap: f32 = if small { 16.0 } else { 32.0 }
+    let cols = if small && width >= 220.0 { 2u64 } else { std.num.max<u64>(1, ((width + gap) / (240.0 + gap)).to_u64()) }
+    let cell = (width + gap) / cols.to_f32() - gap
+    let height = if small { window * 0.32 } else { std.num.clamp<f32>(window * 0.16, 176.0, 219.2) }
+    FanGrid { cols, gap, width: cell, art: std.num.min(cell, height * 1.45) }
+}
+
+priv fn fan_view(mut v: ui.View<Msg>, s: State, t: Palette, g: Group, books: Vec<Book>, width: f32) {
+    let members = fan_members(s, g)
+    let texture = s.fans.picture(members, books)
+    let height = width * FAN_H.to_f32() / FAN_W.to_f32()
+    v.col("pile", ui.Box { h: .Fixed { pt: height }, align: .Center, justify: .Center }) { mut v =>
+        if !texture.is_none() {
+            v.image("fan", ui.Size.new(width, height), texture)
+            v.decorative()
+        } else if members.is_empty() {
+            v.col("empty", ui.Box { w: .Fixed { pt: width * 0.42 }, h: .Fixed { pt: width * 0.525 },
+                align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.05)),
+                    border: .Some(t.tint(0.13)), border_w: 1.0, radius: 9.0 }) }) { mut v =>
+                glyph(mut v, "book", .Book, std.num.min<f32>(54.0, width * 0.23), t.tint(0.65))
+            }
         } else {
-            let n: u64 = if width > 600.0 { 3 } else { 1 }
-            let covers = sorted_books(s, g)
-            v.row("covers", ui.Box { gap: 4.0, w: .Fixed { pt: n.to_f32() * 44.0 }, h: .Fixed { pt: 60.0 } }) { mut v =>
-                for j in 0..std.num.min(n, covers.len()) {
-                    v.col_ix(j, ui.Box { w: .Hug }) { mut v => art(mut v, books[covers[j]].cover, 40.0, 60.0, 3.0) }
+            let b = books[members[0]]
+            let pose = jacket_pose(members.len(), 0, b.ebook.is_empty() && !b.audio.is_empty())
+            let w = pose.w * width
+            let h = pose.h * width
+            let jacket = v.style(ui.Style { radius: 5.0, clip_children: true, shadow_blur: 16.0,
+                shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(ui.Color.from_rgb(0x20425a, 1.0)) })
+            v.col("single", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: jacket,
+                align: .Center, justify: .Center }) { mut v =>
+                if !b.cover.is_none() {
+                    let fit = if b.ebook.is_empty() { std.num.min(w, h * b.cover_ratio) } else { std.num.max(w, h * b.cover_ratio) }
+                    v.image("cover", ui.Size.new(fit, fit / b.cover_ratio), b.cover)
+                } else {
+                    glyph(mut v, "book", .Book, std.num.min<f32>(40.0, w * 0.4), ui.Color.from_rgb(0xffffff, 0.75))
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn group_tiles(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, groups: Vec<Group>, rows: Vec<u64>, width: f32) {
+    let grid = fan_grid(width, v.width())
+    let small = v.width() <= 620.0
+    let title = type_style(t.ink, if small { 18.0 } else { 23.0 }, ui.FACE_USER)
+    title.inherit_hover = true
+    title.hover_color = .Some(t.accent)
+    let count = type_style(t.tint(0.8), if grid.width < 154.0 { 14.0 } else { 15.0 })
+    v.col("stacks", ui.Box { gap: if small { 28.0 } else { 48.0 }, pad: ui.Insets { top: 10.0, bottom: 16.0 } }) { mut v =>
+        for row in 0..((rows.len() + grid.cols - 1) / grid.cols) {
+            v.row_ix(row, ui.Box { gap: grid.gap }) { mut v =>
+                for j in row * grid.cols..std.num.min((row + 1) * grid.cols, rows.len()) {
+                    let g = groups[rows[j]]
+                    v.col_ix(rows[j], ui.Box { w: .Fixed { pt: grid.width }, gap: 5.0, align: .Center,
+                        style: v.style(ui.Style { radius: 9.0, pressed_bg: .Some(t.tint(0.06)) }) }) { mut v =>
+                        open_group(mut v, g)
+                        v.describe_label("${g.name}, ${group_count(g)}")
+                        fan_view(mut v, s, t, g, books, grid.art)
+                        v.decorative()
+                        centered_caption(mut v, grid.width, "name", g.name, title)
+                        v.decorative()
+                        centered_caption(mut v, grid.width, "count", group_count(g), count)
+                        v.decorative()
+                    }
                 }
             }
         }
-        v.text_box("group", g.name, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
-        if g.shared { v.text("shared", "Shared", v.style(type_style(t.accent, 14.0))) }
-        let count = if g.members.len() == 1 { "1 book" } else { "${g.members.len()} books" }
-        v.text("count", count, v.style(type_style(t.tint(0.76), 15.0)))
     }
 }
 
@@ -276,13 +351,20 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
         v.col("results", ui.Box { gap: 12.0 }) { mut v =>
             let rows = s.rows_for(groups)
             let (first, last) = s.page_bounds(rows.len())
-            for pos in first..last {
-                let i = rows[pos]
-                let g = groups[i]
-                if s.browser.directory_view() {
-                    group_row(mut v, s, books, t, g, i, width)
-                    count += 1
-                } else {
+            if s.browser.directory_view() {
+                count = last - first
+                if section == .Authors {
+                    for pos in first..last {
+                        let i = rows[pos]
+                        author_row(mut v, s, t, groups[i], i, width)
+                    }
+                } else if count > 0 {
+                    group_tiles(mut v, s, books, t, groups, rows.slice(first, last), width)
+                }
+                paging(mut v, t, first, last, rows.len())
+            } else {
+                for pos in first..last {
+                    let g = groups[rows[pos]]
                     let matches = sorted_books(s, g)
                     if section == .Books && s.browser.query.is_empty() && s.mini.is_none() {
                         let recent: Option<u64> = .None
@@ -311,7 +393,6 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                     paging(mut v, t, start, end, matches.len())
                 }
             }
-            if s.browser.directory_view() { paging(mut v, t, first, last, rows.len()) }
         }
         if count == 0 {
             let filtered = s.filter != .All || s.browser.status != .Any

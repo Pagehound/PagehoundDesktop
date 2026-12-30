@@ -51,9 +51,14 @@ priv fn chapters(mut v: ui.View<Msg>, b: Book, t: Palette) {
     }
 }
 
-priv fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, style: ui.Style) {
+fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, style: ui.Style) {
     let st = v.style(style)
-    if text.len() > 1024 || v.measure_text(text, style.font) <= width {
+    if text.len() > 1024 {
+        v.text(name, fit_line(mut v, text, style, width), st)
+        v.describe_label(text)
+        return
+    }
+    if v.measure_text(text, style.font) <= width {
         v.text(name, text, st)
         return
     }
@@ -71,7 +76,10 @@ priv fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, 
     if !line.is_empty() { lines.push(move line) }
     v.col(name, ui.Box { align: .Center }) { mut v =>
         v.describe_label(text)
-        for i in 0..lines.len() { v.text("$i", lines[i], st); v.decorative() }
+        for i in 0..lines.len() {
+            v.text("$i", fit_line(mut v, lines[i], style, width), st)
+            v.decorative()
+        }
     }
 }
 

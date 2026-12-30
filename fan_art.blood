@@ -1,0 +1,230 @@
+namespace pagehound_desktop
+
+// ui.app has four rotation slots, a page can need 48. Composite up to three
+// jackets once, outside draw. All measurements are relative to the Web pile.
+const FAN_W: u64 = 480
+const FAN_H: u64 = 384
+
+@derive(Copy)
+struct JacketPose { w: f32, h: f32, x: f32, degrees: f32 }
+
+fn jacket_pose(n: u64, index: u64, square: bool) -> JacketPose {
+    let h: f32 = if !square { 0.64 } else if n < 3 { 0.58 } else { 0.49 }
+    let w: f32 = if square { h } else { h * 2.0 / 3.0 }
+    let angle: f32 = 0.0
+    let offset: f32 = 0.0
+    let scale: f32 = 1.0
+    if n == 2 {
+        if index == 0 { offset = -0.24; angle = -5.0 }
+        else { offset = 0.29; angle = 8.0; scale = 0.95 }
+    } else if n == 3 && index > 0 {
+        let sign: f32 = if index == 1 { 1.0 } else { -1.0 }
+        offset = sign * 0.46
+        angle = sign * 10.0
+        scale = 0.9
+    }
+    JacketPose { w: w * scale, h: h * scale, x: 0.5 + offset * w, degrees: angle }
+}
+
+fn fan_members(s: State, g: Group) -> Vec<u64> {
+    let books = sorted_books(s, g)
+    books.slice(0, std.num.min<u64>(3, books.len()))
+}
+
+struct FanSource { id: ui.ImageId, bitmap: image.Image }
+struct Fan {
+    members: Vec<u64>
+    covers: Vec<ui.ImageId> = []
+    texture: ui.ImageId = ui.ImageId.none()
+    dirty: bool = true
+}
+struct Fans {
+    // The source has the same lifetime as its ordinary cover, including
+    // stream-only and filtered views where there is no disk cache.
+    sources: Vec<FanSource> = []
+    page: Vec<Fan> = []
+}
+
+fn Fans.pending(f: Fans) -> bool {
+    for tile in f.page { if tile.dirty { return true } }
+    false
+}
+
+fn State.clear_fans(mut s: State) {
+    for tile in s.fans.page { if !tile.texture.is_none() { s.net.release.push(tile.texture) } }
+    s.fans.page.clear()
+}
+
+fn Fans.remember(mut f: Fans, index: u64, id: ui.ImageId, small: image.Image) {
+    let scale = std.num.min<f32>(1.0, 300.0 / std.num.max(small.w, small.h).to_f32())
+    let w = std.num.max<u32>(1, (small.w.to_f32() * scale).to_u32())
+    let h = std.num.max<u32>(1, (small.h.to_f32() * scale).to_u32())
+    if (try image.resize(small, w, h)) is .Ok(bitmap) {
+        f.sources.push(FanSource { id, bitmap: move bitmap })
+    }
+    for tile in mut f.page { if tile.members.contains(index) { tile.dirty = true } }
+}
+
+fn Fans.release(mut f: Fans, id: ui.ImageId, mut window: ui.Window) needs { ui.WindowHost } {
+    for i in 0..f.sources.len() {
+        if f.sources[i].id == id {
+            if (try f.sources.remove(i)) is .Err { break }
+            break
+        }
+    }
+    for tile in mut f.page {
+        if tile.covers.contains(id) {
+            if !tile.texture.is_none() { window.release_image(tile.texture) }
+            tile.texture = ui.ImageId.none()
+            tile.covers.clear()
+            tile.dirty = true
+        }
+    }
+    window.release_image(id)
+}
+
+fn Fans.picture(f: Fans, members: Vec<u64>, books: Vec<Book>) -> ui.ImageId {
+    for tile in f.page {
+        if tile.members != members || tile.covers.len() != members.len() { continue }
+        for j in 0..members.len() {
+            // An arriving image can replace a cloth placeholder in the
+            // next frame. A removed or changed image must vanish immediately.
+            if !tile.covers[j].is_none() && tile.covers[j] != books[members[j]].cover { return ui.ImageId.none() }
+        }
+        return tile.texture
+    }
+    ui.ImageId.none()
+}
+
+fn Fans.prepare(mut f: Fans, books: Vec<Book>, mut window: ui.Window) needs { ui.WindowHost } {
+    for tile in mut f.page {
+        if !tile.dirty { continue }
+        tile.dirty = false
+        tile.covers.clear()
+        for index in tile.members {
+            if index >= books.len() { return }
+            tile.covers.push(books[index].cover)
+        }
+        let pixels = compose_fan(tile.members, books, f.sources)
+        if !tile.texture.is_none() { window.release_image(tile.texture) }
+        tile.texture = window.upload_image(pixels, FAN_W, FAN_H)
+        return
+    }
+}
+
+fn compose_fan(members: Vec<u64>, books: Vec<Book>, sources: Vec<FanSource>) -> Vec<u8> {
+    let out = Vec.filled<u8>(FAN_W * FAN_H * 4, 0)
+    for layer in 0..members.len() {
+        let j = members.len() - layer - 1
+        let b = books[members[j]]
+        let square = b.ebook.is_empty() && !b.audio.is_empty()
+        let pose = jacket_pose(members.len(), j, square)
+        let found = for src in sources {
+            if src.id == b.cover {
+                paint_jacket(mut out, pose, src.bitmap, square)
+                break true
+            }
+        } else { false }
+        if !found { paint_jacket(mut out, pose, image.Image { w: 0, h: 0, pixels: [] }, square) }
+    }
+    move out
+}
+
+@inline
+priv fn sample_channel(p: [u8], i: u64, j: u64, stride: u64, a: f32, b: f32) -> f32 {
+    let top = p[i].to_f32() * (1.0 - a) + p[j].to_f32() * a
+    let bottom = p[i + stride].to_f32() * (1.0 - a) + p[j + stride].to_f32() * a
+    top * (1.0 - b) + bottom * b
+}
+
+priv fn cloth_stamp(x: f32, y: f32, hw: f32, hh: f32) -> bool {
+    let edge = std.f32.abs(y) / hh
+    let u = std.f32.abs(x) / hw
+    if u < 0.78 && std.f32.abs(edge - 0.83) < 0.006 { return true }
+    if u > 0.34 { return false }
+    let page = y / hw + 1.45 * u * (0.42 - u)
+    std.f32.abs(page) < 0.205 && (u < 0.014 || u > 0.31 || std.f32.abs(page) > 0.178)
+}
+
+// Inverse map from the pile to one rounded jacket. Keep a straight-alpha
+// texture for the native compositor, including the soft shadow on bare paper.
+priv fn paint_jacket(mut out: Vec<u8>, pose: JacketPose, src: image.Image, square: bool) {
+    let cx = pose.x * FAN_W.to_f32()
+    let cy = FAN_H.to_f32() / 2.0
+    let hw = pose.w * FAN_W.to_f32() * 0.5
+    let hh = pose.h * FAN_W.to_f32() * 0.5
+    let angle = pose.degrees * 0.0174532925
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let sx = src.w.to_f32() / (2.0 * hw)
+    let sy = src.h.to_f32() / (2.0 * hh)
+    // Web contains audiobook art in a square, but fills portrait jackets.
+    let scale = if square { std.num.max(sx, sy) } else { std.num.min(sx, sy) }
+    for row in 0..FAN_H {
+        let dy = row.to_f32() + 0.5 - cy
+        for col in 0..FAN_W {
+            let dx = col.to_f32() + 0.5 - cx
+            let x = dx * c + dy * s
+            let y = dy * c - dx * s
+            let ex = std.f32.abs(x) - hw
+            let ey = std.f32.abs(y) - hh
+            if ex > 32.0 || ey > 44.0 { continue }
+            let at = (row * FAN_W + col) * 4
+            let radius: f32 = if x < 0.0 { 5.0 } else { 10.0 }
+            let d = if ex > -radius && ey > -radius {
+                std.f32.sqrt((ex + radius) * (ex + radius) + (ey + radius) * (ey + radius)) - radius
+            } else { std.num.max(ex, ey) }
+            let mask = std.num.clamp<f32>(0.5 - d, 0.0, 1.0)
+            if mask < 1.0 {
+                let u = std.num.max<f32>(0.0, ex + 4.0)
+                let v = std.num.max<f32>(0.0, std.f32.abs(y - 13.0) - hh + 4.0)
+                let falloff = std.num.max<f32>(0.0, 1.0 - (u * u + v * v) / 1089.0)
+                // Fade the shadow inside the texture where the outer tips
+                // of square jackets approach its left and right edges.
+                let margin = std.num.min(std.num.min(col, FAN_W - col - 1), std.num.min(row, FAN_H - row - 1))
+                let fade = std.num.min<f32>(1.0, margin.to_f32() / 20.0)
+                let shade = (0.21 * falloff * falloff + 0.12 * std.num.clamp<f32>(1.0 - d / 7.0, 0.0, 1.0)) * fade * fade * (3.0 - 2.0 * fade)
+                if shade > 0.0 {
+                    let old = out[at + 3].to_f32() / 255.0 * (1.0 - shade)
+                    let total = old + shade
+                    for z in 0..3 {
+                        let ink: f32 = if z == 0 { 33.0 } else if z == 1 { 23.0 } else { 14.0 }
+                        out[at + z] = ((old * out[at + z].to_f32() + shade * ink) / total).to_u8()
+                    }
+                    out[at + 3] = (255.0 * total).to_u8()
+                }
+                if mask == 0.0 { continue }
+            }
+            let px = x * scale + src.w.to_f32() * 0.5
+            let py = y * scale + src.h.to_f32() * 0.5
+            let tex = src.w > 0 && src.h > 0 && px >= 0.0 && py >= 0.0 && px < src.w.to_f32() && py < src.h.to_f32()
+            let w = src.w.to_u64()
+            let h = src.h.to_u64()
+            let a = std.num.max<f32>(0.0, px - 0.5)
+            let b = std.num.max<f32>(0.0, py - 0.5)
+            let ix = a.to_u64()
+            let iy = b.to_u64()
+            let i = (iy * w + ix) * 4
+            let j = if ix + 1 < w { i + 4 } else { i }
+            let stride = if iy + 1 < h { w * 4 } else { 0u64 }
+            let fx = a - ix.to_f32()
+            let fy = b - iy.to_f32()
+            let old = (1.0 - mask) * out[at + 3].to_f32() / 255.0
+            let alpha = mask + old
+            let opacity = if tex { sample_channel(src.pixels, i+3, j+3, stride, fx, fy) / 255.0 } else { 0.0f32 }
+            let edge = (x + hw) / hw
+            let spine: f32 = if edge < 0.07 { 0.88 } else if edge < 0.1 { 1.08 } else { 1.0 }
+            // A cloth binding and an open-book stamp identify missing art.
+            let stamp = src.w == 0 && cloth_stamp(x, y, hw, hh)
+            for z in 0..3 {
+                let cloth: f32 = if z == 0 { 32.0 } else if z == 1 { 66.0 } else { 90.0 }
+                let ink = if tex { sample_channel(src.pixels, i+z, j+z, stride, fx, fy) * opacity + cloth * (1.0 - opacity) }
+                    else if stamp { if z == 0 { 224.0f32 } else if z == 1 { 212.0f32 } else { 181.0f32 } }
+                    else { cloth }
+                let value = (mask * ink * spine + old * out[at + z].to_f32()) / alpha
+                out[at + z] = std.num.min<f32>(255.0, value + 0.5).to_u8()
+            }
+            out[at + 3] = (255.0 * alpha).to_u8()
+        }
+    }
+}

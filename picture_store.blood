@@ -146,7 +146,7 @@ fn State.cached_picture(mut s: State, target: Picture, mut window: ui.Window) ->
 }
 
 fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
-    for id in s.net.release { window.release_image(id) }
+    for id in s.net.release { s.fans.release(id, mut window) }
     s.net.release.clear()
     if !s.net.image.is_empty() {
         let bytes = std.mem.take(mut s.net.image)
@@ -176,5 +176,9 @@ fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.
         } else if !s.cached_picture(target, mut window) { s.net.covers.push(target.clone()) }
         if s.net.lookup.is_empty() { s.net.covers.reverse(); break }
         if std.sys.Clock.now() - start > 6000000 { break }
+    }
+    if s.fans.pending() && (s.net.lookup.is_empty() || std.sys.Clock.now() - start < 6000000) {
+        if s.projecting() { s.fans.prepare(s.net.shelf, mut window) }
+        else { s.fans.prepare(s.books, mut window) }
     }
 }

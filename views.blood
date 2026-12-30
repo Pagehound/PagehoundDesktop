@@ -414,7 +414,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     }
 }
 
-priv fn player_title(mut v: ui.View<Msg>, text: str, style: ui.Style, room: f32) -> str {
+fn fit_line(mut v: ui.View<Msg>, text: str, style: ui.Style, room: f32) -> str {
     let end: Vec<u64> = [0]
     let line = ""
     for ch in text.chars() {
@@ -454,7 +454,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
             v.col("track", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 let title = type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)
                 let used: f32 = if skip { 282.0 } else if width >= 440.0 { 170.0 } else { 122.0 }
-                v.text("title", player_title(mut v, b.title, title, width - used), v.style(title))
+                v.text("title", fit_line(mut v, b.title, title, width - used), v.style(title))
                 let time = if p.changed_recording() { "Recording changed" } else if p.failed { "Playback stopped" }
                     else if p.reconnecting { "Reconnecting…" } else if p.buffering { "Buffering…" }
                     else { "${timestamp(b.frame)} / ${timestamp(b.duration)}" }

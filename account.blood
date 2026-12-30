@@ -210,6 +210,7 @@ fn cover_path(b: Book) -> str {
 }
 
 fn State.clear_remote(mut s: State, purge: bool = true) {
+    s.clear_fans()
     s.flow = ReadingFlow {}
     s.mini = .None
     s.seek_index = SeekIndex {}

@@ -38,7 +38,46 @@ fn State.queue_jacket(mut s: State, index: u64) {
     if !path.is_empty() && !s.net.absent.contains(path) { s.net.covers.push(.Jacket { index }) }
 }
 
+// A checkpoint can change which jackets belong on screen while the player
+// is minimized. Keep in-flight requests intact when the order hasn't changed.
+fn State.cover_rank(s: State, index: u64) -> Option<u64> {
+    if s.current.is_some() || s.settings != .Closed { return .None }
+    if s.projecting() { return cover_rank_for(s.net.shelf, s.browser, index) }
+    cover_rank_for(s.books, s.browser, index)
+}
+
+priv fn cover_rank_for(books: Vec<Book>, browser: Browser, index: u64) -> Option<u64> {
+    let b = books[index]
+    if !b.matches_status(browser.status) { return .None }
+    let rank: u64 = 0
+    if browser.order == .Recent {
+        // Twice the rank gives ties a midpoint without sorting the library.
+        for book in books {
+            if book.recent > b.recent { rank += 2 }
+            else if book.recent == b.recent { rank += 1 }
+        }
+    }
+    .Some(rank)
+}
+
 fn State.queue_covers(mut s: State) {
+    // Keep unchanged stacks warm while typing, sorting, or changing tabs.
+    let old = std.mem.take(mut s.fans.page)
+    s.request_covers()
+    for tile in old {
+        if tile.texture.is_none() { continue }
+        let reused = for next in mut s.fans.page {
+            if next.members != tile.members { continue }
+            next.covers = tile.covers.clone()
+            next.texture = tile.texture
+            next.dirty = tile.dirty
+            break true
+        } else { false }
+        if !reused { s.net.release.push(tile.texture) }
+    }
+}
+
+priv fn State.request_covers(mut s: State) {
     s.invalidate_cover()
     if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
     if s.current is .Some(i) { s.queue_jacket(i) }
@@ -56,7 +95,12 @@ fn State.queue_covers(mut s: State) {
                     if !id.is_empty() && (s.net.face(id).is_none() || s.net.stale.contains("/v1/portraits/$id")) && !s.net.absent.contains("/v1/portraits/$id") {
                         s.net.covers.push(.Portrait { id })
                     }
-                } else { stacks.push(sorted_books(s, g)) }
+                } else {
+                    let members = fan_members(s, g)
+                    if stacks.contains(members) { continue }
+                    if members.len() > 1 { s.fans.page.push(Fan { members: members.clone() }) }
+                    stacks.push(move members)
+                }
             }
             // One jacket per row before filling out the rest of the stacks.
             // Three per row * 24 rows fits the entire page in the texture cache.
@@ -147,23 +191,23 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
     }
     let .Jacket { index } = target else { return }
     if s.projecting() {
-        install_jacket(mut s.net.shelf, s.net.visible, index, small, mut window)
+        install_jacket(mut s.fans, mut s.net.shelf, s.net.visible, index, small, mut window)
     } else {
         // Details opened from a projected shelf need at most one unscoped
         // jacket. Keep the underlying page warm without a second full cache.
         if !s.net.shelf.is_empty() {
             for j in 0..s.books.len() {
                 if j != index && !s.books[j].cover.is_none() {
-                    window.release_image(s.books[j].cover)
+                    s.fans.release(s.books[j].cover, mut window)
                     s.books[j].cover = ui.ImageId.none()
                 }
             }
         }
-        install_jacket(mut s.books, s.net.visible, index, small, mut window)
+        install_jacket(mut s.fans, mut s.books, s.net.visible, index, small, mut window)
     }
 }
 
-priv fn install_jacket(mut books: Vec<Book>, visible: Vec<u64>, index: u64, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {
+priv fn install_jacket(mut fans: Fans, mut books: Vec<Book>, visible: Vec<u64>, index: u64, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {
     if index >= books.len() || !visible.contains(index) { return }
     let old = books[index].cover
     if old.is_none() {
@@ -174,13 +218,14 @@ priv fn install_jacket(mut books: Vec<Book>, visible: Vec<u64>, index: u64, smal
         }
         if count >= 3 * PAGE_SIZE + 1 {
             let .Some(i) = evict_candidate(visible, books) else { return }
-            window.release_image(books[i].cover)
+            fans.release(books[i].cover, mut window)
             books[i].cover = ui.ImageId.none()
         }
     }
     let texture = window.upload_image(small.pixels, small.w.to_u64(), small.h.to_u64())
     if texture.is_none() { return }
-    if !old.is_none() { window.release_image(old) }
+    if !old.is_none() { fans.release(old, mut window) }
+    fans.remember(index, texture, small)
     books[index].cover_ratio = small.w.to_f32() / small.h.to_f32()
     books[index].cover = texture
 }

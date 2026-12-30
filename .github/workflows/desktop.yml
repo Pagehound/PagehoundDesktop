@@ -74,6 +74,11 @@ jobs:
       - name: Build and mount both disk images
         if: runner.os == 'macOS'
         run: tools/release/macos
+      - name: Launch the Apple silicon DMG on the build runner
+        if: runner.os == 'macOS'
+        run: |
+          mv .blood/macos "$RUNNER_TEMP/pagehound-macos-build"
+          tools/release/test-dmg .blood/release/dist/Pagehound-macOS-arm64.dmg arm64 launch
       - name: Build ARM64 installer
         if: matrix.package == 'Windows-arm64'
         run: tools/release/windows
@@ -99,7 +104,6 @@ jobs:
   smoke:
     name: Test ${{ matrix.package }} on ${{ matrix.os }}
     needs: build
-    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -108,7 +112,6 @@ jobs:
         include:
           - { package: Windows-x64, os: windows-2025, arch: x64 }
           - { package: Windows-arm64, os: windows-11-arm, arch: arm64 }
-          - { package: macOS, os: macos-26, arch: arm64 }
           - { package: macOS, os: macos-15-intel, arch: x86_64 }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

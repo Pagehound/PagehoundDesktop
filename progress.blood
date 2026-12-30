@@ -263,8 +263,10 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
         if s.net.decisions.undo is .Some(u) && s.books[i].edition_index(u.request.item).is_some() {
             s.net.decisions.undo = .None
         }
+        let before = s.cover_rank(i)
         s.books[i].index_metadata()
         s.refresh_projection(i)
+        if before != s.cover_rank(i) { s.queue_covers() }
         s.net.progress.pending = .None
         if pending.later is .Some(queued) {
             let next = queued.clone()

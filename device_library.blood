@@ -402,7 +402,9 @@ fn State.device_checkpoint(mut s: State, final: bool) needs { std.sys.Fs, std.os
         if !final && now - s.local.checkpoint < 12000000000 { return }
         s.local.checkpoint = now
         if s.books[i].recent != s.clock || s.clock == 0 { s.clock = s.clock.saturating_add(1) }
+        let before = s.cover_rank(i)
         s.books[i].remember(s.audio_mode(), s.clock)
+        if before != s.cover_rank(i) { s.queue_covers() }
     }
     s.save_device()
 }

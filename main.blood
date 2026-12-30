@@ -148,6 +148,7 @@ struct State {
     from_login: bool = false
     net: Connection = Connection {}
     artwork: Artwork = Artwork {}
+    fans: Fans = Fans {}
     login: LoginStore = LoginStore {}
     folds: Map<u32, str> = Map.new<u32, str>()
     decoder: bool = false
@@ -216,6 +217,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
+    if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
     if !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
@@ -486,7 +488,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 if (try std.sys.Fs.write_atomic("${home}source", [])) is .Ok { state.local.active = false }
             }
             if state.net.job == .Discover && state.net.request == 0 { state.pump(false) }
-            if !state.net.image.is_empty() || !state.net.lookup.is_empty() || !state.net.release.is_empty() {
+            if state.fans.pending() || !state.net.image.is_empty() || !state.net.lookup.is_empty() || !state.net.release.is_empty() {
                 let _ = app.with_window(1) { mut w => state.images(mut w) }
                 app.invalidate(1)
             }

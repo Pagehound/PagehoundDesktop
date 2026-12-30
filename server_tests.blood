@@ -560,6 +560,17 @@ test "cold directory requests follow sorted rows, protect visible jackets and de
         s.lists = [Collection { id: "list", name: "Reading", items: ["book1", "book2", "book3", "book4"] }]
         s.queue_covers()
         assert s.net.visible == [4u64, 3, 2] && s.net.covers.len() == 3
+        // Both genres share the same stack. Re-filtering with the same
+        // ordered members must neither release it nor queue another render.
+        assert s.fans.page.len() == 1 && s.fans.page[0].members == s.net.visible
+        let texture = ui.ImageId { raw: 98 }
+        s.fans.page[0].texture = texture
+        s.fans.page[0].covers = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+        s.fans.page[0].dirty = false
+        s.browser.query = "Book"
+        s.queue_covers()
+        assert s.fans.page.len() == 1 && !s.fans.pending() && !s.net.release.contains(texture)
+        assert s.fans.picture([4u64, 3, 2], s.books) == texture
         s.net.job = .Idle
         s.net.get_reading = false; s.net.usage = SessionUse {}
         s.schedule()
@@ -568,6 +579,7 @@ test "cold directory requests follow sorted rows, protect visible jackets and de
         s.browser.query = "ZZZ"
         s.queue_covers()
         assert s.net.job == .Idle && s.net.covers.is_empty() && s.net.visible.is_empty()
+        assert s.fans.page.is_empty() && s.net.release.contains(texture)
     }
 }
 
