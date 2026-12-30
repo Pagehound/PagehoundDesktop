@@ -50,61 +50,6 @@ fn attr(t: xml.Token, buf: [u8], key: str) -> str {
     ""
 }
 
-fn container_path(data: [u8]) -> str fails { xml.Error } {
-    let scan = xml.Scanner.new()
-    scan.try_push(data)?
-    scan.finish()
-    loop {
-        let .Token { token } = scan.next()? else { break }
-        if (token.kind is .EmptyTag || token.kind is .StartTag) && token.named(scan.buffer(), "rootfile") {
-            return attr(token, scan.buffer(), "full-path")
-        }
-    }
-    ""
-}
-
-@derive(Eq)
-struct SpineItem { href: str = "", image: bool = false }
-
-fn reading_order(data: [u8]) -> Vec<SpineItem> fails { xml.Error } {
-    let scan = xml.Scanner.new()
-    scan.try_push(data)?
-    scan.finish()
-    let items = Map.new<str, SpineItem>()
-    let order: Vec<SpineItem> = []
-    let spine = false
-    let seen = false
-    let manifest = false
-    loop {
-        let .Token { token } = scan.next()? else { break }
-        let buf = scan.buffer()
-        if token.named(buf, "spine") {
-            if token.kind == .StartTag {
-                if seen { return [] }
-                seen = true
-                spine = true
-            } else if token.kind == .EndTag { spine = false }
-        }
-        if token.named(buf, "manifest") { manifest = token.kind == .StartTag }
-        if !(token.kind is .EmptyTag || token.kind is .StartTag) { continue }
-        if manifest && token.named(buf, "item") {
-            if items.len() >= 2048 { return [] }
-            let mime = attr(token, buf, "media-type")
-            let href = attr(token, buf, "href")
-            let id = attr(token, buf, "id")
-            if !id.is_empty() && !href.is_empty() {
-                items.insert(move id, SpineItem { href: move href, image: mime.starts_with("image/") })
-            }
-        }
-        if spine && token.named(buf, "itemref") && attr(token, buf, "linear") != "no" {
-            let path = items.lookup(attr(token, buf, "idref")) ?? SpineItem {}
-            if path.href.len() > 1024 || order.len() >= 512 { return [] }
-            order.push(move path)
-        }
-    }
-    move order
-}
-
 fn epub_path(package: str, href: str) -> Option<str> {
     let name = ""
     let .Ok(_) = try std.url.decode_component(std.text.split(href, "#")[0], mut name) else { return .None }
@@ -117,22 +62,29 @@ fn epub_path(package: str, href: str) -> Option<str> {
     .Some(move path)
 }
 
+// A missing range remembers an unreadable member. Repeating a chapter copies
+// the text into new native locations without inflating or parsing the entry again.
+@derive(Copy)
+struct DecodedSection {
+    rows: Option<TextSection> = .None
+    face: Option<ReaderFace> = .None
+}
+
 // Only text and known typeface IDs enter the reader. No filesystem extraction, external
 // resources, scripts, styles or document-supplied actions.
 fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
-    let limits = zip.Options { max_entries: 4096, max_archive_bytes: 16777216, max_entry_bytes: 8388608,
-        max_inflated_bytes: 67108864, max_inflate_bytes: 8388608 }
+    let limits = epub_limits()
     let archive = zip.Archive.from_bytes_with(raw, limits)?
-    let package = container_path(archive.bytes("META-INF/container.xml", limits)?)?
-    if package.is_empty() || package.len() > 1024 { return false }
-    let opf = archive.bytes(package, limits)?
-    let order = reading_order(opf)?
+    let package = package_path(archive, limits)?
+    let info = package_info(archive, package, limits)?
+    let order = info.order
     let paths: Vec<str> = []
     let result: Vec<str> = []
     let positions: Vec<Position> = []
     let unreadable: Vec<u64> = []
     let faces = Vec.filled<Option<ReaderFace>>(order.len(), .None)
     let styles = SheetCache {}
+    let decoded = Map.new<u64, DecodedSection>()
     let total: u64 = 0
     for spine in 0..order.len() {
         let slot = order[spine]
@@ -144,6 +96,18 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
         // Charge every occurrence before decoding, including repeated broken entries.
         total += archive.entries()[index].uncompressed_size
         if total > 8388608 { return false }
+        if decoded.lookup(index) is .Some(prior) {
+            let .Some(span) = prior.rows else { unreadable.push(spine); continue }
+            if result.len() + (span.end - span.start) > 50000 { return false }
+            faces[spine] = prior.face
+            for at in span.start..span.end {
+                let copy = result[at].clone()
+                result.push(move copy)
+                positions.push(Position { spine, paragraph: at - span.start })
+            }
+            continue
+        }
+        decoded.insert(index, DecodedSection {})
         let data = match try archive.bytes_at(index, limits) {
             .Ok(bytes) => move bytes
             .Err(e) => {
@@ -167,6 +131,8 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
         let .Some(paragraphs) = parsed else { unreadable.push(spine); continue }
         faces[spine] = section_face(data, archive, path, limits, mut styles)
         if result.len() + paragraphs.len() > 50000 { return false }
+        let span = TextSection { start: result.len(), end: result.len() + paragraphs.len() }
+        decoded.insert(index, DecodedSection { rows: .Some(span), face: faces[spine] })
         for paragraph in 0..paragraphs.len() {
             if paragraphs[paragraph].len() > 65536 { return false }
             result.push(paragraphs[paragraph].clone())
@@ -179,7 +145,7 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
     b.index_text_length()
     b.faces = move faces
     b.sections = order.len()
-    b.toc = read_labels(archive, opf, package, paths, limits)
+    b.toc = read_labels(archive, info.navigation, package, paths, limits)
     b.unreadable = move unreadable
     b.blocked_section = b.gap_between(0, b.positions[0].spine)
     if !b.unreadable.is_empty() { b.timing = Timing {} }

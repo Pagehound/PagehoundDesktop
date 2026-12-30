@@ -71,10 +71,19 @@ fn match_excerpt(line: str, query: str) -> str {
 }
 
 fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
-    let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
-    let at: u64 = 0
-    for n in 0..b.sections {
-        if b.unreadable.contains(n) {
+    let active = b.current_section(s.mode)
+    let list = s.chapter_list
+    let end = list.end()
+    if list.rows.len() > CONTENTS_BATCH {
+        v.row("chapters", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            if list.start > 0 { action(mut v, t, "Previous", .ContentsPage { forward: false }) }
+            v.text("count", "${list.start + 1}–$end of ${list.rows.len()}", v.style(type_style(t.tint(0.74), 15.0)))
+            if end < list.rows.len() { action(mut v, t, "Next", .ContentsPage { forward: true }) }
+        }
+    }
+    for index in list.start..end {
+        let n = list.rows[index].spine
+        let .Some(at) = list.rows[index].paragraph else {
             let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
             let muted = v.style(type_style(t.tint(0.74), 16.0))
             v.row("gap-$n", ui.Box { min_h: 48.0, align: .Center, gap: 16.0, pad: ui.Insets.all(8.0) }) { mut v =>
@@ -84,8 +93,8 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             }
             continue
         }
-        if at >= b.positions.len() || b.positions[at].spine != n { continue }
-        let selected = b.blocked_section.is_none() && row < b.positions.len() && n == b.positions[row].spine
+        if at >= b.positions.len() || at >= b.text.len() || b.positions[at].spine != n { continue }
+        let selected = active == .Some(n)
         let text = if n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title { b.toc[n].clone() }
             else { excerpt(b.text[at], if v.width() < 460.0 { 48 } else { 88 }) }
         let ink = if selected { t.accent } else { t.ink }
@@ -100,7 +109,6 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
                 if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
             if selected { glyph(mut v, "here", .Book, 20.0, ink) }
         }
-        at = b.section_at(at).end
     }
 }
 

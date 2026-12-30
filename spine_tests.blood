@@ -1,0 +1,209 @@
+namespace pagehound_desktop
+
+priv fn chapter_zip(opf: str, chapter: str) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    let container = "<c:container xmlns:c='urn:container'><decoy><rootfile full-path='wrong'/></decoy><c:rootfiles><c:rootfile full-path='OPS/book.opf'/></c:rootfiles></c:container>"
+    z.put("META-INF/container.xml", std.bytes.of_str(container), .Stored)?
+    z.put("OPS/book.opf", std.bytes.of_str(opf), .Stored)?
+    z.put("OPS/page.xhtml", std.bytes.of_str(chapter), .Stored)?
+    let nav = "<x:html xmlns:x='urn:xhtml' xmlns:epub='urn:epub'><x:nav epub:type='toc'><x:a href='../page.xhtml#start'> A <x:b>crossing</x:b> </x:a></x:nav></x:html>"
+    z.put("OPS/nav/index.xhtml", std.bytes.of_str(nav), .Stored)?
+    z.to_bytes()
+}
+
+test "EPUB direct children, prefixes and late manifest keep native paragraph locations" {
+    let metadata = "<metadata><dc:title>On &amp; On</dc:title><dc:creator><![CDATA[Noé]]></dc:creator><dc:subject>Travel</dc:subject><meta name='calibre:series' content='Track'/><meta name='cover' content='art'/><spine><itemref idref='fake'/></spine></metadata>"
+    let order = "<p:spine><p:itemref idref='art'/><p:itemref idref='x' linear='no'/><extra><itemref idref='x'/></extra><itemref idref='lost'/><itemref idref='x'/><p:itemref idref='x'/></p:spine>"
+    let files = "<p:manifest><item id='art' href='front.png' media-type='image/png'/><p:item id='x' href='page.xhtml'/><item id='nav' href='nav/index.xhtml' properties='other nav'/><extra><item id='x' href='bad'/><item properties='nav' href='bad'/></extra></p:manifest>"
+    let opf = "<p:package xmlns:p='urn:opf' xmlns:dc='urn:dc'>$metadata$order$files</p:package>"
+    let info = parse_package(std.bytes.of_str(opf))?
+    assert info.title == "On & On" && info.creator == "Noé" && info.series == "Track" && info.genres == ["Travel"]
+    assert info.jacket == "front.png" && info.navigation == "nav/index.xhtml" && info.order.len() == 4
+    let chapter = "<html><body><h1> Heading </h1><div>Ride   <em>the</em> <span hidden=''>empty</span> train<br/>Café &amp; sea</div><p><![CDATA[<end>]]></p></body></html>"
+    let data = chapter_zip(opf, chapter)?
+    let s = reader_sample(1, 0)
+    broken_copy(mut s, data, .Some(Place { revision: 7, spine: .Some(3), paragraph: 2 }))
+    let b = s.books[0]
+    assert b.sections == 4 && b.unreadable == [1u64] && b.text.len() == 8
+    assert b.text[0] == "Heading" && b.text[1] == "Ride the train" && b.text[2] == "Café & sea" && b.text[3] == "<end>"
+    assert b.positions[2] == Position { spine: 2, paragraph: 2 } && b.unmapped_paragraph == 6
+    assert b.positions[6] == Position { spine: 3, paragraph: 2 } && b.text[6] == b.text[2]
+    // Web assigns a TOC destination only to the first occurrence.
+    assert b.toc == ["", "", "A crossing", ""] && b.section_label(6) == "Section 4 of 4"
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.account_event(.Show { panel: .Reading }, mut cmds)
+    assert s.chapter_list.rows.len() == 3 && s.chapter_list.rows[0].paragraph.is_none()
+    assert s.chapter_list.rows[1].paragraph == .Some(0) && s.chapter_list.rows[2].paragraph == .Some(4)
+}
+
+test "EPUB rejects duplicate direct spines, incomplete trees and extra non-linear references" {
+    let ref = "<itemref idref='a'/>"
+    for opf in ["<package><spine/><spine>$ref</spine></package>", "<package><spine>$ref</spine><spine/></package>",
+        "<package><spine>$ref</spine>", "<package><spine>$ref</q:spine></package>", "<package><wrapper><spine>$ref</spine></wrapper></package>",
+        "<package><spine>$ref</spine></package><package/>", "<!DOCTYPE package [ ]><package><spine>$ref</spine></package>"] {
+        assert (parse_package(std.bytes.of_str(opf)) ?? EpubPackage {}).order.is_empty()
+    }
+    let skipped = "<itemref idref='a' linear='no'/>"
+    let body = "<package><spine>$ref${std.text.repeat(skipped, 4095)}"
+    let valid = "$body</spine></package>"
+    let over = "$body$skipped</spine></package>"
+    assert parse_package(std.bytes.of_str(valid))?.order.len() == 1
+    assert parse_package(std.bytes.of_str(over))?.order.is_empty()
+}
+
+test "EPUB repeated members charge each occurrence against chapter and row budgets" {
+    let repeated = std.text.repeat("<itemref idref='x'/>", 4096)
+    let opf = "<package><manifest><item id='x' href='page.xhtml'/></manifest><spine>$repeated</spine></package>"
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    // A readable neighbour distinguishes budget failure from an entirely broken book.
+    for count in [4094u64, 4095] {
+        let z = zip.Archive.new()
+        let refs = std.text.repeat("<itemref idref='bad'/>", count)
+        let book = "<package><manifest><item id='bad' href='broken'/><item id='ok' href='end'/></manifest><spine>$refs<itemref idref='ok'/></spine></package>"
+        z.put("META-INF/container.xml", std.bytes.of_str("<container><rootfile full-path='book'/></container>"), .Stored)?
+        z.put("book", std.bytes.of_str(book), .Stored)?
+        z.put("broken", std.bytes.of_str("<body>${std.text.repeat(" ", 2042)}"), .Stored)?
+        z.put("end", std.bytes.of_str("<body>${std.text.repeat(" ", 2048)}End</body>"), .Stored)?
+        assert b.load_epub(z.to_bytes())? == (count == 4094)
+        if count == 4094 { assert b.text == ["End"] && b.unreadable.len() == count }
+        b.release_text()
+    }
+    let data = chapter_zip(opf, "<body>Hello</body>")?
+    assert b.load_epub(data)? && b.positions.len() == 4096 && b.positions[4095].spine == 4095
+    b.release_text()
+    for chapter in ["<body>${std.text.repeat("a", 2048)}</body>",
+        "<body>${std.text.repeat("<p>Row</p>", 13)}</body>"] {
+        assert !b.load_epub(chapter_zip(opf, chapter)?)?
+        assert b.text.is_empty()
+    }
+}
+
+priv fn long_epub() -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    let container = "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>"
+    z.put("META-INF/container.xml", std.bytes.of_str(container), .Stored)?
+    let spine = "<spine>"
+    let nav = "<html><nav type='toc'>"
+    let manifest = "<package><metadata><title>Long Journey</title></metadata><manifest><item id='nav' href='nav.xhtml' properties='nav'/>"
+    for n in 0..4096 {
+        let path = "$n.xhtml"
+        manifest.push("<item id='i$n' href='$path'/>")
+        spine.push("<itemref idref='i$n'/>")
+        nav.push("<a href='$path'>Stop ${n + 1}</a>")
+        if n != 513 { z.put(path, std.bytes.of_str("<body><p>$n</p><p>End $n</p></body>"), .Stored)? }
+    }
+    z.put("nav.xhtml", std.bytes.of_str("$nav</nav></html>"), .Stored)?
+    z.put("book.opf", std.bytes.of_str("$manifest</manifest>$spine</spine></package>"), .Stored)?
+    z.to_bytes()
+}
+
+test "EPUB 4096 chapters restore, page Contents and jump to an exact late bookmark" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        let data = long_epub()?
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}long.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        std.sys.Fs.write(path, data)?
+        let local = State { books: [], login: LoginStore { home: root.clone() } }
+        local.open_device()
+        assert local.add_device_file(path) && local.books[0].title == "Long Journey"
+        local.prepare_device(0)
+        assert local.books[0].sections == 4096 && local.books[0].unreadable == [513u64]
+
+        let s = reader_sample(1, 0)
+        broken_copy(mut s, data, .Some(Place { revision: 7, spine: .Some(4094), paragraph: 1 }))
+        assert s.reading_index() == .Some(0) && s.books[0].unmapped_paragraph == 8187
+        assert s.books[0].text[8187] == "End 4094" && s.books[0].section_label(8187) == "Stop 4095"
+        assert s.books[0].toc[4095] == "Stop 4096"
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.account_event(.Show { panel: .Reading }, mut cmds)
+        assert s.chapter_list.rows.len() == 4096 && s.chapter_list.start == 4093
+        assert s.chapter_list.rows[513].paragraph.is_none() && s.chapter_list.rows[514].paragraph == .Some(1026)
+        for width in [320.0f32, 1080.0] {
+            let scene = ui.Scene.new<Msg>(width, 720.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let labels = names.to_str()?
+            assert nodes.len() < 150 && labels.contains("Stop 4095") && labels.contains("Previous") && !labels.contains("Stop 4000")
+            assert s.account_event(.ContentsPage { forward: false }, mut cmds)
+            assert s.chapter_list.start == 4061 && s.chapter_list.end() == 4093
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (earlier, other) = controls(scene)
+            assert earlier.len() < 180 && other.to_str()?.contains("Stop 4062") && other.to_str()?.contains("Next")
+            assert s.account_event(.ContentsPage { forward: true }, mut cmds)
+            assert s.chapter_list.start == 4093 && s.chapter_list.end() == 4096
+            scene.close()
+        }
+        for _ in 0..128 { assert s.account_event(.ContentsPage { forward: false }, mut cmds) }
+        assert s.chapter_list.start == 0 && s.chapter_list.end() == 29
+        assert s.account_event(.ContentsPage { forward: true }, mut cmds) && s.chapter_list.start == 29
+        assert s.account_event(.ReaderTab { tab: .Find }, mut cmds)
+        assert s.account_event(.ReaderTab { tab: .Contents }, mut cmds) && s.chapter_list.start == 4093
+        assert s.account_event(.Show { panel: .None }, mut cmds) && s.net.progress.pending.is_none()
+        let generation = s.books[0].editions[0].generation.clone()
+        s.net.jump = .Some(RemoteJump { item: "e", generation, mark: SavedMark { id: "late", spine: .Some(4095), paragraph: 1 } })
+        s.complete_jump()
+        s.align_reader()
+        assert s.books[0].unmapped_paragraph == 8189 && s.books[0].text[8189] == "End 4095"
+        let .Some(op) = s.net.progress.pending else { assert false; return }
+        assert op.request.spine == 4095 && op.request.paragraph == 1 && op.request.base == 7
+    }
+}
+
+test "EPUB long NCX labels reach the last chapter" {
+    let ncx = "<ncx><navMap>"
+    let paths: Vec<str> = []
+    for n in 0..4096 {
+        paths.push("$n.xhtml")
+        ncx.push("<navPoint> <navLabel> <text>Point $n</text> </navLabel> <content src='$n.xhtml'/> <extra/> <extra/> </navPoint>")
+    }
+    ncx.push("</navMap></ncx>")
+    let result = navigation_labels(std.bytes.of_str(ncx), "nav.ncx", "book.opf", paths)?
+    assert result.len() == 4096 && result[4095] == "Point 4095"
+}
+
+test "Contents keeps keyboard focus through page and tab changes" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let data = section_archive(Vec.filled<str>(98, "Chapter"))?
+        for width in [320.0f32, 1080.0] {
+            let s = reader_sample(1, 0)
+            broken_copy(mut s, data, .None)
+            offline_input(mut s)
+            let cmds = ui.Cmds.new<Msg>()
+            s.update_client(.Show { panel: .Reading }, mut cmds)
+            let root = ui.key("window").child("page").child("panel").child("book-${s.books[0].id()}-${s.panel}")
+            let next = root.child("chapters").child("Next")
+            let previous = root.child("chapters").child("Previous")
+            let scene = ui.Scene.new<Msg>(width, 720.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Focus { id: next }, draw_book_window, test_reader_event)
+            let starts = [32u64, 64, 96, 64, 32, 0]
+            for step in 0..starts.len() {
+                let start = starts[step]
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                assert s.chapter_list.start == start
+                assert scene.focused() == (if step < 2 || step == 5 { next } else { previous })
+                let .Some(rect) = scene.rect_of(scene.focused()) else { assert false; return }
+                assert rect.x >= 0.0 && rect.x + rect.w <= width && rect.y >= 0.0 && rect.y + rect.h <= 720.0
+            }
+            let tools = root.child("tools")
+            scene.input_with(mut s, .Focus { id: tools.child("Contents") }, draw_book_window, test_reader_event)
+            for label in ["Find", "Text", "Find", "Contents"] {
+                let back = label == "Contents" || (label == "Find" && s.reading_tab == .Text)
+                scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: back } }, draw_book_window, test_reader_event)
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let expected = if label == "Text" { ReadingTab.Text } else if label == "Find" { ReadingTab.Find } else { ReadingTab.Contents }
+                assert scene.focused() == tools.child(label) && s.reading_tab == expected
+            }
+            assert s.net.progress.pending.is_none() && s.books[0].unmapped_paragraph == 0
+            scene.close()
+        }
+    }
+}

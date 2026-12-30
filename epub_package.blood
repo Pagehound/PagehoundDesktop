@@ -1,0 +1,162 @@
+namespace pagehound_desktop
+
+// A full spine can have 4096 separate files plus its package, navigation and artwork.
+priv fn epub_limits() -> zip.Options {
+    zip.Options { max_entries: 50000, max_archive_bytes: 16777216, max_entry_bytes: 8388608,
+        max_inflated_bytes: 67108864, max_inflate_bytes: 8388608 }
+}
+
+// The scanner retains offsets in the original buffer until the next push.
+// Match full names on close but use local names for the OPF and container vocabulary.
+struct PackageTree {
+    parents: Vec<xml.Token> = []
+    root: bool = false
+    tokens: u64 = 0
+}
+
+priv fn PackageTree.accept(mut tree: PackageTree, t: xml.Token, buf: [u8], root: str) -> bool {
+    tree.tokens += 1
+    if tree.tokens > 200000 { return false }
+    if t.kind == .Declaration { return !(t.content(buf).to_str() ?? "").contains("[") }
+    if t.kind == .EndTag {
+        let .Ok(open) = try tree.parents.pop() else { return false }
+        return (open.qualified(buf).to_str() ?? "") == (t.qualified(buf).to_str() ?? "")
+    }
+    if t.kind != .StartTag && t.kind != .EmptyTag { return true }
+    if tree.parents.len() >= 80 { return false }
+    if tree.parents.is_empty() {
+        if tree.root || !t.named(buf, root) { return false }
+        tree.root = true
+    }
+    if t.kind == .StartTag { tree.parents.push(t) }
+    true
+}
+
+priv fn container_path(data: [u8]) -> str fails { xml.Error } {
+    let scan = xml.Scanner.new()
+    scan.try_push(data)?
+    scan.finish()
+    let tree = PackageTree {}
+    let path = ""
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        let depth = tree.parents.len()
+        if !tree.accept(token, buf, "container") { return "" }
+        if (token.kind == .EmptyTag || token.kind == .StartTag) && token.named(buf, "rootfile") &&
+            (depth == 1 || (depth == 2 && tree.parents[1].named(buf, "rootfiles"))) && path.is_empty() {
+            path = attr(token, buf, "full-path")
+        }
+    }
+    if !tree.parents.is_empty() || path.len() > 1024 { return "" }
+    move path
+}
+
+@derive(Eq)
+struct SpineItem { href: str = "", image: bool = false }
+
+struct EpubPackage {
+    order: Vec<SpineItem> = []
+    navigation: str = ""
+    jacket: str = ""
+    title: str = ""
+    creator: str = ""
+    series: str = ""
+    genres: Vec<str> = []
+}
+
+priv fn EpubPackage.field(mut info: EpubPackage, token: xml.Token, buf: [u8], part: str) {
+    let value = part.trim()
+    if value.is_empty() || value.len() > 1024 { return }
+    if token.named(buf, "title") && info.title.is_empty() { info.title = move value }
+    else if token.named(buf, "creator") && info.creator.is_empty() { info.creator = move value }
+    else if token.named(buf, "subject") && info.genres.len() < 32 { info.genres.push(move value) }
+}
+
+// Count raw references before filtering. Native places use linear indexes, including
+// missing and repeated entries. Resolve ID references only after the entire manifest.
+fn parse_package(data: [u8]) -> EpubPackage fails { xml.Error } {
+    if data.len() > 2097152 { return EpubPackage {} }
+    let scan = xml.Scanner.new()
+    scan.try_push(data)?
+    scan.finish()
+    let tree = PackageTree {}
+    let info = EpubPackage {}
+    let items = Map.new<str, SpineItem>()
+    let refs: Vec<str> = []
+    let count: u64 = 0
+    let seen = false
+    let part = ""
+    let cover_id = "cover"
+    let ncx = ""
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        let depth = tree.parents.len()
+        if !tree.accept(token, buf, "package") { return EpubPackage {} }
+        if depth == 3 && tree.parents[1].named(buf, "metadata") {
+            if token.kind == .EndTag { info.field(token, buf, part) }
+            if part.len() <= 1024 {
+                if token.kind == .Text { part.push(xml.decode(token.content(buf))) }
+                if token.kind == .Cdata { part.push(token.content(buf).to_str() ?? "") }
+            }
+        }
+        if token.kind != .StartTag && token.kind != .EmptyTag { continue }
+        if depth == 1 && token.named(buf, "spine") {
+            if seen { return EpubPackage {} }
+            seen = true
+        }
+        if depth != 2 { continue }
+        let parent = tree.parents[1]
+        if parent.named(buf, "metadata") {
+            part.clear()
+            if token.named(buf, "meta") {
+                let name = attr(token, buf, "name")
+                let value = attr(token, buf, "content")
+                if value.len() <= 1024 {
+                    if name == "cover" { cover_id = value.clone() }
+                    if name == "calibre:series" { info.series = move value }
+                }
+            }
+        } else if parent.named(buf, "manifest") && token.named(buf, "item") {
+            let href = attr(token, buf, "href")
+            if href.is_empty() { continue }
+            let mime = attr(token, buf, "media-type")
+            let properties = clean_label(attr(token, buf, "properties")).split(" ")
+            if href.len() <= 1024 {
+                if mime == "application/x-dtbncx+xml" { ncx = href.clone() }
+                if properties.contains("nav") { info.navigation = href.clone() }
+                if properties.contains("cover-image") { info.jacket = href.clone() }
+            }
+            let id = attr(token, buf, "id")
+            if !id.is_empty() {
+                if items.len() >= 50000 { return EpubPackage {} }
+                items.insert(move id, SpineItem { href: move href, image: mime.starts_with("image/") })
+            }
+        } else if parent.named(buf, "spine") && token.named(buf, "itemref") {
+            count += 1
+            if count > 4096 { return EpubPackage {} }
+            if attr(token, buf, "linear") != "no" { refs.push(attr(token, buf, "idref")) }
+        }
+    }
+    if !tree.parents.is_empty() || refs.is_empty() { return EpubPackage {} }
+    if !ncx.is_empty() { info.navigation = move ncx }
+    if info.jacket.is_empty() && items.lookup(cover_id) is .Some(cover) && cover.href.len() <= 1024 {
+        info.jacket = cover.href.clone()
+    }
+    for id in refs {
+        let slot = items.lookup(id) ?? SpineItem {}
+        if slot.href.len() > 1024 { return EpubPackage {} }
+        info.order.push(move slot)
+    }
+    move info
+}
+
+priv fn package_path(archive: zip.Archive, limits: zip.Options) -> str fails { zip.Error, xml.Error } {
+    container_path(archive.bytes("META-INF/container.xml", zip.Options { max_entry_bytes: 131072, ..limits })?)?
+}
+
+priv fn package_info(archive: zip.Archive, path: str, limits: zip.Options) -> EpubPackage fails { zip.Error, xml.Error } {
+    if path.is_empty() { return EpubPackage {} }
+    parse_package(archive.bytes(path, zip.Options { max_entry_bytes: 2097152, ..limits })?)?
+}

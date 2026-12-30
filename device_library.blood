@@ -179,45 +179,18 @@ priv fn DeviceFile.audio_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool nee
 
 priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool needs { std.sys.Fs } fails { zip.Error, xml.Error } {
     let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, 16777216) else { return false }
-    let limits = zip.Options { max_entries: 4096, max_archive_bytes: 16777216, max_entry_bytes: 8388608,
-        max_inflated_bytes: 67108864, max_inflate_bytes: 67108864 }
+    let limits = epub_limits()
     let archive = zip.Archive.from_bytes_with(bytes, limits)?
-    let package = container_path(archive.bytes("META-INF/container.xml", limits)?)?
-    let opf = archive.bytes(package, limits)?
-    if reading_order(opf)?.is_empty() { return false }
-    let scan = xml.Scanner.new()
-    scan.try_push(opf)?
-    scan.finish()
-    let field = ""
-    let part = ""
-    let jacket = ""
-    let name = "cover"
-    loop {
-        let .Token { token } = scan.next()? else { break }
-        let buf = scan.buffer()
-        if token.kind is .StartTag || token.kind is .EmptyTag {
-            for tag in ["title", "creator", "subject"] {
-                if token.kind is .StartTag && token.named(buf, tag) { field = tag.clone(); part = "" }
-            }
-            if token.named(buf, "meta") {
-                if attr(token, buf, "name") == "cover" { name = attr(token, buf, "content") }
-                if attr(token, buf, "name") == "calibre:series" { f.series = attr(token, buf, "content") }
-            }
-            if token.named(buf, "item") && (attr(token, buf, "properties").contains("cover-image") ||
-                (!name.is_empty() && attr(token, buf, "id") == name)) { jacket = attr(token, buf, "href") }
-        } else if token.kind is .Text && !field.is_empty() {
-            if part.len() <= 1024 { part.push(xml.decode(token.content(buf))) }
-        } else if token.kind is .EndTag && !field.is_empty() {
-            let value = part.trim()
-            if !value.is_empty() && value.len() <= 1024 {
-                if field == "title" && f.title.is_empty() { f.title = value.clone() }
-                if field == "creator" && f.author.is_empty() { f.author = value.clone() }
-                if field == "subject" && f.genres.len() < 32 { f.genres.push(value.clone()) }
-            }
-            field = ""
-        }
+    let package = package_path(archive, limits)?
+    let info = package_info(archive, package, limits)?
+    if info.order.is_empty() { return false }
+    f.title = move info.title
+    f.author = move info.creator
+    f.genres = move info.genres
+    f.series = move info.series
+    if !info.jacket.is_empty() && epub_path(package, info.jacket) is .Some(path) {
+        cover = archive.bytes(path, limits) ?? []
     }
-    if !jacket.is_empty() && epub_path(package, jacket) is .Some(path) { cover = archive.bytes(path, limits) ?? [] }
     true
 }
 

@@ -299,7 +299,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         if panel == .None && s.panel == .Reading { s.panel = .None; s.query = ""; return true }
         if panel == .Reading && s.books[i].supports(.Read) && s.panel == .None && !s.net.opening() {
             if !s.net.no_reading && s.net.reading.is_none() { s.net.get_reading = true }
-            s.reading_tab = .Contents
+            s.reader_tab(.Contents, i)
             s.whole_book = s.books[i].blocked_section.is_some()
             s.find_passages("")
             s.panel = panel
@@ -318,7 +318,11 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if s.panel == .Reading && s.current is .Some(i) {
-        if msg is .ReaderTab { tab } { s.reading_tab = tab; return true }
+        if msg is .ReaderTab { tab } { s.reader_tab(tab, i); return true }
+        if msg is .ContentsPage { forward } {
+            s.turn_contents(i, forward, mut cmds)
+            return true
+        }
         if msg is .SearchBook { whole } {
             s.whole_book = whole
             let q = s.query.clone()

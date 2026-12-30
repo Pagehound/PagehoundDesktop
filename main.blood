@@ -119,6 +119,7 @@ enum Msg {
     Cancel
     Jump { index: u64 }
     ReaderTab { tab: ReadingTab }
+    ContentsPage { forward: bool }
     SearchBook { whole: bool }
     ScrollText { points: f32 }
     FinishText
@@ -189,6 +190,7 @@ struct State {
     flow: ReadingFlow = ReadingFlow {}
     along: ReadingFlow = ReadingFlow {}
     reading_tab: ReadingTab = .Contents
+    chapter_list: ChapterList = ChapterList {}
     whole_book: bool = false
     current: Option<u64> = .None
     inspecting: bool = false
@@ -416,7 +418,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 }
                 .Show { panel } => {
                     if panel == .Reading {
-                        s.reading_tab = .Contents
+                        s.reader_tab(.Contents, i)
                         s.whole_book = s.books[i].blocked_section.is_some()
                     }
                     if panel != .None { if s.mini.is_none() { s.player.stop(mut s.books[i]) } }
@@ -428,7 +430,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 .Rate { stars } => { if stars <= 5 { s.books[i].rating = stars; s.books[i].dismiss_rating() } }
                 .Membership { id } => s.toggle_member(id)
                 .Jump { index } => s.jump(i, index)
-                .ReaderTab { tab } => s.reading_tab = tab
+                .ReaderTab { tab } => s.reader_tab(tab, i)
+                .ContentsPage { forward } => s.turn_contents(i, forward, mut cmds)
                 .SearchBook { whole } => {
                     s.whole_book = whole
                     let q = s.query.clone()
