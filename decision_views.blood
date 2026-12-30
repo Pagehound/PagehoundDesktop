@@ -1,0 +1,163 @@
+namespace pagehound_desktop
+
+fn progress_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let d = s.net.decisions
+    book_identity(mut v, b, b, t, width)
+    if d.failed {
+        account_text(mut v, t, "problem", d.message)
+        action(mut v, t, "Check again", .MoreOptions)
+        return
+    }
+    if !d.checking.is_empty() || s.net.progress.pending.is_some() {
+        account_text(mut v, t, "progress", if s.net.progress.pending.is_some() { "Saving your change…" } else { "Checking your saved places…" })
+        v.describe_live_polite()
+        return
+    }
+    if d.draft is .Some(p) && p.intent is .Some(intent) {
+        confirm_progress(mut v, b, p, intent, t)
+        return
+    }
+    let tools = if width >= 460.0 { v.open_row("tools", ui.Box { gap: 8.0 }) }
+        else { v.open_col("tools", ui.Box { gap: 4.0 }) }
+    action(mut v, t, "Add to collection", .Show { panel: .Collections })
+    if b.analysis_pair() is .Some((j, _)) && s.net.account is .Some(a) &&
+        (a.analyze || b.private_count() == 0 || b.editions[j].analysis.is_some()) {
+        action(mut v, t, "Read Along analysis", .Show { panel: .Analysis })
+    }
+    v.end(move tools)
+    if !d.message.is_empty() { account_text(mut v, t, "result", d.message); v.describe_live_polite() }
+    if d.undo is .Some(u) && s.action_draft(s.current ?? 0, u.request.item, "undo").is_some() {
+        action(mut v, t, "Undo", .PreviewAction { item: u.request.item.clone(), verb: "undo" })
+    }
+    for j in 0..b.editions.len() {
+        let ed = b.editions[j]
+        if ed.kind == "audio" && !ed.held.is_empty() && s.action_draft(s.current ?? 0, ed.id, "keep").is_some() {
+            v.col("held", ui.Box { gap: 8.0 }) { mut v =>
+                heading(mut v, t, "Which time should you keep?")
+                let candidate = ed.held[0]
+                account_text(mut v, t, "source", "Another listening session stopped at ${timestamp(to_frame(candidate.seconds))}.")
+                let usable = s.action_draft(s.current ?? 0, ed.id, "accept").is_some()
+                if !usable {
+                    account_text(mut v, t, "invalid", "This time is outside the recording.")
+                } else if candidate.seconds >= ed.length_seconds() ||
+                    (ed.length_seconds() > 15.0 && candidate.seconds + 10.0 >= ed.length_seconds()) {
+                    account_text(mut v, t, "finish", "Using this time will mark the recording finished.")
+                }
+                progress_button(mut v, t, ed, "keep", "Keep ${timestamp(to_frame(ed.saved().seconds))} in Pagehound")
+                if usable { progress_button(mut v, t, ed, "accept", "Use ${timestamp(to_frame(candidate.seconds))} from the app") }
+            }
+        }
+    }
+    if b.on_hold() {
+        account_text(mut v, t, "hold", "Shared progress is paused while this book has an unresolved place.")
+    }
+    let i = s.current ?? 0
+    let finish = s.action_draft(i, b.audio, "finishBoth").is_some()
+    let unfinished = s.action_draft(i, b.audio, "unfinishedBoth").is_some()
+    let reset = s.action_draft(i, b.audio, "resetBoth").is_some()
+    let paired = !b.audio.is_empty() && !b.ebook.is_empty()
+    let selected = s.edition_choice(b, finish || unfinished || reset)
+    v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+    if paired {
+        let text: Msg = .ManageEdition { value: .Ebooks }
+        let audio: Msg = .ManageEdition { value: .Audio }
+        let both: Msg = .ManageEdition { value: .Both }
+        let required = action_width(mut v, "Ebook", text) + action_width(mut v, "Audiobook", audio) +
+            (if finish || unfinished || reset { action_width(mut v, "Both", both) } else { 0.0 }) + 8.0
+        v.row("editions", segments(mut v, t)) { mut v =>
+            choice(mut v, t, "Ebook", text, selected == .Ebooks, required <= width)
+            choice(mut v, t, "Audiobook", audio, selected == .Audio, required <= width)
+            if finish || unfinished || reset { choice(mut v, t, "Both", both, selected == .Both) }
+        }
+    }
+    for ed in b.editions {
+        let audio = ed.kind == "audio"
+        if selected != .Both && audio != (selected == .Audio) { continue }
+        let title = if audio { "Audiobook" } else { "Ebook" }
+        let place = ed.saved()
+        let label = if audio && place.active() { "Stopped at ${place_label(place, true)}" }
+            else if audio && place.finished && place.manual && place.seconds > 0.0 { "Finished · ${timestamp(to_frame(place.seconds))}" }
+            else { place_label(place, audio) }
+        let caption = if selected == .Both || !paired { "$title · $label" } else { label.clone() }
+        account_text(mut v, t, "place-${ed.id}", caption)
+        if selected == .Both { continue }
+        if ed.previous is .Some(prior) && s.action_draft(i, ed.id, "restore").is_some() {
+            account_text(mut v, t, "earlier", "Previous place · ${place_label(prior.place, audio)}")
+            progress_button(mut v, t, ed, "restore", "Return to previous place")
+        }
+        let verb = if place.finished { "unfinished" } else { "finish" }
+        let mark = if place.finished { "Mark unfinished" } else { "Mark finished" }
+        let required = action_width(mut v, mark, .CancelAction) + action_width(mut v, "Reset progress", .CancelAction) + 4.0
+        let controls = if width >= required { v.open_row("actions", ui.Box { gap: 28.0 }) }
+            else { v.open_col("actions", ui.Box { gap: 4.0 }) }
+        if s.action_draft(i, ed.id, verb).is_some() { progress_button(mut v, t, ed, verb, mark) }
+        if s.action_draft(i, ed.id, "reset").is_some() { progress_button(mut v, t, ed, "reset", "Reset progress") }
+        v.end(move controls)
+    }
+    if selected == .Both {
+        let both = if width >= 460.0 && !(finish && unfinished) { v.open_row("both", ui.Box { gap: 28.0 }) }
+            else { v.open_col("both", ui.Box { gap: 4.0 }) }
+        if finish { action(mut v, t, "Mark finished", .PreviewAction { item: b.audio.clone(), verb: "finishBoth" }) }
+        if unfinished { action(mut v, t, "Mark unfinished", .PreviewAction { item: b.audio.clone(), verb: "unfinishedBoth" }) }
+        if reset { action(mut v, t, "Reset progress", .PreviewAction { item: b.audio.clone(), verb: "resetBoth" }) }
+        v.end(move both)
+    }
+}
+
+priv fn progress_button(mut v: ui.View<Msg>, t: Palette, ed: Edition, verb: str, title: str) {
+    action(mut v, t, title, .PreviewAction { item: ed.id.clone(), verb: verb.clone() })
+}
+
+fn place_label(p: Place, audio: bool) -> str {
+    if p.finished { return "Finished" }
+    if !p.active() { return "Not started" }
+    let label = location(audio, p.seconds, p.spine, p.paragraph)
+    if label.is_empty() { return "Your place is outside the readable sections." }
+    move label
+}
+
+priv fn confirm_progress(mut v: ui.View<Msg>, b: Book, p: Pending, intent: PlaceIntent, t: Palette) {
+    let .Some(j) = b.edition_index(p.request.item) else { return }
+    let ed = b.editions[j]
+    let audio = ed.kind == "audio"
+    let both = intent.companion.is_some() || both_editions(intent.verb)
+    let noun = if both { "the ebook and audiobook" } else if audio { "the audiobook" } else { "the ebook" }
+    let verb = intent.verb
+    let title = if verb == "restore" { "Return to your previous place in $noun?" }
+        else if verb == "keep" { "Keep the current listening time?" }
+        else if verb == "accept" { "Change the saved listening time?" }
+        else if verb == "undo" { "Undo the change to $noun?" }
+        else if progress_action(verb) == "unfinished" { "Mark $noun unfinished?" }
+        else if intent.reset { "Reset progress in $noun?" }
+        else { "Mark $noun finished?" }
+    heading(mut v, t, title)
+    if verb == "restore" && ed.previous is .Some(old) {
+        account_text(mut v, t, "to", place_label(old.place, audio))
+        if old.otherPlace is .Some(other) { account_text(mut v, t, "other", place_label(other, !audio)) }
+    } else if p.request.kind == "progress" {
+        let detail = if both { "Both places will be cleared on all devices. Bookmarks stay." }
+            else if audio { "Listening will start at 0:00 on all devices. Bookmarks stay." }
+            else { "Reading will start on the first page on all devices. Bookmarks stay." }
+        account_text(mut v, t, "effect", detail)
+    } else if audio && progress_action(verb) == "finish" {
+        let effect = if both || ed.pair.is_none() || b.on_hold() { "This server moves playback to the end." }
+            else { "This server moves playback to the end and may also mark the ebook finished." }
+        account_text(mut v, t, "effect", effect)
+    } else if (verb == "resetBoth" || verb == "finishBoth" || (verb == "reset" && !audio)) &&
+        b.editions[0].kind == "epub" && b.editions[0].saved().spine.is_none() {
+        account_text(mut v, t, "effect", "The current ebook page is outside the reading order. You won’t be able to undo this change here.")
+    } else if verb == "keep" || verb == "accept" {
+        if ed.held.is_empty() { return }
+        let time = if verb == "keep" { ed.saved().seconds } else { ed.held[0].seconds }
+        account_text(mut v, t, "effect", "Pagehound will keep ${timestamp(to_frame(time))} and dismiss the other time.")
+    } else {
+        account_text(mut v, t, "effect", "This changes your progress on every device. Your bookmarks will stay.")
+    }
+    v.row("confirm", ui.Box { gap: 8.0 }) { mut v =>
+        let label = if verb == "undo" { "Undo" } else if verb == "restore" { "Return" } else if intent.reset { "Reset progress" }
+            else if progress_action(verb) == "finish" { "Mark finished" }
+            else if progress_action(verb) == "unfinished" { "Mark unfinished" } else { "Confirm" }
+        action(mut v, if intent.reset { t.for_action("revoke") } else { t }, label, .ConfirmAction, true)
+        action(mut v, t, "Cancel", .CancelAction)
+    }
+}

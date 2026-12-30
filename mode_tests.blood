@@ -143,9 +143,17 @@ test "Library is a named button from the reader and settings" {
                 let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
                 let (nodes, names) = controls(scene)
                 let found = false
+                let info = false
                 for n in nodes {
                     let start = n.label_at.to_u64()
                     let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    if label == "Book details" && n.role == ui.engine.Role.Button.raw() {
+                        assert n.x >= 0.0 && n.w >= 44.0 && n.h >= 44.0 && n.x + n.w <= width
+                        let id = ui.Id { bits: n.id }
+                        assert scene.rect_of(id.child("icon")).is_some()
+                        if width == 1080.0 { assert scene.rect_of(id.child("label")).is_some() }
+                        info = true
+                    }
                     if label != "Library" { continue }
                     assert n.role == ui.engine.Role.Button.raw()
                     assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
@@ -154,7 +162,7 @@ test "Library is a named button from the reader and settings" {
                     if width == 1080.0 { assert scene.rect_of(id.child("label")).is_some() }
                     found = true
                 }
-                assert found
+                assert found && info == from_book
                 scene.close()
             }
         }
@@ -226,6 +234,172 @@ test "Filters stays focused when the toolbar moves above or below the icons" {
         }
         scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, navigate_tab)
         assert s.browser.filters
+        scene.close()
+    }
+}
+
+test "Listen and Read Along have named playback targets across sizes" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        s.current = .Some(0)
+        s.books[0].frame = s.books[0].chapters[2].frame
+        for mode in [Mode.Listen, .Along] {
+            s.mode = mode
+            for width in [320.0f32, 375.0, 836.0, 1080.0] {
+                let scene = ui.Scene.new<Msg>(width, 660.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let targets: Vec<str> = ["Playback speed, 1×", "Back 15 seconds", "Play", "Forward 15 seconds", "Add bookmark"]
+                let buttons: Vec<str> = []
+                let right: f32 = 0.0
+                let selected: u64 = 0
+                for n in nodes {
+                    let start = n.label_at.to_u64()
+                    let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    if label.starts_with("Chapter ") && n.flags & ui.CHECKED != 0 {
+                        assert label.starts_with("Chapter 3, A line of lamps")
+                        selected += 1
+                    }
+                    if !targets.contains(label) { continue }
+                    assert n.role == ui.engine.Role.Button.raw()
+                    assert n.x >= right && n.w >= 44.0 && n.h >= 44.0
+                    assert n.x + n.w <= width && n.y + n.h <= 660.0
+                    right = n.x + n.w
+                    buttons.push(move label)
+                }
+                assert buttons == targets
+                if width >= 836.0 && mode == .Listen { assert selected == 1 }
+                if mode == .Along { assert selected == 0 }
+                scene.close()
+            }
+        }
+    }
+}
+
+priv fn choose_speed(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Audio } {
+    assert msg is .SpeedMenu || msg is .Speed
+    on(mut s, move msg, mut cmds)
+    move cmds
+}
+
+test "focused speed button handles Space, Tab, Enter and Escape without starting audio" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        s.current = .Some(0)
+        s.mode = .Listen
+        let scene = ui.Scene.new<Msg>(1080.0, 660.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let (nodes, names) = controls(scene)
+        let button = ui.Id.none()
+        for n in nodes {
+            let start = n.label_at.to_u64()
+            if names[start..start + n.label_len.to_u64()].to_str()? == "Playback speed, 1×" {
+                button = ui.Id { bits: n.id }
+            }
+        }
+        assert !button.is_none()
+        scene.input_with(mut s, .Focus { id: button }, draw_book_window, choose_speed)
+        scene.input_with(mut s, .Key { key: .Space }, draw_book_window, choose_speed)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let .Some(player) = s.player.speed_menu else { assert false; return }
+        assert scene.focused() == speed_option(player, 4)
+        scene.input_with(mut s, .Resize { width: 320.0, height: 600.0 }, draw_book_window, choose_speed)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, choose_speed)
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, choose_speed)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.player.quarters == 5 && s.player.speed_menu.is_none() && scene.focused() == button
+        scene.input_with(mut s, .Key { key: .Space }, draw_book_window, choose_speed)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, choose_speed)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.player.quarters == 5 && s.player.speed_menu.is_none() && scene.focused() == button
+        scene.close()
+    }
+}
+
+test "Settings uses the gear and keeps its accessible name when narrow" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        assert symbol(.Settings { screen: .Appearance }) == .Some(.Settings)
+        assert symbol(.Settings { screen: .Privacy }).is_none()
+        for screen in [Settings.Closed, .Privacy] {
+            s.settings = screen
+            for width in [320.0f32, 514.0, 796.0, 1080.0] {
+                let scene = ui.Scene.new<Msg>(width, 660.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let found = false
+                for n in nodes {
+                    let start = n.label_at.to_u64()
+                    if names[start..start + n.label_len.to_u64()].to_str()? != "Settings" { continue }
+                    assert n.role == ui.engine.Role.Button.raw()
+                    assert n.h >= 44.0 && n.w >= 44.0 && n.x + n.w <= width
+                    let id = ui.Id { bits: n.id }
+                    assert scene.rect_of(id.child("icon")).is_some()
+                    if screen == .Privacy || width >= 796.0 { assert scene.rect_of(id.child("label")).is_some() }
+                    if screen == .Closed && width == 320.0 { assert scene.rect_of(id.child("label")).is_none() }
+                    found = true
+                }
+                assert found
+                scene.close()
+            }
+        }
+    }
+}
+
+test "book tools keep their icons and accessible names on wide and compact headers" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        s.current = .Some(0)
+        for width in [320.0f32, 375.0, 420.0, 436.0, 620.0, 836.0, 1080.0] {
+            let scene = ui.Scene.new<Msg>(width, 720.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let count: u64 = 0
+            for n in nodes {
+                if n.role != ui.engine.Role.Button.raw() || n.y > 76.0 { continue }
+                let start = n.label_at.to_u64()
+                let name = names[start..start + n.label_len.to_u64()].to_str()?
+                if name == "Reading" || name == "Bookmarks" || name == "Book details" {
+                    let id = ui.Id { bits: n.id }
+                    assert scene.rect_of(id.child("icon")).is_some()
+                    assert n.w >= 44.0 && n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width
+                    count += 1
+                }
+            }
+            assert count == 3
+            scene.close()
+        }
+    }
+}
+
+test "large books search only on edit and draw at most one result batch" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        s.current = .Some(0)
+        s.panel = .Reading
+        s.books[0].text = Vec.filled<str>(10000, "A long book")
+        let scene = ui.Scene.new<Msg>(1080.0, 750.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.hits.is_empty()
+        s.find_passages("BOOK")
+        assert s.hits.len() == 10000
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let (nodes, names) = controls(scene)
+        let count: u64 = 0
+        for n in nodes {
+            let start = n.label_at.to_u64()
+            let label = names[start..start + n.label_len.to_u64()].to_str()?
+            if label == "A long book" { count += 1 }
+        }
+        assert count == PASSAGE_BATCH
         scene.close()
     }
 }

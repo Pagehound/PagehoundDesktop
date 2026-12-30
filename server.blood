@@ -1,0 +1,575 @@
+namespace pagehound_desktop
+
+extern service HTTPS {
+    fn pick(mut out: [u8]) -> i32 = "ph_pick"
+    fn open_file(path: [u8]) -> u64 = "ph_open_file"
+    fn file_size(handle: u64) -> u64 = "ph_file_size"
+    fn close_file(handle: u64) = "ph_close_file"
+    fn chunk(url: [u8], token: [u8], handle: u64, offset: u64, size: u64) -> u64 = "ph_chunk"
+    fn range(url: [u8], token: [u8], digest: [u8], start: u64, total: u64) -> u64 = "ph_range"
+    fn preferences(mut out: [u8]) -> u64 = "ph_preferences"
+    fn request(method: i32, url: [u8], token: [u8], body: [u8], limit: u64, timeout_ms: u64) -> u64 = "ph_request"
+    fn status(id: u64) -> i32 = "ph_status"
+    fn server_ms(id: u64) -> u64 = "ph_server_ms"
+    fn length(id: u64) -> u64 = "ph_length"
+    fn copy(id: u64, mut out: [u8]) = "ph_copy"
+    fn drop(id: u64) = "ph_drop"
+}
+
+struct Request {
+    method: i32 = 0
+    path: str
+    token: str = ""
+    body: str = ""
+    limit: u64 = 1048576
+    timeout_ms: u64 = 25000
+}
+
+// All routes are built here. No server-provided URL is resolved against
+// the base. A cursor is data in a single query parameter.
+fn State.request_for(s: State) -> Option<Request> {
+    let c = s.net
+    let bearer = c.tokens.accessToken
+    match c.job {
+        .Idle | .NoResume => .None
+        .Transfer => {
+            if c.transfer.stage == .Commit && !c.confirmation_ready() { return .None }
+            c.transfer.request(bearer, c.advertised)
+        }
+        .SaveAnalysis | .CheckAnalysis | .Jobs => s.work_request(bearer)
+        .SaveCollection => c.collections.request(bearer)
+        .RefreshLists => .Some(Request { path: "/v1/catalog", token: bearer.clone(), limit: 8388608 })
+        .Discover => .Some(Request { path: "/v1/info" })
+        .Login => .Some(Request { method: 1, path: "/v1/session",
+            body: c.login_body() })
+        .Renew => .Some(Request { method: 1, path: "/v1/refresh",
+            body: std.json.encode(Renew { refreshToken: c.tokens.refreshToken.clone() }) })
+        .Logout => .Some(Request { method: 1, path: "/v1/logout", token: bearer.clone() })
+        .Activity => .Some(Request { method: 1, path: "/v1/session/activity", token: bearer.clone(), limit: 4096 })
+        .CheckFollow => {
+            let item = c.follow_item()
+            if !safe_item(item) { return .None }
+            .Some(Request { path: "/v1/items/$item", token: bearer.clone(), limit: 8388608 })
+        }
+        .Personal => c.personal.request(bearer, c.managed_settings())
+        .SaveMarker => {
+            let .Some(p) = c.marker_save else { return .None }
+            .Some(Request { method: 2, path: "/v1/reading", token: bearer.clone(), body: std.json.encode(p) })
+        }
+        .Reading => .Some(Request { path: "/v1/reading", token: bearer.clone() })
+        .Appearance | .Conflict => .Some(Request { path: "/v1/appearance", token: bearer.clone() })
+        .SaveLook => {
+            let .Some(draft) = c.save else { return .None }
+            .Some(Request { method: 2, path: "/v1/appearance", token: bearer.clone(), body: std.json.encode(draft) })
+        }
+        .Catalog => {
+            let path = "/v1/catalog"
+            if !c.pages.is_empty() {
+                let .Some(cursor) = c.pages[c.pages.len() - 1].cursor else { return .None }
+                path.push("?cursor=")
+                std.url.encode_component(mut path, cursor)
+            }
+            .Some(Request { path, token: bearer.clone(), limit: 8388608 })
+        }
+        .CheckMedia => {
+            if !safe_item(c.check_media) { return .None }
+            .Some(Request { path: "/v1/items/${c.check_media}", token: bearer.clone(), limit: 8388608 })
+        }
+        .CheckDecisions => {
+            let id = c.decisions.fetch_id()
+            if !safe_item(id) { return .None }
+            .Some(Request { path: "/v1/items/$id", token: bearer.clone(), limit: 8388608 })
+        }
+        .SaveEdit | .RefreshEdit => s.edit_request()
+        .SavePlace => {
+            let .Some(pending) = c.progress.pending else { return .None }
+            if c.progress.dirty || pending.request.id.is_empty() || !s.permits_progress(pending) { return .None }
+            .Some(Request { method: 1, path: "/v1/change", token: bearer.clone(), body: pending.wire() })
+        }
+        .CheckText | .CheckAudio => {
+            let .Some(i) = s.current else { return .None }
+            let id = if c.job == .CheckText { s.books[i].ebook.clone() } else { s.books[i].audio.clone() }
+            if !safe_item(id) { return .None }
+            .Some(Request { path: "/v1/items/$id", token: bearer.clone(), limit: 8388608 })
+        }
+        .LoadTiming => {
+            let .Some(i) = s.current else { return .None }
+            let id = s.books[i].map_key()
+            if id.is_empty() || c.handoff.preparing.is_none() { return .None }
+            .Some(Request { path: "/v1/maps/$id", token: bearer.clone(), limit: 33554432, timeout_ms: 90000 })
+        }
+        .Ebook => {
+            let .Some(track) = s.epub_track() else { return .None }
+            .Some(Request { path: track.path.clone(), token: bearer.clone(), limit: track.bytes, timeout_ms: 180000 })
+        }
+        .ShareCover => {
+            let path = c.review_cover()
+            if path.is_empty() { return .None }
+            .Some(Request { path, token: bearer.clone(), limit: 4194304 })
+        }
+        .Cover => {
+            if c.target >= s.books.len() { return .None }
+            let path = s.shelf_path(c.target)
+            if path.is_empty() { return .None }
+            .Some(Request { path, token: bearer.clone(), limit: 4194304 })
+        }
+    }
+}
+
+fn State.schedule(mut s: State) {
+    if s.net.job != .Idle || !s.online() { return }
+    if s.net.update_pairs && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
+        s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
+        (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
+        s.net.keep_settings = true
+        s.net.update_pairs = false
+        s.net.reload = true
+    }
+    if s.net.transfer.stage == .CancelDraft { s.net.job = .Transfer }
+    else if !s.net.check_media.is_empty() { s.net.job = .CheckMedia }
+    else if s.net.progress.pending.is_some() && !s.net.progress.dirty && s.net.progress.problem.is_empty() {
+        s.net.job = if s.net.check_follow() { .CheckFollow } else { .SavePlace }
+    } else if s.net.edits.pending.is_some() && !s.net.edits.dirty && s.net.edits.problem.is_empty() {
+        s.net.job = if s.net.edits.reviewing { .RefreshEdit } else { .SaveEdit }
+    } else if s.net.collections.ready() {
+        s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
+    } else if s.net.work.next() == .SaveAnalysis {
+        s.net.job = .SaveAnalysis
+    } else if s.net.transfer.running() {
+        s.net.job = .Transfer
+    } else if s.net.reload {
+        s.net.reload = false
+        s.net.bytes = 0
+        s.net.pages.clear()
+        s.net.restarted = false
+        s.net.notice = ""
+        s.net.job = .Catalog
+    } else if !s.net.decisions.checking.is_empty() && !s.net.decisions.failed && s.net.progress.pending.is_none() {
+        s.net.job = .CheckDecisions
+    } else if s.net.load_book {
+        s.net.load_book = false
+        s.net.job = .Ebook
+    } else if s.net.handoff.preparing.is_some() {
+        s.net.job = .LoadTiming
+    } else if s.net.handoff.checking.is_some() {
+        s.net.job = if s.net.handoff.checked_text { .CheckAudio } else { .CheckText }
+    } else if s.net.save.is_some() && !s.net.conflict {
+        s.net.job = .SaveLook
+    } else if s.net.marker_save.is_some() {
+        s.net.job = .SaveMarker
+    } else if s.net.personal.task != .Idle {
+        s.net.job = .Personal
+    } else if s.net.usage.pending {
+        s.net.job = .Activity
+    } else if s.net.work.next() != .Idle {
+        s.net.job = s.net.work.next()
+    } else if s.net.get_reading {
+        s.net.get_reading = false
+        s.net.job = .Reading
+    } else if s.net.update_look && s.preview.is_none() && !s.net.conflict {
+        s.net.update_look = false
+        s.net.job = .Appearance
+    } else if s.net.next_review_cover() {
+        s.net.job = .ShareCover
+    } else if !s.net.covers.is_empty() {
+        s.net.target = s.net.covers.pop() ?? 0
+        s.net.job = .Cover
+    }
+}
+
+fn State.network_error(mut s: State, reason: str) {
+    s.net.pages.clear()
+    s.net.bytes = 0
+    s.net.job = .Idle
+    s.net.retry = .Idle
+    if s.net.keep_settings {
+        // Keep a same-account draft even if the new catalog is unavailable.
+        // Until a retry succeeds, no edition can use stale switching revisions.
+        let form = std.mem.replace(mut s.net.personal, PersonalSettings {})
+        s.clear_remote()
+        s.net.personal = move form
+        s.net.keep_settings = true
+        s.net.notice = reason.clone()
+        return
+    }
+    s.net.notice = reason.clone()
+    if !s.net.feedback.is_empty() && s.online() {
+        // A receipt remains authoritative even if fetching the replacement catalog fails.
+        s.net.notice = "${s.net.feedback} Couldn’t refresh the library. $reason"
+        s.clear_remote()
+    }
+    if !s.online() {
+        s.net.clear_password()
+        s.settings = .Account
+        if !s.net.tokens.accessToken.is_empty() { s.net.job = .Logout }
+    } else if !s.net.catalog_ready {
+        s.settings = .Appearance
+    }
+}
+
+fn State.restart_snapshot(mut s: State) {
+    if s.net.restarted {
+        s.network_error("The library changed again. Try refreshing it.")
+        return
+    }
+    s.net.pages.clear()
+    s.net.bytes = 0
+    s.net.restarted = true
+    s.net.job = .Catalog
+}
+
+fn State.authenticated(mut s: State, data: str) {
+    let invalid = "The server returned an invalid session. Sign in again."
+    let .Ok(id) = try std.json.decode<ServerId>(data) else { s.disconnect(invalid); return }
+    let .Ok(account) = try std.json.decode<Account>(data) else { s.disconnect(invalid); return }
+    let .Ok(tokens) = try std.json.decode<Tokens>(data) else { s.disconnect(invalid); return }
+    if s.net.server != .Some(id) || account.userId.is_empty() || account.username.is_empty() ||
+        !valid_token(tokens.accessToken) || !valid_token(tokens.refreshToken) { s.disconnect(invalid); return }
+    let previous = s.net.targets()
+    if !s.net.grants(account, data) { s.disconnect("Unable to verify library access. Sign in again."); return }
+    let next = s.net.retry
+    if s.net.account is .Some(old) {
+        if old.userId != account.userId { s.disconnect(invalid); return }
+        let targets_changed = s.net.transfer.stage != .Closed && previous != s.net.targets()
+        if (old != account || targets_changed) && next != .Logout {
+            // Cancellation is still bound to this login. Finish it before
+            // replacing the catalog, even when the old target disappeared.
+            if s.net.transfer.stage == .CancelDraft && safe_item(s.net.transfer.draft) {
+                let draft = s.net.transfer.draft.clone()
+                s.clear_remote()
+                s.net.tokens = move tokens
+                s.net.account = .Some(move account)
+                s.net.transfer = Transfer { stage: .CancelDraft, draft, cancel: true,
+                    message: "Your library access changed. The upload was canceled." }
+                s.net.job = .Transfer
+                s.net.retry = .Transfer
+                return
+            }
+            if !s.park_upload() && targets_changed { s.net.feedback = "Your upload choices changed. Check the library before continuing." }
+            s.clear_remote()
+            s.net.tokens = move tokens
+            s.net.account = .Some(move account)
+            if next == .Catalog && s.net.restarted && s.net.pages.is_empty() {
+                s.net.job = .Catalog
+            } else {
+                s.net.retry = .Idle
+                s.restart_snapshot()
+            }
+            return
+        }
+    }
+    s.net.tokens = move tokens
+    s.net.account = .Some(move account)
+    if next == .NoResume { s.net.job = .Idle; s.net.retry = .Idle }
+    else { s.net.job = if next == .Idle { .Catalog } else { next } }
+}
+
+fn State.accept_page(mut s: State, data: str) {
+    let invalid = "Couldn’t verify the complete library. Try again."
+    if s.net.pages.len() >= 512 || data.len() + s.net.bytes > 33554432 { s.network_error("This library exceeds the desktop catalog limit."); return }
+    let .Ok(id) = try std.json.decode<ServerId>(data) else { s.network_error(invalid); return }
+    let .Ok(grants) = try std.json.decode<Account>(data) else { s.network_error(invalid); return }
+    let .Some(account) = s.net.account else { s.disconnect(invalid); return }
+    if s.net.server != .Some(id) || grants.userId != account.userId {
+        s.disconnect("The server or account changed. Sign in again.")
+        return
+    }
+    if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
+    if account != grants {
+        s.clear_remote()
+        s.net.account = .Some(grants.clone())
+        // The first page following a 410 already starts a fresh snapshot.
+        if !s.net.restarted || !s.net.pages.is_empty() {
+            s.restart_snapshot()
+            return
+        }
+    }
+    let .Ok(doc) = try std.json.Doc.parse(data) else { s.network_error(invalid); return }
+    if doc.root().get("cursor").is_none() { s.network_error(invalid); return }
+    let .Ok(page) = try std.json.decode<Catalog>(data) else { s.network_error(invalid); return }
+    for ed in page.items {
+        if !s.net.permitted(grants, ed) { s.disconnect("Unable to verify the library for this edition. Sign in again."); return }
+    }
+    if page.snapshot.is_empty() || page.items.len() > 50 || !page.removed.is_empty() ||
+        page.collections.is_some() != s.net.pages.is_empty() ||
+        (!s.net.pages.is_empty() && page.snapshot != s.net.pages[0].snapshot) {
+        s.network_error(invalid)
+        return
+    }
+    if page.cursor is .Some(cursor) {
+        if cursor.is_empty() || cursor.len() > 2048 { s.network_error(invalid); return }
+        for prior in s.net.pages {
+            if prior.cursor == page.cursor { s.network_error(invalid); return }
+        }
+    }
+    let more = page.cursor.is_some()
+    s.net.bytes += data.len()
+    s.net.pages.push(move page)
+    if more { s.net.job = .Catalog; return }
+    let .Some(full) = snapshot(s.net.pages) else { s.network_error(invalid); return }
+    s.publish(full)
+}
+
+fn State.look_result(mut s: State, job: Job, code: i32, data: str) {
+    if job == .SaveLook && code == 409 {
+        s.net.conflict = true
+        s.net.job = .Conflict
+        return
+    }
+    if job == .Appearance && code == 404 {
+        s.net.look_supported = false
+        return
+    }
+    let latest = appearance(data)
+    if code != 200 || latest.revision.is_empty() {
+        if job == .SaveLook || job == .Conflict {
+            s.net.save = .None
+            s.net.conflict = false
+            s.net.notice = "Couldn’t confirm the change. Refresh the library to check your settings."
+        } else { s.net.notice = "Couldn’t load account colors. Refresh the library to try again." }
+        return
+    }
+    s.net.look_supported = true
+    if job == .SaveLook {
+        s.net.usage.credit(s.net.usage.sent)
+        s.net.save = .None
+        s.net.notice = ""
+    }
+    if s.preview.is_some() || (job == .Appearance && s.net.save.is_some()) { return }
+    s.appearance = move latest
+    if job == .Conflict {
+        s.net.notice = "Appearance changed on the server. Review your choice before applying it again."
+    }
+}
+
+priv fn Connection.can_renew(c: Connection) -> bool {
+    c.job != .Login && c.job != .Discover && c.job != .Renew && c.retry == .Idle && !c.tokens.refreshToken.is_empty()
+}
+
+// A terminal account response arrives after the event loop samples the
+// decoder. During a scrub the decoder has already closed, but the original
+// time is still authoritative. A 403 revokes access without a new save.
+fn State.checkpoint_disconnect(mut s: State, status: i32) {
+    if !s.online() || (status != 426 && (status != 401 || s.net.can_renew())) { return }
+    if s.mode == .Read { s.flush_text_place(); return }
+    if s.panel != .None || (s.stream.handle != 0 && !s.owns_audio()) { return }
+    s.restore_scrub()
+    s.audio_checkpoint()
+}
+
+// Only the request owned by the current connection reaches this function.
+// retry holds the exact interrupted operation across one token rotation.
+fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
+    let job = s.net.job
+    if job == .Idle { return }
+    if code == 401 && s.net.can_renew() {
+        s.net.retry = job
+        s.net.job = .Renew
+        return
+    }
+    s.net.job = .Idle
+    if job == .Logout || (job == .Renew && s.net.retry == .Logout && code != 200) {
+        let note = if code == 200 { s.net.notice.clone() } else { "Signed out locally. The server couldn’t confirm sign-out." }
+        s.disconnect(note)
+        return
+    }
+    if job == .Renew {
+        if code != 200 {
+            if code == 401 || !s.online() { s.disconnect("The session couldn’t be renewed. Sign in again."); return }
+            let job = s.net.retry
+            s.net.retry = .Idle
+            if s.stream.renew { s.audio_checkpoint(); s.stream.renew = false; s.stream.interrupted = true }
+            if job == .CheckFollow { s.follow_result(-1, ""); return }
+            if job == .Personal { s.personal_reply(-1, ""); return }
+            if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
+            if job == .Activity { s.net.usage.result(-1, ""); return }
+            if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
+            if job == .Transfer { s.transfer_result(-1, ""); return }
+            if job == .ShareCover { s.net.review_next += 1; return }
+            if job == .CheckMedia { s.clear_remote(); s.network_error("Refresh your library to check access."); return }
+            if job == .CheckDecisions { s.decisions_error(); return }
+            if edit_job(job) {
+                if s.net.edits.changed { return }
+                s.net.edits.problem = "Couldn’t renew the session to check your edit. Try again when connected."
+                return
+            }
+            if job == .SaveLook || job == .Conflict { s.net.save = .None; s.net.conflict = false }
+            if checks_position(job) || job == .Ebook || job == .LoadTiming { s.net.handoff = Handoff {} }
+            if job == .SavePlace { s.net.handoff = Handoff {}; s.net.after_save = .None }
+            if s.net.progress.changed { return }
+            if job == .SavePlace || s.net.progress.pending.is_some() {
+                s.net.progress.problem = "Couldn’t renew the session to save your place. Try again when connected."
+            } else {
+                s.network_error("Couldn’t contact the server to renew your session. Try again when connected.")
+            }
+            return
+        }
+        s.authenticated(bytes.to_str() ?? "")
+        return
+    }
+    s.net.retry = .Idle
+    if code == 401 && job != .Login && job != .Discover {
+        s.disconnect("Your session expired. Sign in again.")
+        return
+    }
+    if work_job(job) { s.work_result(job, code, bytes.to_str() ?? ""); return }
+    if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, code, bytes.to_str() ?? ""); return }
+    if job == .Transfer { s.transfer_result(code, bytes.to_str() ?? ""); return }
+    if job == .CheckMedia {
+        let item = std.mem.take(mut s.net.check_media)
+        if code == 200 && (try std.json.decode<Edition>(bytes.to_str() ?? "")) is .Ok(ed) &&
+            ed.id == item && s.same_audience(bytes.to_str() ?? "") {
+            s.net.read_error = "The server can’t open this file. Check that the library is mounted."
+        } else {
+            s.clear_remote()
+            s.settings = .Appearance
+            s.network_error("Couldn’t confirm access to this book. Refresh your library.")
+        }
+        return
+    }
+    if job == .Ebook && code == 404 && s.current is .Some(i) { s.check_missing(s.books[i].ebook.clone()); return }
+    let protected = job == .CheckFollow || job == .CheckDecisions || edit_job(job) || checks_position(job) || job == .Ebook || job == .SavePlace
+    if (protected && (code == 403 || code == 404)) || ((job == .Cover || job == .LoadTiming) && code == 403) {
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("Access changed. Refresh the library to check your permissions.")
+        return
+    }
+    if code == 426 {
+        s.disconnect("The server’s library settings have changed. Sign in again to continue.")
+        return
+    }
+    if code == 200 && (job == .CheckFollow || job == .CheckDecisions || job == .RefreshEdit || checks_position(job)) &&
+        !s.same_audience(bytes.to_str() ?? "") {
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("This edition’s library changed. Refresh to check your access.")
+        return
+    }
+    if job == .CheckFollow { s.follow_result(code, bytes.to_str() ?? ""); return }
+    if job == .CheckDecisions { s.receive_decisions(code, bytes.to_str() ?? ""); return }
+    if edit_job(job) { s.edit_result(job, code, bytes.to_str() ?? ""); return }
+    if checks_position(job) { s.checked_place(job, code, bytes.to_str() ?? ""); return }
+    if job == .SavePlace { s.place_result(code, bytes.to_str() ?? ""); return }
+    if job == .Personal { s.personal_reply(code, bytes.to_str() ?? ""); return }
+    if job == .Reading || job == .SaveMarker { s.reading_reply(job, code, bytes.to_str() ?? ""); return }
+    if job == .Activity {
+        s.net.usage.result(code, bytes.to_str() ?? "")
+        return
+    }
+    if job == .Ebook {
+        s.open_epub(code, bytes)
+        if s.net.handoff.preparing.is_some() {
+            s.panel = .Details
+            if !s.net.read_error.is_empty() { s.failed_timing() }
+        }
+        return
+    }
+    if job == .LoadTiming { s.receive_timing(code, bytes.to_str() ?? ""); return }
+    if job == .ShareCover {
+        if code == 200 && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) {
+            s.net.image_index = s.net.review_next
+            s.net.review_image = true
+            s.net.image = move bytes
+        }
+        s.net.review_next += 1
+        return
+    }
+    if job == .Cover {
+        if code == 200 { s.net.review_image = false; s.net.image_index = s.net.target; s.net.image = move bytes }
+        return
+    }
+    if job == .Catalog && code == 410 { s.restart_snapshot(); return }
+    if job == .Appearance || job == .SaveLook || job == .Conflict {
+        s.look_result(job, code, bytes.to_str() ?? "")
+        return
+    }
+    if code != 200 {
+        if job == .Catalog && code == 403 { s.clear_remote() }
+        let message = if code < 1 { "Couldn’t connect. Check the address and HTTPS certificate." }
+            else if code >= 300 && code < 400 { "Use the final HTTPS server address. Redirects aren’t followed." }
+            else if job == .Login && (code == 401 || code == 403) { "Check your username and password." }
+            else if code == 403 { "This account can’t access the library." }
+            else { "The server returned HTTP $code. Try again." }
+        s.network_error(message)
+        return
+    }
+    let data = bytes.to_str() ?? ""
+    if job == .Discover {
+        let id = std.json.decode<ServerId>(data) ?? ServerId { product: "", instance: "", generation: 0, version: 0 }
+        if id.product != "Pagehound" || id.version != 1 || id.instance.is_empty() || id.generation == 0 {
+            s.network_error("This address doesn’t identify a Pagehound v1 server.")
+            return
+        }
+        let .Ok(features) = try std.json.decode<Features>(data) else { s.network_error("Couldn’t verify the server features."); return }
+        s.net.advertised = features.privateLibrariesV1
+        s.net.server = .Some(move id)
+        s.net.job = .Login
+    } else if job == .Login {
+        s.authenticated(data)
+    } else if job == .Catalog { s.accept_page(data) }
+}
+
+fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.net.usage.now = wall_ms()
+    if s.net.progress.dirty { s.prepare_places() }
+    if s.net.edits.dirty { s.prepare_edits() }
+    if s.net.collections.dirty { s.prepare_collections() }
+    if s.net.work.dirty { s.prepare_work() }
+    if s.net.request != 0 {
+        if !poll { return }
+        let id = s.net.request
+        let status = HTTPS.status(id)
+        if status == 0 { return }
+        let bytes: Vec<u8> = []
+        if status == 200 {
+            if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
+            bytes = Vec.filled<u8>(HTTPS.length(id), 0)
+            HTTPS.copy(id, mut bytes)
+        }
+        HTTPS.drop(id)
+        s.net.request = 0
+        s.checkpoint_disconnect(status)
+        if s.net.progress.dirty { s.prepare_places() }
+        s.receive(status, move bytes)
+    }
+    s.prepare_places()
+    s.prepare_edits()
+    s.prepare_collections()
+    s.prepare_work()
+    s.prepare_transfer()
+    if s.net.reauthenticate {
+        let message = if s.net.confirm_clear || s.net.collections.dirty || s.net.work.dirty { "Check the saved request after signing in again." }
+            else { "Sign in again to check the new library permissions." }
+        s.disconnect(message)
+        return
+    }
+    s.continue_open()
+    s.complete_jump()
+    if s.net.progress.dirty { s.prepare_places() }
+    s.schedule()
+    if s.net.job == .Activity && !s.net.usage.begin(wall_ms()) {
+        s.net.job = .Idle
+        s.net.retry = .Idle
+        s.schedule()
+    }
+    if s.net.job == .Idle { return }
+    s.net.usage.sent = s.net.usage.latest
+    let .Some(req) = s.request_for() else { s.receive(-1, []); return }
+    if s.net.job == .SaveEdit && s.net.edits.requested.is_none() {
+        s.net.edits.requested = .Some(s.net.edits.now)
+    }
+    let url = "${s.net.origin}${req.path}"
+    s.net.request = if s.net.job == .Transfer && s.net.transfer.stage == .Send { s.send_part(url, req.token) }
+        else { HTTPS.request(req.method, std.bytes.of_str(url), std.bytes.of_str(req.token),
+            std.bytes.of_str(req.body), req.limit, req.timeout_ms) }
+    if s.net.job == .SavePlace && s.net.request != 0 && s.net.progress.pending is .Some(p) {
+        s.net.progress.sent = p.request.id.clone()
+    }
+    if s.net.job == .Login { s.net.clear_password() }
+    if s.net.request == 0 {
+        if s.net.job == .SaveEdit { s.net.edits.requested = .None }
+        s.receive(-1, [])
+    }
+}

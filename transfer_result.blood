@@ -1,0 +1,252 @@
+namespace pagehound_desktop
+
+fn Transfer.inspect(mut u: Transfer, info: Inspection, negotiated: bool) -> bool {
+    let reviewing = u.stage == .Review
+    // The button named the action and library. Only that exact decision can be
+    // submitted. A changed destination, restoration or metadata needs fresh input.
+    let same = reviewing && u.reviewed is .Some(last) && last.library == .Some(u.library.clone()) &&
+        last.existing.is_none() && last.files == info.files && u.title.trim() == info.title && u.author.trim() == info.author &&
+        u.restoring == info.restoring && valid_info(info.title, info.author)
+    if info.files.len() != u.files.len() || info.title.len() + info.author.len() > 16384 { return false }
+    let names = std.Set.new<str>()
+    if u.order.len() != info.files.len() { return false }
+    // The server derives playback order from disc and track tags before
+    // filename prefixes. Validate the permutation, then show its order.
+    for file in u.files { if !names.insert(file.name.clone()) { return false } }
+    let checked = std.Set.new<str>()
+    for name in info.files { if !names.contains(name) || !checked.insert(name.clone()) { return false } }
+    if negotiated {
+        // Intersection only. Missing or changed destinations need a new choice.
+        if info.destinations is .Some(available) {
+            let allowed: Vec<Destination> = []
+            for d in u.destinations { if available.contains(d) { allowed.push(d.clone()) } }
+            u.destinations = move allowed
+        }
+        if info.library != .Some(u.library.clone()) || u.destination(u.library).is_none() {
+            u.library = ""
+            u.message = "Your destination is no longer available. Choose where to add this book."
+            u.stage = .EditInfo
+            u.reviewed = .None
+            u.restoring = false
+            u.title = info.title.clone()
+            u.author = info.author.clone()
+            return true
+        }
+        let .Some(dest) = u.destination(u.library) else { return false }
+        if reviewing && (info.decisionId.is_empty() || !valid_fields(info.title, info.author)) { return false }
+        if reviewing && info.destination != .Some(dest.clone()) { return false }
+        if info.existing is .Some(e) && (!e.duplicate || e.library != u.library || !safe_item(e.item)) { return false }
+        if info.r#match is .Some(found) {
+            if !reviewing || info.existing.is_some() || info.restoring || dest.visibility != "private" ||
+                !safe_item(found.item) || (found.kind != "epub" && found.kind != "audio") { return false }
+            if !u.allows_match(found) { return false }
+        }
+    }
+    u.title = info.title.clone()
+    u.author = info.author.clone()
+    u.restoring = info.restoring
+    u.reviewed = .Some(info.clone())
+    u.stage = .EditInfo
+    u.focus = true
+    u.show_tracks = false
+    u.message = ""
+    if reviewing && info.existing.is_none() {
+        if info.r#match.is_some() {
+            u.stage = .Decide
+            u.focus = true
+        } else if same && u.destination(u.library) is .Some(d) {
+            u.confirm_upload(if d.visibility == "private" { "keep_private" } else { "publish" }, false)
+        }
+    }
+    true
+}
+
+fn State.transfer_result(mut s: State, code: i32, data: str) {
+    let stage = s.net.transfer.stage
+    if stage == .CancelDraft {
+        if s.net.transfer.retry_stage == .Send {
+            if code == 204 || code == 404 || code == 410 {
+                s.net.transfer.draft = ""
+                s.net.transfer.sent = 0
+                s.net.transfer.offset = 0
+                s.net.transfer.part = 0
+                s.net.transfer.stage = .Start
+                s.net.transfer.retry_stage = .Closed
+            } else {
+                s.net.transfer.stage = .Failed
+                s.net.transfer.message = "Couldn’t restart the upload. Check your connection."
+            }
+            return
+        }
+        if s.net.transfer.cancel && !s.net.transfer.message.is_empty() {
+            let why = if code == 204 || code == 404 || code == 410 { s.net.transfer.message.clone() }
+                else { "Couldn’t confirm draft cancellation. The server expires idle drafts." }
+            s.finish_transfer("", why)
+            return
+        }
+        let item = s.net.transfer.open_item.clone()
+        s.net.transfer = Transfer {}
+        if code != 204 && code != 404 && code != 410 {
+            s.net.notice = "Couldn’t confirm draft cancellation. The server expires idle drafts."
+        }
+        if !item.is_empty() { s.finish_transfer(item, "") }
+        else { s.queue_covers() }
+        return
+    }
+    if stage == .Commit {
+        let .Some(c) = s.net.transfer.confirmed.clone() else { return }
+        if code == 200 {
+            if !c.draft.is_empty() && (try std.json.decode<AddedEdition>(data)) is .Ok(book) && safe_item(book.item) {
+                let verb = c.operation.action
+                let message = if verb == "open_shared" { "Opened the existing shared edition." }
+                    else if c.operation.restoring { "Restored in ${c.destination}." }
+                    else { "Added to ${c.destination}." }
+                s.net.confirm_clear = true
+                s.finish_transfer(book.item, message)
+                return
+            }
+            if c.draft.is_empty() && (try std.json.decode<ShareOutcome>(data)) is .Ok(result) && c.accepts(result) {
+                let status = if c.operation.action == "withdraw" { "Withdrawn from ${c.destination}." }
+                    else if c.operation.action == "delete_private" { "Deleted from Private." }
+                    else if c.operation.action == "move_back" { "Moved back to Private." }
+                    else { "Shared with ${c.destination}." }
+                s.net.confirm_clear = true
+                s.finish_transfer("", status)
+                return
+            }
+        }
+        if !(code == 400 || code == 403 || code == 404 || code == 409 || code == 410 ||
+            code == 413 || code == 422 || code == 426) {
+            s.net.transfer.stage = .Uncertain
+            s.net.transfer.message = ""
+            return
+        }
+        s.net.confirm_clear = true
+        s.net.transfer.confirmed = .None
+    }
+    if code == 426 {
+        // The next pump clears a definitively rejected operation before
+        // replacing the connection and forgetting the journal path.
+        s.net.reauthenticate = true
+        s.net.transfer = Transfer {}
+        return
+    }
+    if stage == .Send && code == -2 {
+        s.net.transfer.fail("A selected file changed or can’t be read. Choose the files again.")
+        return
+    }
+    if stage == .Send && code == 204 {
+        let n = s.net.transfer.remaining()
+        if n == 0 { s.net.transfer.fail("The selected files changed. Cancel and choose them again."); return }
+        s.net.transfer.offset += n
+        s.net.transfer.sent += n
+        if s.net.transfer.remaining() == 0 {
+            s.net.transfer.part += 1
+            s.net.transfer.offset = 0
+            if s.net.transfer.part == s.net.transfer.order.len() { s.net.transfer.stage = .Inspect }
+        }
+        return
+    }
+    if code == 200 {
+        if stage == .Start && (try std.json.decode<DraftId>(data)) is .Ok(draft) && safe_item(draft.id) {
+            s.net.transfer.draft = move draft.id
+            s.net.transfer.stage = if s.net.transfer.cancel { .CancelDraft } else { .Send }
+            return
+        }
+        if (stage == .Inspect || stage == .Review) && (try std.json.decode<Inspection>(data)) is .Ok(info) &&
+            s.net.transfer.inspect(info, s.net.advertised) {
+            if s.net.transfer.stage == .Decide && info.r#match.is_some() { s.net.review_art.push(ReviewArt {}) }
+            return
+        }
+        if stage == .Sharing && (try std.json.decode<ShareActions>(data)) is .Ok(reply) {
+            s.net.transfer.actions.clear()
+            for action in reply.actions {
+                if sharing_action(action) && !s.net.transfer.actions.contains(action) { s.net.transfer.actions.push(action.clone()) }
+            }
+            s.net.transfer.stage = .ChooseAction
+            s.net.transfer.single_destination()
+            if s.net.transfer.actions.is_empty() { s.net.transfer.message = "No changes are available for this edition." }
+            return
+        }
+        if stage == .Preview && (try std.json.decode<SharePreview>(data)) is .Ok(preview) && s.net.transfer.accepts_preview(preview) {
+            s.net.clear_review_art()
+            // Stable partition ties the cover index and action to the same reviewed edition.
+            let ordered: Vec<ShareEdition> = []
+            for ready in [true, false] {
+                for ed in preview.editions {
+                    if (ed.status == "ready") == ready { ordered.push(ed.clone()) }
+                }
+            }
+            preview.editions = move ordered
+            for _ in 0..std.num.min<u64>(preview.editions.len(), 40) {
+                s.net.review_art.push(ReviewArt {})
+            }
+            s.net.transfer.preview = .Some(move preview)
+            s.net.transfer.stage = .ConfirmShare
+            s.net.transfer.focus = true
+            return
+        }
+    }
+    // The preview rejects an existing private copy. A conflict after
+    // confirmation still means the reviewed selection has gone stale.
+    if stage == .Preview && code == 409 && s.net.transfer.sharing.action == "move_back" {
+        s.net.transfer.fail("A copy is already in Private.")
+        s.net.transfer.blocked_move = true
+        return
+    }
+    let why = if code == 403 { "Your access changed. Refresh the library to see available destinations." }
+        else if code == 413 { "There isn’t enough space in this library or the file exceeds the size limit." }
+        else if code == 409 || code == 410 { "This review changed or expired. Check the details and review again." }
+        else if code == 404 { "This draft or edition is no longer available." }
+        else if code == 429 { "The server is busy. Check for an unfinished upload." }
+        else if code == 507 { "The server is out of storage space." }
+        else if code == 424 { "Check the disc and track numbers for gaps or duplicates." }
+        else if code == 406 { "Choose tracks from the same audiobook." }
+        else if code == 422 || code == 400 { "Pagehound couldn’t use these files or details. Check the format and track order." }
+        else { "Check your connection and try again." }
+    if stage == .Start && s.net.transfer.cancel { s.cancel_transfer(); return }
+    if code == 403 && (stage == .Review || stage == .Commit || stage == .Start) && s.park_upload() {
+        s.net.reload = true
+        s.net.feedback = "Your library access changed."
+        return
+    }
+    s.net.transfer.fail(why)
+    if code == 429 && (stage == .Inspect || stage == .Review || stage == .Preview || stage == .Start) {
+        s.net.transfer.retry_stage = stage
+        s.net.transfer.message = "The server is busy. Try again in a moment."
+    }
+    if stage != .Commit && (code <= 0 || code == 408 || (code >= 500 && code != 507)) {
+        s.net.transfer.retry_stage = stage
+    }
+    if stage == .Commit && s.net.transfer.draft.is_empty() && s.net.transfer.sharing.action.is_empty() {
+        s.finish_transfer("", why)
+        return
+    }
+    if code == 403 || (code == 404 && !s.net.transfer.sharing.action.is_empty()) {
+        if !s.net.transfer.draft.is_empty() { s.net.transfer.cancel = true; s.net.transfer.stage = .CancelDraft }
+        else { s.finish_transfer("", why) }
+    } else if (stage == .Commit || stage == .Review || stage == .Preview) && (code == 409 || code == 413 || code == 410) {
+        if !s.net.transfer.sharing.action.is_empty() {
+            s.net.transfer.stage = .ChooseAction
+            s.net.transfer.preview = .None
+            s.net.transfer.sharing.action = ""
+            s.net.transfer.skipped_choice = false
+        } else if !s.net.transfer.draft.is_empty() && s.net.advertised && code != 410 {
+            s.net.transfer.stage = .EditInfo
+            s.net.transfer.restoring = false
+            s.net.transfer.reviewed = .None
+        }
+    }
+}
+
+fn Confirmed.accepts(p: Confirmed, result: ShareOutcome) -> bool {
+    if result.action != p.operation.action || result.library != p.operation.library ||
+        result.items.len() != p.included.len() || result.skipped.len() != p.skipped.len() { return false }
+    let included = std.Set.new<str>()
+    let skipped = std.Set.new<str>()
+    for id in result.items { if !included.insert(id.clone()) { return false } }
+    for id in result.skipped { if !skipped.insert(id.clone()) || included.contains(id) { return false } }
+    for id in p.included { if !included.contains(id) { return false } }
+    for id in p.skipped { if !skipped.contains(id) { return false } }
+    true
+}

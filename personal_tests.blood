@@ -1,0 +1,247 @@
+namespace pagehound_desktop
+
+priv fn preferences_json(revision: str, mode: str, marker: bool) -> str {
+    std.json.encode(ReaderPreferences { revision: revision.clone(), follow: mode.clone(), highlight: marker })
+}
+
+test "legacy reading settings preserve a draft through focus and require review after conflict" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    s.net.job = .Idle
+    s.net.usage = SessionUse {}
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Settings { screen: .Defaults }, mut c)
+    s.schedule()
+    let .Some(get) = s.request_for() else { assert false; return }
+    assert get.path == "/v1/reading" && get.method == 0
+    reply(mut s, 200, preferences_json("original", "ask", false))
+    assert s.account_event(.SwitchDefault { mode: "together" }, mut c)
+    s.focus_changed(false, 202)
+    s.focus_changed(true, 220)
+    s.reading_reply(.Reading, 200, preferences_json("new", "ask", true))
+    assert s.options.marker && !s.net.update_pairs && s.net.personal.changed()
+    assert s.account_event(.SaveDefaults, mut c)
+    s.schedule()
+    let .Some(write) = s.request_for() else { assert false; return }
+    assert write.method == 2 && write.path == "/v1/reading" && write.body == preferences_json("original", "together", false)
+    reply(mut s, 409)
+    s.schedule()
+    let .Some(check) = s.request_for() else { assert false; return }
+    assert check.method == 0
+    reply(mut s, 200, preferences_json("new", "ask", true))
+    assert s.net.personal.compare && s.net.personal.conflict && s.net.personal.draft.follow == "together"
+    assert s.account_event(.SaveDefaults, mut c) && s.net.personal.task == .Idle
+    assert s.account_event(.ReviewDefaults { keep: false }, mut c)
+    assert !s.net.personal.changed() && s.net.personal.draft.highlight && s.net.personal.draft.follow == "ask"
+    assert s.account_event(.HighlightDefault, mut c)
+    assert s.account_event(.Settings { screen: .Closed }, mut c) && s.net.personal.leaving == .Some(.Closed)
+    assert s.account_event(.LeaveDefaults { discard: true }, mut c) && s.settings == .Closed
+    assert s.account_event(.Settings { screen: .Profile }, mut c) && s.settings == .Closed
+}
+
+test "a remote switching change waits for the player and pending saves, while marker changes apply in place" {
+    let s = State { books: [] }
+    job_example(mut s)
+    s.panel = .Reading
+    s.options.size = 26
+    s.options.serif = false
+    s.reading_reply(.Reading, 200, preferences_json("one", "ask", false))
+    assert s.personal_event(.Marker)
+    s.schedule()
+    let .Some(marker) = s.request_for() else { assert false; return }
+    assert marker.path == "/v1/reading" && marker.body == preferences_json("one", "ask", true)
+    reply(mut s, 200, preferences_json("two", "ask", true))
+    assert s.options.marker && s.current == .Some(0) && !s.net.update_pairs
+    s.reading_reply(.Reading, 200, preferences_json("three", "apart", false))
+    s.schedule()
+    assert s.net.job != .Catalog && s.net.update_pairs && s.current == .Some(0)
+    s.current = .None
+    s.net.job = .Idle
+    s.net.progress.problem = "Save pending."
+    s.schedule()
+    assert s.net.job != .Catalog && s.net.update_pairs
+    s.net.progress.problem = ""
+    s.net.job = .Idle
+    s.settings = .Defaults
+    s.schedule()
+    assert s.net.job == .Catalog
+    let .Ok(page) = try std.json.decode<Catalog>(empty_page()) else { assert false; return }
+    s.publish(page)
+    assert s.settings == .Defaults && !s.options.serif && s.options.size == 26 && !s.net.update_pairs
+}
+
+test "an unconfirmed preferences save stays recoverable when the check or replacement catalog fails" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    s.net.job = .Idle
+    assert s.personal_event(.Settings { screen: .Defaults })
+    s.personal_reply(200, preferences_json("old", "ask", false))
+    assert s.personal_event(.SwitchDefault { mode: "apart" })
+    assert s.personal_event(.SaveDefaults)
+    assert s.net.personal_busy() && !s.transfer_ready()
+    s.personal_reply(-1, "")
+    s.personal_reply(-1, "")
+    assert s.net.personal.retry == .CheckSave && s.net.personal.changed()
+    assert s.personal_event(.Settings { screen: .Appearance }) && s.net.personal.leaving.is_some()
+    assert s.personal_event(.LeaveDefaults { discard: false })
+    assert s.personal_event(.RecheckSettings)
+    s.schedule()
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.path == "/v1/reading" && req.method == 0
+    reply(mut s, 200, preferences_json("new", "together", true))
+    assert s.net.personal.compare && s.net.personal.changed()
+    s.schedule()
+    assert s.net.job == .Catalog
+    reply(mut s, 503)
+    assert s.settings == .Defaults && !s.net.catalog_ready && s.net.personal.draft.follow == "apart"
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Reload, mut c)
+    reply(mut s, 200, empty_page())
+    assert s.net.catalog_ready && s.settings == .Defaults && s.net.personal.compare
+    assert s.net.personal.draft.follow == "apart"
+    s.reading_reply(.Reading, 404, "")
+    s.panel = .Reading
+    s.current = .Some(0)
+    let prior = s.options.marker
+    assert s.personal_event(.Marker) && s.options.marker != prior && s.net.marker_save.is_none()
+    s.net.marker_save = read_defaults(preferences_json("new", "ask", true))
+    s.clear_remote()
+    assert !s.net.personal_busy() && s.net.known_follow.is_empty() && s.net.personal.page.is_none()
+}
+
+test "a changed default rechecks both places before sending a new observation" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    s.books[0].editions[j].held = [Held { id: "later", revision: 1, seconds: 21.5, updated: 1 }]
+    s.books[0].editions[k].listeningHeld = true
+    let a = s.books[0].editions[j].clone()
+    let e = s.books[0].editions[k].clone()
+    let op = PlaceChange { id: "unsent", item: a.id.clone(), base: a.revision(), otherBase: e.revision(),
+        generation: a.generation.clone(), otherGeneration: e.generation.clone(), pairRevision: a.pairRevision,
+        followRevision: a.followRevision, seconds: 14.0, mapId: "prior" }
+    s.net.progress.pending = .Some(Pending { request: op.clone() })
+    s.net.known_follow = "together"
+    s.observe_defaults("apart", true)
+    s.schedule()
+    assert s.net.job == .CheckFollow && s.net.follow_item() == "a"
+    e.follow = "apart"
+    a.follow = "apart"
+    a.followRevision += 1
+    e.followRevision = a.followRevision
+    reply(mut s, 200, std.json.encode(a))
+    s.schedule()
+    assert s.net.job == .CheckFollow && s.net.follow_item() == "e"
+    reply(mut s, 200, std.json.encode(e))
+    let .Some(p) = s.net.progress.pending else { assert false; return }
+    assert s.net.progress.dirty && p.request.id.is_empty() && p.request.followRevision == a.followRevision
+    assert p.request.mapId.is_empty() && p.request.seconds == 14.0 && s.books[0].editions[k].follow == "apart"
+    s.observe_defaults("together", true)
+    s.net.progress.pending = .Some(Pending { request: op.clone() })
+    s.net.progress.sent = op.id.clone()
+    assert !s.net.check_follow()
+    s.net.progress.sent = ""
+    a.place = .Some(Place { revision: op.base + 1 })
+    s.follow_result(200, std.json.encode(a))
+    assert s.net.progress.conflict && s.net.progress.pending.is_some()
+}
+
+test "a page turn behind a direct save stays replayable after the switching default changes" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let .Some((j, _)) = s.books[0].analysis_pair() else { assert false; return }
+    for ed in mut s.books[0].editions { ed.follow = "ask" }
+    s.books[0].switchable = true
+    s.books[0].editions[j].tracks = [Track { path: "/v1/files/a/1", sha256: "abc", seconds: 40.0, bytes: 42, mime: "audio/mpeg" }]
+    s.books[0].positions = [Position { spine: 0, paragraph: 1 }, Position { spine: 0, paragraph: 2 }]
+    s.mode = .Read
+    s.panel = .None
+    s.books[0].unmapped_paragraph = 0
+    let .Some(op) = observation(s.books[0], .Read, false) else { assert false; return }
+    assert op.mapId == "prior"
+    op.id = "ab26bb8e-dd6f-4358-9fe4-7627b0859270"
+    op.mapId = ""
+    op.anchor = .None
+    s.net.progress.pending = .Some(Pending { request: move op })
+    s.books[0].unmapped_paragraph = 1
+    s.observe_place()
+    let .Some(p) = s.net.progress.pending else { assert false; return }
+    assert p.later is .Some(next) && next.paragraph == 2 && next.mapId.is_empty() && next.anchor.is_none()
+    assert valid_pending(s.books, p)
+}
+
+test "malformed fields or unknown consent cannot create an account command" {
+    let bad = "{\"changed\":false,\"revision\":\"abc\",\"sections\":[{\"title\":\"A\",\"actions\":[{\"id\":\"preferences\",\"fields\":[{\"key\":\"follow\",\"kind\":\"choice\",\"value\":\"ask\"},{\"key\":\"markRead\",\"kind\":\"toggle\",\"value\":\"0\"},{\"key\":\"markRead\",\"kind\":\"toggle\",\"value\":\"0\"}]}]}]}"
+    assert personal_page(bad, true).is_none()
+    assert personal_page(preferences_json("a", "other", false), false).is_none()
+    let q = PersonalSettings { task: .Revoke, page: .Some(PersonalPage { revision: "original", managed: true,
+        saved: Defaults {}, sessions: "others" }) }
+    assert q.request("test", true).is_none()
+    q.confirming = true
+    assert q.request("test", false).is_none()
+    let .Some(req) = q.request("test", true) else { assert false; return }
+    assert req.body == "{\"area\":\"settings\",\"action\":\"revoke\",\"revision\":\"original\",\"values\":{\"sessions\":\"others\"}}"
+}
+
+// tools/test-uploads provisions these users on its own fresh loopback server.
+fn connected_preferences(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.net.managed_settings()
+    let other = State { books: [] }
+    other.net.origin = s.net.origin.clone()
+    upload_login(mut other, "alice")
+    assert s.account_event(.Settings { screen: .Defaults }, mut c)
+    exchange(mut s)
+    assert other.account_event(.Settings { screen: .Defaults }, mut c)
+    exchange(mut other)
+    assert s.net.personal.page is .Some(page) && !page.totals.is_empty() && !page.sessions.is_empty()
+    assert s.account_event(.HighlightDefault, mut c)
+    assert s.account_event(.FinishDefault, mut c)
+    assert s.account_event(.SwitchDefault { mode: "together" }, mut c)
+    assert s.account_event(.SaveDefaults, mut c)
+    s.pump(false)
+    assert s.net.job == .Personal && s.net.personal.task == .Save
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == 200
+    HTTPS.drop(s.net.request)
+    s.net.request = 0
+    s.receive(-1, [])
+    assert s.net.personal.task == .CheckSave
+    s.schedule()
+    let .Some(verify) = s.request_for() else { assert false; return }
+    assert verify.path == "/v1/manage" && verify.body == "{\"area\":\"settings\"}"
+    exchange(mut s)
+    assert !s.net.personal.changed() && !s.net.personal.compare && s.options.marker && s.settings == .Defaults
+    assert s.net.personal.draft.mark_read && s.net.personal.draft.follow == "together"
+    assert other.account_event(.SwitchDefault { mode: "apart" }, mut c)
+    assert other.account_event(.SaveDefaults, mut c)
+    exchange(mut other)
+    assert other.net.personal.conflict && other.net.personal.compare && other.net.personal.draft.follow == "apart"
+    assert other.account_event(.ReviewDefaults { keep: false }, mut c)
+    assert other.net.personal.draft == s.net.personal.draft
+    assert s.account_event(.Settings { screen: .Profile }, mut c)
+    exchange(mut s)
+    assert s.account_event(.AskRevoke, mut c)
+    let .Some(before) = s.net.personal.page.clone() else { assert false; return }
+    let third = State { books: [] }
+    third.net.origin = s.net.origin.clone()
+    upload_login(mut third, "alice")
+    assert s.account_event(.RevokeOthers { revision: before.revision.clone(), sessions: before.sessions.clone() }, mut c)
+    exchange(mut s)
+    assert !s.net.personal.confirming && s.net.personal.conflict
+    let .Some(after) = s.net.personal.page.clone() else { assert false; return }
+    assert !after.sessions.is_empty() && after.sessions != before.sessions
+    assert s.account_event(.AskRevoke, mut c)
+    assert s.account_event(.RevokeOthers { revision: before.revision.clone(), sessions: before.sessions.clone() }, mut c)
+    assert s.net.personal.task == .Idle
+    assert s.account_event(.RevokeOthers { revision: after.revision.clone(), sessions: after.sessions.clone() }, mut c)
+    exchange(mut s)
+    assert s.online() && s.net.personal.page is .Some(final_page) && final_page.sessions.is_empty()
+    other.net.get_reading = true
+    third.net.get_reading = true
+    exchange(mut other)
+    exchange(mut third)
+    assert !other.online() && !third.online()
+}

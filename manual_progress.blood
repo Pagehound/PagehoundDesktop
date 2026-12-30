@@ -1,0 +1,115 @@
+namespace pagehound_desktop
+
+// Completion has its own wire type. Even after a crash these operations can
+// never contain a new location, an implicit follow or an inferred scope.
+@derive(std.Json)
+struct StatusChange {
+    id: str
+    kind: str = "progress"
+    item: str
+    generation: str
+    base: u64
+    pairRevision: u64
+    action: str
+    both: bool
+}
+
+@derive(std.Json)
+struct StatusMate { otherGeneration: str, otherBase: u64 }
+
+fn progress_action(verb: str) -> str {
+    match verb {
+        "finish" | "finishBoth" => "finish"
+        "unfinished" | "unfinishedBoth" => "unfinished"
+        "reset" | "resetBoth" => "reset"
+        _ => ""
+    }
+}
+
+fn both_editions(verb: str) -> bool { verb == "finishBoth" || verb == "unfinishedBoth" || verb == "resetBoth" }
+
+fn progress_wire(op: PlaceChange, intent: PlaceIntent) -> str {
+    let body = std.json.encode(StatusChange { id: op.id.clone(), item: op.item.clone(), generation: op.generation.clone(),
+        base: op.base, pairRevision: op.pairRevision, action: progress_action(intent.verb), both: both_editions(intent.verb) })
+    if op.otherGeneration.is_empty() { return move body }
+    let extra = std.json.encode(StatusMate { otherGeneration: op.otherGeneration.clone(), otherBase: op.otherBase })
+    "${body[0..body.len()-1]},${extra[1..extra.len()]}"
+}
+
+fn Book.progress_support(b: Book, j: u64, enabled: bool) -> bool {
+    let ed = b.editions[j]
+    if ed.progressActionsV1 != enabled { return false }
+    if ed.pair is .Some(id) {
+        let .Some(k) = b.edition_index(id) else { return false }
+        let mate = b.editions[k]
+        if mate.progressActionsV1 != enabled || mate.kind == ed.kind || mate.pairRevision != ed.pairRevision { return false }
+    }
+    true
+}
+
+fn Place.needs_action(p: Place, verb: str) -> bool {
+    match progress_action(verb) {
+        "finish" => !p.finished
+        "unfinished" => p.finished
+        "reset" => p.finished || p.active()
+        _ => false
+    }
+}
+
+fn Book.valid_progress(b: Book, j: u64, p: Pending, intent: PlaceIntent) -> bool {
+    let op = p.request
+    let both = both_editions(intent.verb)
+    let action = progress_action(intent.verb)
+    let .Some(old) = intent.expected else { return false }
+    if intent.ebook != (b.editions[j].kind == "epub") || action.is_empty() || b.on_hold() || !b.progress_support(j, true) || old.revision != op.base ||
+        both != intent.companion.is_some() || (intent.reset != (action == "reset")) || !intent.held.is_empty() ||
+        op.seconds != 0.0 || op.spine != 0 || op.paragraph != 0 || op.finished || op.anchor.is_some() ||
+        !op.mapId.is_empty() || op.consent || p.direct || p.later.is_some() { return false }
+    if intent.companion is .Some(other) {
+        if b.editions[j].kind != "audio" || op.otherGeneration.is_empty() || other.revision != op.otherBase { return false }
+        return old.needs_action(intent.verb) || other.needs_action(intent.verb)
+    }
+    old.needs_action(intent.verb) && (!op.otherGeneration.is_empty() || op.otherBase == 0)
+}
+
+// Recheck the signed-in account and both editions on recovery and dispatch.
+// Older place operations keep their original UUID and wire format on upgrade.
+fn State.permits_progress(s: State, p: Pending) -> bool {
+    let op = p.request
+    if op.kind != "progress" { return true }
+    let .Some(a) = s.net.account else { return false }
+    let .Some(intent) = p.intent else { return false }
+    if !a.progressActionsV1 || !valid_decision(s.books, p, intent) { return false }
+    for b in s.books {
+        if b.edition_index(op.item) is .Some(j) { return a.download || (b.editions[j].kind == "audio" && !both_editions(intent.verb)) }
+    }
+    false
+}
+
+fn Place.status_result(place: Place, old: Place, verb: str, ebook: bool) -> bool {
+    if place.revision < old.revision { return false }
+    let delta = place.revision - old.revision
+    if progress_action(verb) == "reset" {
+        return delta == 1 && !place.finished && !place.manual && place.spine == .Some(0) &&
+            place.paragraph == 0 && place.seconds == 0.0 && place.anchor is .Some(anchor) && anchor.reset
+    }
+    let finished = progress_action(verb) == "finish"
+    let changed = finished != old.finished
+    // A first-ever EPUB mark may add the server's reset sentinel for
+    // non-linear front matter. It must not change a real saved anchor.
+    let first = ebook && finished && old.revision == 0 && old.anchor.is_none() && !old.active() &&
+        place.anchor is .Some(a) && a.reset && a.word.is_none() && a.fraction.is_none() && a.total.is_none()
+    place.finished == finished && place.manual == (if changed { finished } else { old.manual }) &&
+        delta == (if changed { 1u64 } else { 0u64 }) && place.spine == old.spine &&
+        place.paragraph == old.paragraph && place.seconds == old.seconds && (first || std.json.encode(place.anchor) == std.json.encode(old.anchor))
+}
+
+fn ManualReceipt.confirms_progress(r: ManualReceipt, intent: PlaceIntent) -> bool {
+    let .Some(old) = intent.expected else { return false }
+    if r.tied.is_none() || !r.place.status_result(old, intent.verb, intent.ebook) ||
+        both_editions(intent.verb) != intent.companion.is_some() { return false }
+    if intent.companion is .Some(other) && (intent.reset || other.needs_action(intent.verb)) {
+        return r.otherPlace is .Some(mate) && mate.status_result(other, intent.verb, true)
+    }
+    r.otherPlace.is_none()
+}

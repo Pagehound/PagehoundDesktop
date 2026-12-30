@@ -1,0 +1,76 @@
+namespace pagehound_desktop
+
+struct FollowRefresh {
+    verified: str = ""
+    first: Option<Edition> = .None
+}
+
+fn Connection.check_follow(c: Connection) -> bool {
+    if !c.update_pairs { return false }
+    let .Some(p) = c.progress.pending else { return false }
+    let op = p.request
+    !p.recovered && p.intent.is_none() && !op.consent && !op.otherGeneration.is_empty() &&
+        c.progress.sent != op.id && c.follow_refresh.verified != op.item
+}
+
+fn Connection.follow_item(c: Connection) -> str {
+    if c.follow_refresh.first is .Some(ed) { return (ed.pair ?? "").clone() }
+    if c.progress.pending is .Some(p) { return p.request.item.clone() }
+    ""
+}
+
+// Never change an issued request. For a new observation, recheck the two
+// positions before permitting a change to the default switching revision.
+// A newly enabled link must not move the other edition retroactively.
+fn State.follow_result(mut s: State, code: i32, data: str) {
+    if s.net.progress.changed || !s.net.check_follow() { s.net.follow_refresh = FollowRefresh {}; return }
+    if code != 200 || !s.merge_follow_check(data) {
+        s.net.follow_refresh = FollowRefresh {}
+        if code == 200 { s.net.progress.reject("The editions or their places changed. Check the server’s places before continuing.") }
+        else { s.net.progress.problem = "Couldn’t check the new switching setting before saving your place." }
+    }
+}
+
+priv fn State.merge_follow_check(mut s: State, data: str) -> bool {
+    let .Some(p) = s.net.progress.pending.clone() else { return false }
+    let .Ok(ed) = try std.json.decode<Edition>(data) else { return false }
+    if ed.id != s.net.follow_item() || !valid_switch(ed.follow) { return false }
+    let op = p.request
+    for i in 0..s.books.len() {
+        let .Some(j) = s.books[i].edition_index(op.item) else { continue }
+        let .Some(k) = s.books[i].edition_index(ed.id) else { return false }
+        let old = s.books[i].editions[k]
+        if ed.pair.is_none() || ed.pair != old.pair || ed.generation != old.generation ||
+            ed.kind != old.kind || ed.revision() != old.revision() || ed.pairRevision != old.pairRevision ||
+            ed.mapId != old.mapId || ed.followRevision < old.followRevision || ed.migrationHeld != old.migrationHeld ||
+            ed.listeningHeld != old.listeningHeld || std.json.encode(ed.held) != std.json.encode(old.held) { return false }
+        let .Some(first) = s.net.follow_refresh.first else {
+            if j != k || ed.revision() != op.base || ed.generation != op.generation || ed.pairRevision != op.pairRevision { return false }
+            s.net.follow_refresh.first = .Some(move ed)
+            return true
+        }
+        if j == k || first.id != op.item || ed.pair != .Some(op.item.clone()) || ed.generation != op.otherGeneration ||
+            ed.revision() != op.otherBase || ed.follow != first.follow || ed.followRevision != first.followRevision ||
+            ed.tied != first.tied { return false }
+        for n in [j, k] {
+            s.books[i].editions[n].follow = ed.follow.clone()
+            s.books[i].editions[n].followRevision = ed.followRevision
+            s.books[i].editions[n].tied = ed.tied
+        }
+        s.net.follow_refresh = FollowRefresh { verified: op.item.clone() }
+        s.refresh_projection(i)
+        if op.followRevision != ed.followRevision {
+            let keep_finish = p.request.finished && p.later is .Some(later) && !later.finished
+            let next = if keep_finish { p.request.clone() } else { (p.later ?? p.request).clone() }
+            next.id = ""
+            next.followRevision = ed.followRevision
+            next.mapId = ""
+            next.anchor = .None
+            let replay: Option<f64> = if keep_finish && p.later is .Some(after) { .Some(after.seconds) } else { p.replaySeconds }
+            s.net.progress.pending = .Some(next.with_replay(replay))
+            s.net.progress.dirty = true
+        }
+        return true
+    }
+    false
+}

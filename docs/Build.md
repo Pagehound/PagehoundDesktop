@@ -7,17 +7,21 @@ git clone https://github.com/Pagehound/PagehoundDesktop.git
 cd PagehoundDesktop
 ```
 
+## Server audio
+
+For streaming, install libmpv with client API version 2 for your processor. Linux loads `libmpv.so.2`. On macOS install mpv through Homebrew or bundle `libmpv.2.dylib` and its dependencies in the app’s Frameworks directory before signing. On Windows place `libmpv-2.dll` with its dependencies beside Pagehound.exe. The local builds do not bundle libmpv. The sample player uses SDL2.
+
 ## Linux
 
-Use a Vulkan-capable desktop. On Ubuntu 24.04 or Linux Mint 22, install the build tools, desktop headers and audio runtime.
+Use a Vulkan-capable desktop. The native upload chooser uses GTK 3. On Ubuntu 24.04 or Linux Mint 22, install the build tools, desktop headers and audio runtime.
 
 ```sh
 sudo apt install build-essential bubblewrap curl dpkg-dev unzip \
   libwayland-dev libxcb1-dev libxcb-randr0 libxkbcommon-dev \
-  libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0
+  libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0 libcurl4t64 libmpv2 libgtk-3-0t64
 ```
 
-Run [the setup script](../tools/setup-linux) once. It downloads Clang 19, LLD, SDL2 and RandR headers, and wgpu-native 29.0.1.1 into `.blood/linux`. The [Blood wrapper](../tools/blood-linux) uses Bubblewrap to make the headers available during compilation.
+Run [the setup script](../tools/setup-linux) again if your SDK predates server support. It downloads Clang 19, LLD, SDL2, libcurl and RandR headers, and wgpu-native 29.0.1.1 into `.blood/linux`. The [Blood wrapper](../tools/blood-linux) uses Bubblewrap to make the headers available during compilation.
 
 ```sh
 tools/setup-linux
@@ -57,6 +61,8 @@ The script checks the architecture of both binaries and writes a ZIP to `.blood/
 
 ## Platform checks
 
+The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. Include `-lwinhttp` when linking manually with LLVM-MinGW. The server integration test runs on Linux. The window and playback checks below also include earlier builds.
+
 | Platform | x86-64 | ARM64 |
 | --- | --- | --- |
 | Linux | Ran on X11 | Ran under QEMU |
@@ -65,8 +71,8 @@ The script checks the architecture of both binaries and writes a ZIP to `.blood/
 
 - **Linux** runs used Xvfb and Mesa’s software Vulkan driver. The ARM64 cross-build used an Ubuntu 24.04 ARM64 sysroot with SDL2 and wgpu-native. Wayland and physical ARM64 hardware still need testing.
 - **macOS** tests used macOS 26.6.2 and Apple Clang 21. Both architectures opened the relocated app with the source files and build tools set aside. Intel hardware and macOS 15 still need testing.
-- **Windows** couldn’t open an interactive window in the SSH session. A separate headless build rendered the library, reader and player with Direct3D 12 and exercised playback and seeking.
+- **Windows** couldn’t open an interactive window in the SSH session. An earlier headless build rendered the library, reader and player with Direct3D 12 and exercised playback and seeking. The current x64 and ARM64 packages passed the build and archive checks. Both still need an interactive Windows run with the server client.
 
-Playback tests used SDL’s silent driver. Speaker output remains unverified.
+The sample player tests used SDL’s silent driver. The [streaming tests](../tools/test-server) ran with libmpv’s null output on Linux x86-64. A separate macOS test harness ran the [range recovery cases](../range_tests.blood) on Apple Silicon and under Rosetta with libmpv 2 from IINA 1.5.2 in a temporary Frameworks folder. Only that harness trusted the temporary loopback certificate. The app package still requires a separate libmpv installation. Speaker output remains unverified.
 
 On Linux, [`tools/check-targets`](../tools/check-targets) checks code generation for all six targets. It requires Clang, `xargs`, `file` and about 400 MB of temporary space. It stops at object files, before native dependencies are compiled or apps are linked.

@@ -1,0 +1,139 @@
+namespace pagehound_desktop
+
+// Review images are short-lived. Never substitute a private jacket for the
+// original artwork the server would make available to a shared library.
+@derive(Copy)
+struct ReviewArt {
+    id: ui.ImageId = ui.ImageId.none()
+    ratio: f32 = 0.666667
+}
+
+fn ReviewArt.load(mut art: ReviewArt, bytes: [u8], mut window: ui.Window) needs { ui.WindowHost } {
+    let .Ok(raw) = try image.decode(bytes, image.Caps { max_pixels: 4194304 }) else { return }
+    if raw.w == 0 || raw.h == 0 || raw.w > 4096 || raw.h > 4096 { return }
+    let scale = std.num.min<f32>(1.0, std.num.min(216.0 / raw.w.to_f32(), 324.0 / raw.h.to_f32()))
+    let w = std.num.max<u32>(1, (raw.w.to_f32() * scale).to_u32())
+    let h = std.num.max<u32>(1, (raw.h.to_f32() * scale).to_u32())
+    let .Ok(small) = try image.resize(raw, w, h) else { return }
+    art.ratio = raw.w.to_f32() / raw.h.to_f32()
+    art.id = window.upload_image(small.pixels, w.to_u64(), h.to_u64())
+}
+
+fn Connection.clear_review_art(mut c: Connection) {
+    if c.job == .ShareCover { c.job = .Idle; c.request = 0 }
+    if c.retry == .ShareCover { c.retry = .NoResume }
+    if c.review_image { c.image.clear(); c.review_image = false }
+    for entry in c.review_art { if !entry.id.is_none() { c.release.push(entry.id) } }
+    c.review_art.clear()
+    c.review_next = 0
+}
+
+fn Connection.review_cover(c: Connection) -> str {
+    if c.review_next >= c.review_art.len() { return "" }
+    if c.transfer.stage == .Decide && c.transfer.reviewed is .Some(info) && info.r#match is .Some(found) &&
+        safe_item(found.item) { return "/v1/covers/${found.item}" }
+    if c.transfer.stage != .ConfirmShare { return "" }
+    let .Some(p) = c.transfer.preview else { return "" }
+    if c.review_next >= p.editions.len() { return "" }
+    let ed = p.editions[c.review_next]
+    if !safe_item(ed.item) { return "" }
+    let path = if p.action == "share" { "/v1/sharing/cover/${ed.item}" } else { "/v1/covers/${ed.item}" }
+    // Server-generated paths can percent-encode UUID separators. Use only
+    // the authenticated same-origin route for the validated item ID.
+    if ed.cover.is_empty() { "" } else { move path }
+}
+
+fn Connection.next_review_cover(mut c: Connection) -> bool {
+    if c.transfer.stage != .ConfirmShare && c.transfer.stage != .Decide { return false }
+    while c.review_next < c.review_art.len() {
+        if !c.review_cover().is_empty() { return true }
+        c.review_next += 1
+    }
+    false
+}
+
+fn sharing_book(mut v: ui.View<Msg>, t: Palette, ed: ShareEdition, jacket: ReviewArt, name: str, width: f32) {
+    let wide = width >= 452.0
+    let size: f32 = if wide { 98.0 } else if width < 330.0 { 65.0 } else { 76.0 }
+    let audio = ed.kind == "audio"
+    let format = if audio { "Audiobook" } else { "Ebook" }
+    let height = if !jacket.id.is_none() { size / std.num.clamp<f32>(jacket.ratio, 0.666667, 1.0) }
+        else if audio { size } else { size * 1.5 }
+    v.row(ed.item, ui.Box { gap: if wide { 24.0 } else { 14.0 }, align: .Center }) { mut v =>
+        v.col("artwork", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: height },
+            align: .Center, justify: .Center }) { mut v =>
+            if jacket.id.is_none() {
+                v.col("format", ui.Box { h: .Fill, align: .Center, justify: .Center,
+                    style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 5.0 }) }) { mut v =>
+                    glyph(mut v, "symbol", if audio { .Headphones } else { .Book }, 28.0, t.accent)
+                    v.decorative()
+                }
+            } else {
+                let w = std.num.min(size, height * jacket.ratio)
+                art(mut v, jacket.id, w, w / jacket.ratio, 5.0)
+                v.describe_image("Cover of ${ed.title}")
+            }
+        }
+        v.col("book", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("title", ed.title, .Fill, .Hug,
+                v.style(type_style(t.ink, if wide { 25.0 } else { 21.0 }, ui.FACE_USER)))
+            v.describe_heading()
+            if !ed.metadata.subtitle.is_empty() && ed.metadata.subtitle != ed.title {
+                account_text(mut v, t, "subtitle", ed.metadata.subtitle)
+            }
+            if !ed.author.is_empty() { v.text_box("author", ed.author, .Fill, .Hug, v.style(type_style(t.ink, 16.0))) }
+            if ed.status != "match" { v.text("format", format, v.style(type_style(t.tint(0.74), 15.0))) }
+            if !ed.metadata.series.is_empty() {
+                let series = ed.metadata.series[0]
+                let number = series.sequence ?? ""
+                let text = if number.is_empty() { series.name.clone() } else { "${series.name}, Book $number" }
+                account_text(mut v, t, "series", text)
+            }
+            if !ed.metadata.translator.is_empty() { account_text(mut v, t, "translator", "Translated by ${ed.metadata.translator}") }
+            if ed.metadata.abridged { account_text(mut v, t, "abridged", "Abridged") }
+            if ed.status == "duplicate" {
+                account_text(mut v, t, "duplicate", "Already in $name")
+                if ed.existing is .Some(id) {
+                    let msg = Msg.Existing { item: id.clone() }
+                    v.row("open", ui.Box { w: .Hug, min_h: 44.0, align: .Center,
+                        style: v.style(ui.Style { hover_bg: .Some(t.tint(0.06)), radius: 6.0 }) }) { mut v =>
+                        activate(mut v, msg, "Open shared edition")
+                        v.text("link", "Open shared edition", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+                        v.decorative()
+                    }
+                }
+            } else if ed.status == "missing" { account_text(mut v, t, "missing", "$name has this edition, but its file is missing.") }
+        }
+    }
+}
+
+fn Palette.for_action(t: Palette, name: str) -> Palette {
+    if t.contrast || (name != "withdraw" && name != "delete_private" && name != "revoke") { return t }
+    let accent = ui.Color.from_rgb(if t.paper.g < t.ink.g { 0xffaba4 } else { 0x9d2929 }, 1.0)
+    Palette { accent, ..t }
+}
+
+fn review_sharing(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
+    let .Some(p) = c.transfer.preview else { return }
+    let label = match p.action {
+        "share" => "Share with ${p.destination_label()}"
+        "delete_private" => "Delete from Private"
+        "withdraw" => "Withdraw from ${p.destination_label()}"
+        _ => share_label(p.action)
+    }
+    v.col("editions", ui.Box { gap: 24.0, pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v =>
+        for i in 0..p.editions.len() {
+            let jacket = if i < c.review_art.len() { c.review_art[i] } else { ReviewArt {} }
+            sharing_book(mut v, t, p.editions[i], jacket, p.destination_label(), width)
+        }
+    }
+    if p.canConfirm { account_text(mut v, t, "effect", p.message) }
+    let trigger = action_width(mut v, label, .ConfirmShare)
+    let aside = action_width(mut v, "Cancel", .CancelTransfer)
+    let row = trigger + aside + 16.0 <= width && width >= 376.0
+    let g = if row { v.open_row("actions", ui.Box { gap: 12.0, align: .Center }) }
+        else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+    if p.canConfirm { action(mut v, t.for_action(p.action), label, .ConfirmShare, true) }
+    action(mut v, t, if p.canConfirm { "Cancel" } else { "Close" }, .CancelTransfer)
+    v.end(move g)
+}

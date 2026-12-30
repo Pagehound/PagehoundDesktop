@@ -1,0 +1,106 @@
+namespace pagehound_desktop
+
+fn edit_notice(mut v: ui.View<Msg>, edits: BookEdits, t: Palette) {
+    v.col("book-edit-notice", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        if std.text.char_count(edits.problem) > 120 {
+            v.scroll("review", ui.Box { h: .Fixed { pt: 88.0 } }) { mut v =>
+                account_text(mut v, t, "message", edits.problem)
+            }
+        } else { account_text(mut v, t, "message", edits.problem) }
+        v.describe_live_polite()
+        v.row("actions", ui.Box { gap: 4.0 }) { mut v =>
+            if edits.reviewed || edits.changed {
+                action(mut v, t, if edits.changed { "Reload library" } else { "Dismiss" }, .DiscardEdit)
+            } else {
+                action(mut v, t, if edits.reviewing { "Check again" } else { "Retry" }, .RetryEdit)
+                if !edits.reviewing && edits.pending.is_some() && !edits.dirty {
+                    action(mut v, t, "Check server", .CheckEdit)
+                } else if edits.reviewing || edits.dirty {
+                    action(mut v, t, if edits.receipt.is_some() { "Dismiss" } else { "Discard edit" }, .DiscardEdit)
+                }
+            }
+        }
+    }
+}
+
+fn follow_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    if b.editions.len() != 2 || b.editions[0].pair != .Some(b.editions[1].id.clone()) { return }
+    v.col("follow", ui.Box { gap: 12.0 }) { mut v =>
+        heading(mut v, t, "When switching formats")
+        let current = b.editions[0].follow
+        if s.can_follow() {
+            let bar = if width >= 424.0 { v.open_row("policy", segments(mut v, t)) }
+                else { v.open_col("policy", segments(mut v, t)) }
+            for mode in ["ask", "together", "apart"] {
+                choice(mut v, t, follow_label(mode), .Follow { mode: mode.clone() }, mode == current)
+            }
+            v.end(move bar)
+        } else { account_text(mut v, t, "current", follow_label(current)) }
+        account_text(mut v, t, "scope", "Your choice for this book overrides your account setting.")
+    }
+}
+
+fn server_bookmarks(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    panel_title(mut v, b, t, 32.0)
+    if !(s.edit is .None) { editor(mut v, s, t); return }
+    heading(mut v, t, "Bookmarks")
+    let free = s.net.edits.free()
+    if s.net.from_book {
+        let commands = if width >= 376.0 { v.open_row("commands", ui.Box { gap: 8.0 }) }
+            else { v.open_col("commands", ui.Box { gap: 4.0 }) }
+        if free { action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true) }
+        action(mut v, t, "Back to book", .Show { panel: .None })
+        v.end(move commands)
+    }
+    if !free && s.net.edits.problem.is_empty() {
+        account_text(mut v, t, "saving", "Saving…")
+        v.describe_live_polite()
+    }
+    let count: u64 = 0
+    let undo = false
+    for ed in b.editions {
+        let audio = ed.kind == "audio"
+        let length = if audio { s.recording(b) } else { 0 }
+        let available = if audio { length > 0 } else { s.epub_track().is_some() }
+        if s.net.notes() && s.net.edits.undoable(ed) is .Some(removed) {
+            undo = true
+            v.row("undo-${ed.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                account_text(mut v, t, "removed", if audio { "Audio bookmark deleted" } else { "Reading bookmark deleted" })
+                let seconds = std.num.min<u64>(60, 1 + (removed.until - s.net.edits.now - 1) / 1000)
+                if free { action(mut v, t, "Undo ($seconds)", .UndoMark { item: ed.id.clone() }) }
+            }
+        }
+        for mark in ed.bookmarks {
+            let place = location(audio, mark.seconds, mark.spine, mark.paragraph)
+            let jump = available && valid_location(mark, audio) && (!audio || to_frame(mark.seconds) <= length) &&
+                !s.net.edits.changing_follow(b) && s.net.handoff.choice.is_none()
+            v.col_ix(count, ui.Box { gap: 4.0 }) { mut v =>
+                v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+                let wide = width >= 540.0
+                v.row("mark", ui.Box { gap: 12.0, min_h: 48.0, align: .Center }) { mut v =>
+                    glyph(mut v, "icon", if audio { .Headphones } else { .Book }, 22.0, t.accent)
+                    v.describe_image(if audio { "Audiobook" } else { "Ebook" })
+                    if jump { action(mut v, t, place, .Jump { index: count }) }
+                    else { account_text(mut v, t, "place", if place.is_empty() { "Location unavailable" } else { place.clone() }) }
+                    if wide && free {
+                        v.space()
+                        mark_controls(mut v, t, count, s.net.notes())
+                    }
+                }
+                if !mark.label.is_empty() {
+                    v.text_box("label", mark.label, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
+                }
+                if !wide && free { mark_controls(mut v, t, count, s.net.notes()) }
+            }
+            count += 1
+        }
+    }
+    if count == 0 && !undo && free { account_text(mut v, t, "empty", "No bookmarks in this book.") }
+}
+
+priv fn mark_controls(mut v: ui.View<Msg>, t: Palette, index: u64, notes: bool) {
+    v.row("tools", ui.Box { w: .Hug }) { mut v =>
+        if notes { action(mut v, t, "Edit note", .Edit { task: .Note { index } }) }
+        action(mut v, t, "Delete", .Edit { task: .RemoveMark { index } })
+    }
+}

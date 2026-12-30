@@ -1,0 +1,213 @@
+namespace pagehound_desktop
+
+fn Book.mark_index(b: Book, index: u64) -> Option<(u64, u64)> {
+    let offset: u64 = 0
+    for j in 0..b.editions.len() {
+        let n = b.editions[j].bookmarks.len()
+        if index < offset + n { return .Some((j, index - offset)) }
+        offset += n
+    }
+    .None
+}
+
+fn BookEdits.undoable(e: BookEdits, ed: Edition) -> Option<RemovedMark> {
+    for r in e.removed {
+        if r.item == ed.id && r.revision == ed.bookmarksRevision && e.now < r.until { return .Some(r.clone()) }
+    }
+    .None
+}
+
+// The HTTP Date and undoUntil are on the same server clock. Translate
+// the remaining window to monotonic time once, including for replayed
+// receipts. When Date is unavailable, count from the first attempt.
+fn BookEdits.undo_deadline(e: BookEdits, until: u64) -> u64 {
+    if e.server_ms == 0 { return (e.requested ?? e.now) + 60000 }
+    if e.server_ms >= until { return e.now }
+    e.now + std.num.min<u64>(60000, until - e.server_ms)
+}
+
+fn State.confirm_bookmark(mut s: State, i: u64, op: BookChange, ed: Edition) {
+    let .Some(receipt) = s.net.edits.receipt else { return }
+    let removed: Vec<RemovedMark> = []
+    for r in s.net.edits.removed {
+        if r.item != ed.id && s.net.edits.now < r.until { removed.push(r.clone()) }
+    }
+    if op.kind == "removeBookmark" && ed.bookmarksRevision == receipt.revision {
+        removed.push(RemovedMark { item: ed.id.clone(), id: receipt.bookmark.clone(),
+            revision: receipt.revision, until: s.net.edits.deadline, server_until: receipt.undoUntil })
+    }
+    s.net.edits.removed = move removed
+    if op.kind == "bookmark" && s.current == .Some(i) && ed.kind == "audio" && s.panel == .None {
+        for mark in ed.bookmarks {
+            if mark.id == op.id {
+                s.net.edits.flash = .Some(to_frame(mark.seconds))
+                s.player.saved_mark = if s.net.notes() { op.id.clone() } else { "" }
+            }
+        }
+    }
+}
+
+fn State.add_bookmark(mut s: State, i: u64, label: str) {
+    if !s.net.edits.free() || s.player.drag.is_some() || label.len() > 300 { return }
+    let .Some(pos) = observation(s.books[i], s.mode, false) else { return }
+    let .Some(j) = s.books[i].edition_index(pos.item) else { return }
+    let .Some(op) = s.books[i].change("bookmark", j) else { return }
+    op.spine = pos.spine
+    op.paragraph = pos.paragraph
+    op.seconds = pos.seconds
+    op.anchor = move pos.anchor
+    op.label = label.clone()
+    s.net.edits.queue(move op)
+}
+
+priv fn State.edit_mark(mut s: State, i: u64, task: Edit, index: u64, save: bool) {
+    let .Some((j, k)) = s.books[i].mark_index(index) else { return }
+    let mark = s.books[i].editions[j].bookmarks[k]
+    if task is .Note && !s.net.notes() { return }
+    if !save { s.edit = task.clone(); s.draft = mark.label.clone(); return }
+    let kind = if task is .Note { "bookmarkNote" } else if s.net.notes() { "removeBookmark" } else { "unbookmark" }
+    let .Some(op) = s.books[i].change(kind, j) else { return }
+    if !safe_item(mark.id) { return }
+    op.bookmark = mark.id.clone()
+    if task is .Note { op.label = s.draft.trim() }
+    s.net.edits.queue(move op)
+}
+
+fn valid_location(mark: SavedMark, audio: bool) -> bool {
+    if audio { return std.f64.is_finite(mark.seconds) && mark.seconds >= 0.0 && mark.seconds <= 31536000.0 }
+    if mark.spine is .Some(n) { return n < 50000 && mark.paragraph <= 100000 }
+    false
+}
+
+priv fn State.jump_mark(mut s: State, i: u64, index: u64) {
+    if s.net.opening() || s.net.edits.changing_follow(s.books[i]) || s.net.handoff.choice.is_some() { return }
+    let .Some((j, k)) = s.books[i].mark_index(index) else { return }
+    let ed = s.books[i].editions[j]
+    let audio = ed.kind == "audio"
+    let mark = ed.bookmarks[k]
+    if !valid_location(mark, audio) { return }
+    if audio && (s.recording(s.books[i]) == 0 || to_frame(mark.seconds) > s.recording(s.books[i])) { return }
+    if !audio && s.epub_track().is_none() { return }
+    s.net.jump = .Some(RemoteJump { item: ed.id.clone(), generation: ed.generation.clone(), mark: mark.clone() })
+    s.request_mode(if audio { .Listen } else { .Read })
+    s.complete_jump()
+}
+
+// Opening the target may first drain playback and fetch an EPUB and map.
+// An image-only section must never save a substitute paragraph as the mark.
+fn State.complete_jump(mut s: State) {
+    if s.net.opening() { return }
+    let .Some(jump) = std.mem.replace(mut s.net.jump, .None) else { return }
+    let .Some(i) = s.current else { return }
+    if s.panel != .None || s.net.progress.pending.is_some() || !s.net.progress.problem.is_empty() { return }
+    let .Some(j) = s.books[i].edition_index(jump.item) else { return }
+    let ed = s.books[i].editions[j]
+    let mark = jump.mark
+    if ed.generation == jump.generation {
+        if ed.kind == "epub" && s.mode == .Read {
+            let pos = Place { spine: mark.spine, paragraph: mark.paragraph }
+            if find_position(s.books[i].positions, pos) is .Some(at) {
+                s.books[i].unmapped_paragraph = at
+                s.observe_place()
+                return
+            }
+        } else if ed.kind == "audio" && s.mode == .Listen && to_frame(mark.seconds) <= s.books[i].duration {
+            s.stream.replay = false
+            s.books[i].frame = to_frame(mark.seconds)
+            s.audio_checkpoint()
+            return
+        }
+    }
+    s.panel = .Details
+    s.net.read_error = "This bookmark is outside the available text or recording."
+}
+
+fn State.book_edit_event(mut s: State, msg: Msg) -> bool {
+    if msg is .RetryEdit || msg is .CheckEdit || msg is .DiscardEdit {
+        if edit_job(s.net.job) || edit_job(s.net.retry) || s.net.edits.problem.is_empty() { return true }
+        if msg is .DiscardEdit {
+            if !s.net.edits.changed { s.net.edits.done() }
+        } else if msg is .CheckEdit && s.net.edits.pending.is_some() && !s.net.edits.dirty {
+            s.net.edits.review()
+        } else if msg is .RetryEdit && !s.net.edits.reviewed && !s.net.edits.changed {
+            s.net.edits.problem = ""
+        }
+        return true
+    }
+    let .Some(i) = s.current else { return false }
+    if s.net.busy_book(s.books[i]) && (msg is .Follow || msg is .Rate) { return true }
+    if msg is .Follow { mode } {
+        if s.panel != .Details || !s.can_follow() || (mode != "ask" && mode != "together" && mode != "apart") { return true }
+        let .Some(op) = s.books[i].change("follow", 0) else { return true }
+        if op.otherGeneration.is_empty() || s.books[i].editions[0].follow == mode { return true }
+        op.mode = mode.clone()
+        s.net.edits.queue(move op)
+        return true
+    }
+    if msg is .Rate { stars } && s.panel == .Details { s.rate_book(i, stars); return true }
+    if msg is .AddNote { token } {
+        if s.panel != .None || s.player.notice != token || s.player.saved.is_none() || !s.net.notes() ||
+            !s.net.edits.free() || s.player.saved_mark.is_empty() { return true }
+        let index: u64 = 0
+        for ed in s.books[i].editions {
+            for mark in ed.bookmarks {
+                if ed.kind == "audio" && mark.id == s.player.saved_mark {
+                    s.net.from_book = true
+                    s.player.saved = .None
+                    s.panel = .Marks
+                    s.edit = .Note { index }
+                    s.draft = mark.label.clone()
+                    return true
+                }
+                index += 1
+            }
+        }
+        return true
+    }
+    if msg is .BookmarkTime {
+        if s.panel == .None && s.mode != .Read {
+            if s.net.edits.free() { s.add_bookmark(i, "") }
+            else if s.net.edits.problem.is_empty() { s.net.notice = "Another change is saving. Try the bookmark again in a moment." }
+        }
+        return true
+    }
+    if s.panel != .Marks { return false }
+    if msg is .Jump { index } && s.edit is .None { s.jump_mark(i, index); return true }
+    if msg is .Cancel { s.cancel_edit(); return true }
+    if msg is .Draft { text } && !(s.edit is .None) { s.draft = text.clone(); return true }
+    if !s.net.edits.free() { return false }
+    if msg is .UndoMark { item } && s.edit is .None && s.net.notes() {
+        let .Some(j) = s.books[i].edition_index(item) else { return true }
+        let .Some(removed) = s.net.edits.undoable(s.books[i].editions[j]) else { return true }
+        let .Some(op) = s.books[i].change("restoreBookmark", j) else { return true }
+        op.bookmark = move removed.id
+        s.net.edits.queue(move op)
+        return true
+    }
+    if msg is .Edit { task } {
+        match task {
+            .AddMark => { if s.net.from_book { s.edit = .AddMark; s.draft = "" } }
+            .Note { index } | .RemoveMark { index } => s.edit_mark(i, task, index, false)
+            _ => {}
+        }
+        return true
+    }
+    if msg is .Save {
+        if !(s.edit is .RemoveMark) && s.draft.trim().len() > 300 { return true }
+        let task = s.edit.clone()
+        match task {
+            .AddMark => { if s.net.from_book { s.add_bookmark(i, s.draft.trim()) } }
+            .Note { index } | .RemoveMark { index } => s.edit_mark(i, task, index, true)
+            _ => {}
+        }
+        if s.net.edits.pending.is_some() { s.cancel_edit() }
+        return true
+    }
+    false
+}
+
+fn State.can_follow(s: State) -> bool {
+    if s.current is .Some(i) && s.net.busy_book(s.books[i]) { return false }
+    s.net.edits.free() && !s.net.opening() && s.net.handoff.choice.is_none() &&
+        s.net.progress.problem.is_empty() && s.net.progress.pending.is_none() && s.stream.handle == 0
+}

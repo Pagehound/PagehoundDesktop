@@ -1,0 +1,233 @@
+namespace pagehound_desktop
+
+priv fn heading(mut v: ui.View<Msg>, t: Palette, title: str) {
+    v.text_box(title, title, .Fill, .Hug, v.style(type_style(t.ink, if v.width() >= 832.0 { 28.0 } else { 24.0 }, ui.FACE_USER)))
+    v.describe_heading()
+}
+
+priv fn location(audio: bool, seconds: f64, spine: Option<u64>, paragraph: u64) -> str {
+    if audio && seconds >= 0.0 && seconds < 1.0e10 {
+        return timestamp((seconds * RATE.to_f64()).to_u64())
+    }
+    if !audio && spine is .Some(n) && n < std.u64.MAX && paragraph < std.u64.MAX {
+        return "Section ${n + 1}, paragraph ${paragraph + 1}"
+    }
+    ""
+}
+
+priv fn saved_places(b: Book, online: bool) -> Vec<str> {
+    let rows: Vec<str> = []
+    if !online {
+        if b.frames() > 0 && b.frame == b.frames() { rows.push("Finished") }
+        else if b.frame > 0 { rows.push("${timestamp(b.frame)} of ${timestamp(b.frames())}") }
+        else if b.unmapped_paragraph > 0 { rows.push("Page ${page_start(b) / 2 + 1}") }
+        return move rows
+    }
+    for ed in b.editions {
+        let .Some(p) = ed.place else { continue }
+        let audio = ed.kind == "audio"
+        if p.finished { rows.push(if audio { "Audiobook finished" } else { "Ebook finished" }); continue }
+        if !p.active() { continue }
+        let place = location(audio, p.seconds, p.spine, p.paragraph)
+        if place.is_empty() { rows.push("In progress") }
+        else if audio { rows.push("Listening position  $place") }
+        else { rows.push(move place) }
+    }
+    move rows
+}
+
+priv fn edition_text(b: Book, ed: Edition) -> str {
+    if ed.kind == "epub" { return "" }
+    if b.frames() > 0 { return timestamp(b.frames()) }
+    let total: f64 = 0.0
+    for file in ed.tracks {
+        if file.seconds < 0.0 || !std.f64.is_finite(file.seconds) { return "" }
+        total += file.seconds
+    }
+    if total <= 0.0 || total > 1.0e10 { return "" }
+    let secs = total.to_u64()
+    if secs < 60 { return "$secs sec" }
+    let min = secs / 60
+    if min < 60 { return "$min min" }
+    if min % 60 == 0 { return "${min / 60} hr" }
+    "${min / 60} hr ${min % 60} min"
+}
+
+priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) {
+    v.col("editions", ui.Box { gap: 20.0 }) { mut v =>
+        heading(mut v, t, "Editions")
+        let group = if room >= 408.0 && !s.net.private_enabled() { v.open_row("formats", ui.Box { gap: 32.0 }) }
+            else { v.open_col("formats", ui.Box { gap: 16.0 }) }
+        for i in 0..b.editions.len() {
+            let ed = b.editions[i]
+            let audio = ed.kind == "audio"
+            v.row_ix(i, ui.Box { w: .Hug, min_h: 72.0, gap: 16.0, align: .Center }) { mut v =>
+                // Only the primary jacket is cached. Never attribute its artwork to the other edition.
+                v.col("jacket", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
+                    if i == 0 && !b.cover.is_none() {
+                        art(mut v, b.cover, 72.0 * std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0), 72.0, 4.0)
+                    } else {
+                        v.row("format", ui.Box { w: .Fixed { pt: if audio { 72.0 } else { 48.0 } }, h: .Fixed { pt: 72.0 },
+                            align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 4.0 }) }) { mut v =>
+                            glyph(mut v, "icon", if audio { .Headphones } else { .Book }, 26.0, t.accent)
+                            v.decorative()
+                        }
+                    }
+                }
+                v.col("format-info", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    v.text("name", if audio { "Audiobook" } else { "Ebook" }, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+                    if (s.net.private_enabled() || (ed.sharingActions is .Some(permitted) && !permitted.is_empty())) && s.net.account is .Some(a) {
+                        v.row("origin", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                            if ed.visibility == "private" {
+                                glyph(mut v, "lock", .Lock, 16.0, t.accent)
+                                v.decorative()
+                            }
+                            let name = if ed.visibility == "private" { "Private" } else { a.library_name(ed.libraryId) }
+                            v.text_box("library", name, .Fixed { pt: std.num.max<f32>(40.0, room - 122.0) }, .Hug, v.style(type_style(t.accent, 15.0)))
+                        }
+                    }
+                    let info = edition_text(b, ed)
+                    if !info.is_empty() { v.text("detail", info, v.style(type_style(t.tint(0.74), 15.0))) }
+                    if s.net.advertised && (ed.audienceRevision ?? 0) > 0 && s.transfer_ready() &&
+                        ed.sharingActions is .Some(actions) && !actions.is_empty() {
+                        let verb = if actions.contains("share") { "Share" } else { "Manage" }
+                        let label = if audio { "$verb audiobook" } else { "$verb ebook" }
+                        action(mut v, t, label, .ManageAccess { item: ed.id.clone() })
+                    }
+                }
+            }
+        }
+        v.end(move group)
+    }
+}
+
+fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let places = saved_places(b, s.online())
+    let paired = !s.online() && b.supports(.Along)
+    let status = paired || !places.is_empty()
+    let gap = width * 0.09
+    let split = status && width >= 736.0
+    let section = if split { v.open_row("panes", ui.Box { gap }) } else { v.open_col("panes", ui.Box { gap: 24.0 }) }
+    if status {
+        v.col("place", ui.Box { gap: 16.0 }) { mut v =>
+            heading(mut v, t, if paired { "Read Along" } else { "Your place" })
+            if paired { v.text("ready", "Ready", v.style(type_style(t.ink, 18.0))) }
+            for i in 0..places.len() { account_text(mut v, t, "location-$i", places[i]) }
+        }
+    }
+    editions(mut v, s, b, t, if split { (width - gap) / 2.0 } else { width })
+    v.end(move section)
+    if s.online() { follow_controls(mut v, s, b, t, width) }
+    metadata(mut v, s, b, t, width)
+    if !s.online() {
+        v.col("collections", ui.Box { gap: 4.0 }) { mut v =>
+            memberships(mut v, s, b, t, v.style(type_style(t.tint(0.78), 16.0)))
+            account_text(mut v, t, "session", "Changes last until you quit Pagehound.")
+        }
+    }
+}
+
+// Extract native text only. Never render provider markup or resolve URLs.
+priv fn fragment(raw: str) -> str fails { xml.Error } {
+    let scan = xml.Scanner.new()
+    scan.try_push(std.bytes.of_str(raw))?
+    scan.finish()
+    let text = ""
+    let hidden = ""
+    let split = false
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        if token.kind == .Text && hidden.is_empty() {
+            if split && !text.is_empty() { text.push("\n") }
+            split = false
+            text.push(html.decode_entities(token.content(buf).to_str() ?? ""))
+        } else if token.kind == .StartTag || token.kind == .EndTag || token.kind == .EmptyTag {
+            let tag = std.text.ascii_lower_str(token.local(buf).to_str() ?? "")
+            if !hidden.is_empty() {
+                if tag == hidden && token.kind == .EndTag { hidden = "" }
+            } else if token.kind == .StartTag && (tag == "script" || tag == "style" || tag == "head" || tag == "template") {
+                hidden = tag.clone()
+            } else if tag == "p" || tag == "br" || tag == "div" || tag == "li" { split = true }
+        }
+    }
+    text.trim()
+}
+
+fn synopsis(b: Book) -> str {
+    for ed in b.editions {
+        let raw = ed.description.trim()
+        if raw.is_empty() { continue }
+        let source = raw.replace("&nbsp;", " ")
+        let text = if source.contains("<") { fragment(source) ?? "" }
+            else { html.decode_entities(source) }
+        if !text.is_empty() { return move text }
+    }
+    ""
+}
+
+priv fn fact(mut v: ui.View<Msg>, label: str, value: str, t: Palette, width: f32) {
+    if value.is_empty() { return }
+    v.row(label, ui.Box { gap: 16.0, align: .Start, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: if width < 500.0 { 96.0 } else { 136.0 } }, .Hug,
+            v.style(type_style(t.tint(0.72), 15.0)))
+        v.text_box("value", value, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
+    }
+}
+
+priv fn metadata(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let text = synopsis(b)
+    if !text.is_empty() {
+        let long = std.text.char_count(text) > 380
+        let preview = ""
+        if long && !s.expanded {
+            let count: u64 = 0
+            for ch in text.chars() {
+                if count == 380 { break }
+                std.text.push_char(mut preview, ch)
+                count += 1
+            }
+            preview.push("…")
+        } else { preview = text.clone() }
+        v.col("description", ui.Box { gap: 4.0, max_w: 800.0 }) { mut v =>
+            let body = type_style(t.ink, 18.0, ui.FACE_USER + 1)
+            body.font.line_height = 30.0
+            v.text_box("prose", preview, .Fill, .Hug, v.style(body))
+            if long { action(mut v, t, if s.expanded { "Less" } else { "More" }, .Synopsis) }
+        }
+    }
+    let facts = Map.new<str, Vec<str>>()
+    let seen = std.Set.new<str>()
+    for ed in b.editions {
+        for series in ed.seriesList {
+            let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name}, Book ${series.number}" }
+            add_fact(mut facts, mut seen, "Series", name)
+        }
+        for name in ed.genres { add_fact(mut facts, mut seen, "Genres", name) }
+        for tag in ed.tags { add_fact(mut facts, mut seen, "Tags", tag) }
+        add_fact(mut facts, mut seen, "Publisher", ed.publisher)
+        add_fact(mut facts, mut seen, "Published", ed.publishedYear)
+        add_fact(mut facts, mut seen, "Language", ed.language)
+        add_fact(mut facts, mut seen, "ISBN", ed.isbn)
+        add_fact(mut facts, mut seen, "ASIN", ed.asin)
+    }
+    if s.online() {
+        for list in s.lists { if list.rank(b).is_some() { add_fact(mut facts, mut seen, "Collections", list.name) } }
+    }
+    if facts.is_empty() { return }
+    v.col("metadata", ui.Box { gap: 4.0 }) { mut v =>
+        for label in ["Series", "Genres", "Collections", "Publisher", "Published", "Language", "ISBN", "ASIN", "Tags"] {
+            if facts.lookup(label) is .Some(values) {
+                fact(mut v, label, std.text.join(values, if label == "Series" { "\n" } else { ", " }), t, width)
+            }
+        }
+    }
+}
+
+priv fn add_fact(mut facts: Map<str, Vec<str>>, mut seen: std.Set<str>, name: str, value: str) {
+    let clean = value.trim()
+    if clean.is_empty() || !seen.insert("$name:${std.text.lower(clean)}") { return }
+    let items = facts.remove(name) ?? []
+    items.push(move clean)
+    facts.insert(name.clone(), move items)
+}

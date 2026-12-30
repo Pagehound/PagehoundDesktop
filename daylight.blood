@@ -1,0 +1,102 @@
+namespace pagehound_desktop
+
+extern service Desktop {
+    fn asset_prefix(mut out: [u8]) -> u64 = "ph_asset_prefix"
+    fn system_dark() -> i32 = "ph_system_dark"
+    fn zone_name(mut out: [u8]) -> u64 = "ph_zone_name"
+}
+
+struct Device {
+    system_dark: bool = false
+    system_contrast: bool = false
+    checked: bool = false
+    retry: bool = false
+    night: bool = false
+    estimate: str = ""
+}
+
+@derive(Copy)
+struct Coordinates { lat: f64, lon: f64 }
+
+fn coordinates(zones: str, zone: str) -> Option<Coordinates> {
+    let .Ok(doc) = try std.json.Doc.parse(zones) else { return .None }
+    let .Some(pair) = doc.root().get(zone) else { return .None }
+    let .Some(a) = pair.at(0) else { return .None }
+    let .Some(b) = pair.at(1) else { return .None }
+    let .Some(lat) = a.as_f64() else { return .None }
+    let .Some(lon) = b.as_f64() else { return .None }
+    if !(std.f64.abs(lat) < 90.0 && std.f64.abs(lon) <= 180.0) { return .None }
+    .Some(Coordinates { lat, lon })
+}
+
+priv fn wrap_minutes(value: f64) -> i64 { (std.f64.round(value).to_i64() % 1440 + 1440) % 1440 }
+
+fn after_sunset(minute: i64, rise: i64, sunset: i64) -> bool {
+    if rise < sunset { minute < rise || minute >= sunset }
+    else { minute < rise && minute >= sunset }
+}
+
+priv fn show_time(minute: i64) -> str {
+    let h = (minute / 60 + 11) % 12 + 1
+    let m = minute % 60
+    let pad = if m < 10 { "0" } else { "" }
+    let period = if minute < 720 { "am" } else { "pm" }
+    "${h}:${pad}${m} $period"
+}
+
+// Same solar approximation as Pagehound Web. The zone's reference point
+// is a local lookup. The offset is in minutes east of UTC, including DST.
+fn daylight(local: std.time.DateTime, offset: i64, zone: str, place: Option<Coordinates>) -> (bool, str) {
+    let minute = local.time.hour.to_i64() * 60 + local.time.minute.to_i64()
+    let .Some(point) = place else {
+        return (after_sunset(minute, 360, 1080), "Using 6 am and 6 pm local time.")
+    }
+    let year = local.date.year
+    let start = std.time.Date { year, month: 1, day: 1 }
+    let day = std.time.days_from_civil(local.date) - std.time.days_from_civil(start)
+    let radians = 3.141592653589793 / 180.0
+    let a = day.to_f64() * 360.0 * radians / (if std.time.is_leap(year) { 366.0 } else { 365.0 })
+    let lat = point.lat * radians
+    let eq = 229.18 * (0.000075 + 0.001868 * std.f64.cos(a) - 0.032077 * std.f64.sin(a) -
+        0.014615 * std.f64.cos(2.0 * a) - 0.040849 * std.f64.sin(2.0 * a))
+    let d = 0.006918 - 0.399912 * std.f64.cos(a) + 0.070257 * std.f64.sin(a) -
+        0.006758 * std.f64.cos(2.0 * a) + 0.000907 * std.f64.sin(2.0 * a) -
+        0.002697 * std.f64.cos(3.0 * a) + 0.00148 * std.f64.sin(3.0 * a)
+    let angle = (std.f64.cos(90.833 * radians) - std.f64.sin(lat) * std.f64.sin(d)) /
+        (std.f64.cos(lat) * std.f64.cos(d))
+    let area = zone.replace("_", " ")
+    if angle >= 1.0 { return (true, "Dark all day in $area.") }
+    if angle <= -1.0 { return (false, "Light all day in $area.") }
+    let noon = 720.0 - 4.0 * point.lon - eq + offset.to_f64()
+    let span = std.f64.acos(angle) * 4.0 / radians
+    let rise = wrap_minutes(noon - span)
+    let sunset = wrap_minutes(noon + span)
+    (after_sunset(minute, rise, sunset), "Estimated for ${area}. Sunrise ${show_time(rise)}, sunset ${show_time(sunset)}.")
+}
+
+// A portal timeout is not a change to the light style. A cold start gets
+// one quick retry, then uses the ordinary interval even on a headless host.
+fn Device.observe(mut device: Device, preference: i32) {
+    device.retry = !device.checked && preference < 0
+    device.checked = true
+    if preference >= 0 { device.system_dark = preference == 1 || preference == 3; device.system_contrast = preference >= 2 }
+}
+
+fn Device.refresh(mut device: Device, mode: str, zones: str) needs { Desktop, std.sys.Clock } {
+    device.retry = false
+    if mode == "system" { device.observe(Desktop.system_dark()) }
+    if mode != "day" { return }
+    let bytes = Vec.filled<u8>(128, 0)
+    let length = Desktop.zone_name(mut bytes)
+    let zone = bytes[0..length].to_str() ?? ""
+    let now = std.sys.Clock.wall()
+    let .Ok(offset) = try std.sys.Clock.zone_offset(now) else {
+        device.observe(Desktop.system_dark())
+        device.night = device.system_dark
+        device.estimate = "Local time unavailable. Following this device."
+        return
+    }
+    let (night, description) = daylight(std.time.at_offset(now, offset), offset / 60, zone, coordinates(zones, zone))
+    device.night = night
+    device.estimate = move description
+}

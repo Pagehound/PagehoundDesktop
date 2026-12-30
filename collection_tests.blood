@@ -1,0 +1,187 @@
+namespace pagehound_desktop
+
+test "collection changes use only visible editions and the revision returned by each step" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let cmds = ui.Cmds.new<Msg>()
+    s.lists = [Collection { id: "list", name: "For later", items: ["a", "e"], revision: 18 },
+        Collection { id: "shelf", name: "Club", items: ["a"], shared: true }]
+    s.set_scope("shared")
+    s.inspect_book(0, ui.Id.none())
+    s.panel = .Collections
+    assert s.account_event(.Membership { id: "shelf" }, mut cmds) && s.net.collections.free()
+    assert s.account_event(.Membership { id: "list" }, mut cmds)
+    let .Some(audio) = s.net.collections.pending.clone() else { assert false; return }
+    assert audio.op.action == "remove" && audio.op.member == "a" && audio.next_member.is_empty()
+    assert audio.op.generation == "9007199254740993" && audio.op.base == 18
+    assert s.net.collections.request("token").is_none()
+    s.net.collections = ListSync {}
+    s.browser.scope = ""
+    assert s.account_event(.Membership { id: "list" }, mut cmds)
+    let .Some(both) = s.net.collections.pending.clone() else { assert false; return }
+    assert both.op.member == "e" && both.next_member == "a"
+    both.op.id = "a2bca463-dbfc-48c4-a415-be23a381fbee"
+    both.next_id = "442d3bb8-46d9-4dc2-834f-617ae7ed3b6b"
+    assert both.valid(s) && both.explain(s.books).contains("Secret Letter") && both.explain(s.books).contains("For later")
+    let bad = both.clone()
+    bad.next_member = "e"
+    assert !bad.valid(s)
+    bad.next_member = "missing"
+    assert !bad.valid(s)
+    bad.next_member = "a"
+    bad.op.generation = "9007199254740992"
+    assert !bad.valid(s)
+    s.net.collections = ListSync { pending: .Some(both.clone()), stored: std.json.encode(both), path: "example" }
+    assert s.net.collections.request("token") is .Some(r) && r.body == std.json.encode(both.op)
+    s.collection_result(.SaveCollection, 200, "{\"revision\":18}")
+    assert !s.net.collections.problem.is_empty() && !s.net.collections.ready()
+    assert s.account_event(.RetryCollection, mut cmds)
+    assert s.net.collections.dirty
+    s.collection_result(.SaveCollection, 200, "{\"revision\":27}")
+    let .Some(second) = s.net.collections.pending else { assert false; return }
+    assert second.op.id == both.next_id && second.op.member == "a" && second.op.base == 27
+    assert second.explain(s.books).contains("House Audio") && second.explain(s.books).contains("For later")
+    assert second.first == "remove" && second.valid(s) && !s.net.collections.ready()
+    s.collection_result(.SaveCollection, 409, "")
+    assert s.net.notice.contains("Only one") && s.net.collections.refresh && s.net.collections.pending.is_none()
+    s.net.collections.dirty = false
+    s.collection_result(.RefreshLists, 200, page.replace("\"collections\":[]", "\"collections\":[{\"id\":\"list\",\"name\":\"For later\",\"revision\":37,\"items\":[\"a\"]}]"))
+    assert s.current == .Some(0) && s.panel == .Collections && s.lists[0].items == ["a"] && s.lists[0].revision == 37
+    assert s.net.collections.free()
+}
+
+test "personal collection editor rejects blank long and shared writes and refreshes safely after access errors" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let c = ui.Cmds.new<Msg>()
+    s.browser.section = .Collections
+    s.lists = [Collection { id: "shelf", name: "Club", shared: true }]
+    s.browser.group = "shelf"
+    assert s.account_event(.Edit { task: .Delete { id: "shelf" } }, mut c) && s.edit is .None
+    s.browser.group = ""
+    assert s.account_event(.Edit { task: .Create }, mut c)
+    assert s.account_event(.Draft { text: "   " }, mut c)
+    assert s.account_event(.Save, mut c) && s.net.collections.free()
+    let name = ""
+    for _ in 0..151 { name.push("é") }
+    assert s.account_event(.Draft { text: name }, mut c)
+    assert s.account_event(.Save, mut c) && s.net.collections.free()
+    assert s.account_event(.Draft { text: "  Shore  " }, mut c)
+    assert s.account_event(.Save, mut c) && !s.net.collections.free()
+    assert s.net.collections.pending is .Some(p) && p.op.name == "Shore" && p.next_member.is_empty()
+    s.collection_result(.SaveCollection, 403, "")
+    assert s.net.collections.refresh && s.online() && s.books.len() == 1
+    s.net.collections.dirty = false
+    s.collection_result(.RefreshLists, 503, "")
+    assert !s.net.collections.problem.is_empty() && !s.net.collections.ready()
+    assert s.account_event(.RetryCollection, mut c) && s.net.collections.ready()
+    s.collection_result(.RefreshLists, 200, page.replace("\"userId\":\"a\"", "\"userId\":\"other\""))
+    assert !s.online() && s.lists.is_empty()
+}
+
+// Exercise the real routes and intentionally lose both receipts for
+// "Create and add". A different account must never see the pending edit.
+fn connected_collections(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    let ebook = s.books[0].ebook.clone()
+    let audio = s.books[0].audio.clone()
+    assert !ebook.is_empty() && !audio.is_empty()
+    assert s.account_event(.MoreOptions, mut c)
+    exchange(mut s)
+    assert s.panel == .Actions && !s.net.decisions.failed
+    assert s.account_event(.Show { panel: .Collections }, mut c)
+    assert s.account_event(.Edit { task: .Create }, mut c)
+    assert s.account_event(.Draft { text: " Weekend reading " }, mut c)
+    assert s.account_event(.Save, mut c)
+    s.pump(false)
+    for step in 0..2 {
+        assert s.net.job == .SaveCollection
+        let .Some(sent) = s.request_for() else { assert false; return }
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 200
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        upload_login(mut s, "bob")
+        assert s.net.collections.free() && s.lists.is_empty()
+        upload_login(mut s, "alice")
+        assert !s.net.collections.problem.is_empty() && s.lists.len() == 1
+        assert s.lists[0].items.len() == step && s.lists[0].name == "Weekend reading"
+        assert s.account_event(.RetryCollection, mut c)
+        s.pump(false)
+        let .Some(retry) = s.request_for() else { assert false; return }
+        assert retry.body == sent.body && retry.token != sent.token
+        wait_for_reply(s.net.request)
+        s.pump(true)
+    }
+    exchange(mut s)
+    assert s.net.collections.free() && s.lists[0].items == [ebook.clone()] && s.net.collections.stored.is_empty()
+    let id = s.lists[0].id.clone()
+    for scope in ["shared", ""] {
+        assert s.account_event(.Scope { value: scope.clone() }, mut c)
+        assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.account_event(.MoreOptions, mut c)
+        exchange(mut s)
+        assert s.account_event(.Show { panel: .Collections }, mut c)
+        assert s.account_event(.Membership { id: id.clone() }, mut c)
+        exchange(mut s)
+        assert s.net.collections.free() && s.panel == .Collections && s.current == .Some(0)
+        if scope == "shared" { assert s.lists[0].items.contains(audio) && s.lists[0].items.contains(ebook) }
+        else { assert s.lists[0].items.is_empty() }
+        assert s.account_event(.Shelf, mut c)
+        exchange(mut s)
+    }
+    s.browser.section = .Collections
+    s.browser.group = id.clone()
+    assert s.account_event(.Edit { task: .Rename { id: id.clone() } }, mut c)
+    assert s.account_event(.Draft { text: "Road trips" }, mut c)
+    assert s.account_event(.Save, mut c)
+    exchange(mut s)
+    assert s.lists[0].name == "Road trips" && s.browser.group == id
+    assert s.account_event(.Edit { task: .Delete { id: id.clone() } }, mut c)
+    assert s.account_event(.Cancel, mut c) && s.net.collections.free()
+    assert s.account_event(.Edit { task: .Delete { id: id.clone() } }, mut c)
+    assert s.account_event(.Save, mut c)
+    exchange(mut s)
+    assert s.lists.is_empty() && s.browser.group.is_empty() && s.books.len() == 1
+}
+
+test "collection recovery after a blocked write never sends an unapproved edit or hides discard" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let c = ui.Cmds.new<Msg>()
+    let op = ListChange { id: "a2bca463-dbfc-48c4-a415-be23a381fbee", action: "delete", item: "books",
+        generation: "9007199254740993", base: 8 }
+    let valid = std.json.encode(ListPlan { op, label: "Later" })
+    for data in [valid.clone(), "{}"] {
+        s.net.collections = ListSync { problem: "Locked", unavailable: true }
+        assert s.account_event(.RetryCollection, mut c)
+        assert s.net.reload && s.net.collections.unavailable && !s.net.collections.ready()
+        s.net.reload = false
+        s.publish(std.json.decode<Catalog>(page)?)
+        assert s.net.collections.free()
+        s.restore_collection("example", data)
+        assert !s.net.collections.refresh && !s.net.collections.problem.is_empty() && !s.net.collections.ready()
+        if data != valid {
+            assert s.net.collections.pending.is_none() && s.account_event(.RetryCollection, mut c)
+            assert !s.net.collections.free()
+        } else { assert s.net.collections.pending.is_some() }
+        assert s.account_event(.DiscardCollection, mut c)
+        assert s.net.collections.pending.is_none() && s.net.collections.dirty && s.net.collections.refresh
+    }
+    s.collection_result(.RefreshLists, 200, page.replace("\"download\":true", "\"download\":false"))
+    assert s.online() && !s.net.catalog_ready && s.books.is_empty() && s.net.job == .Catalog
+}
+
+test "a server protocol upgrade interrupts both collection writes and refreshes" {
+    for job in [Job.SaveCollection, .RefreshLists] {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page)
+        s.net.job = job
+        reply(mut s, 426)
+        assert s.net.reauthenticate && !s.net.collections.ready() && s.net.collections.dirty == (job == .SaveCollection)
+    }
+}

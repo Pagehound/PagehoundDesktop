@@ -1,0 +1,379 @@
+namespace pagehound_desktop
+
+const PART_BYTES: u64 = 8388608
+
+@derive(Copy, Eq, std.Show)
+enum Stage {
+    Closed, SelectFiles, Picking, Start, Send, Inspect, EditInfo, Review, Decide,
+    Commit, Uncertain, CancelDraft, Failed, Sharing, ChooseAction, Preview, ConfirmShare
+}
+
+@derive(std.Json)
+struct FileInfo { name: str, size: u64 }
+
+@derive(std.Json)
+struct Manifest { library: str, files: Vec<FileInfo>, review: bool = true }
+
+@derive(std.Json)
+struct LegacyManifest { library: str, files: Vec<FileInfo> }
+
+@derive(std.Json)
+struct DraftId { id: str }
+
+@derive(std.Json)
+struct FoundEdition {
+    item: str
+    author: str
+    title: str
+    library: str
+    name: str
+    kind: str
+    duplicate: bool
+}
+
+@derive(std.Json)
+struct Inspection {
+    files: Vec<str>
+    title: str
+    author: str
+    restoring: bool
+    library: Option<str> = .None
+    destinations: Option<Vec<Destination>> = .None
+    decisionId: str = ""
+    existing: Option<FoundEdition> = .None
+    destination: Option<Destination> = .None
+    analysis: bool = false
+    r#match: Option<FoundEdition> = .None
+}
+
+@derive(std.Json)
+struct Publication {
+    title: str
+    author: str
+    restoring: bool
+    library: str = ""
+    decisionId: str = ""
+    operationId: str = ""
+    action: str = ""
+}
+
+@derive(std.Json)
+struct AddedEdition { item: str }
+
+@derive(std.Json)
+struct LegacyInfo { title: str, author: str, restoring: bool }
+
+@derive(std.Json)
+struct ShareChoice { action: str, library: str = "", item: str = "", series: str = "" }
+
+@derive(std.Json)
+struct ShareActions { actions: Vec<str> }
+
+@derive(std.Json)
+struct ShareSeriesInfo { name: str, sequence: Option<str> = .None }
+
+@derive(std.Json)
+struct SharedMetadata {
+    series: Vec<ShareSeriesInfo> = []
+    subtitle: str = ""
+    language: str = ""
+    translator: str = ""
+    abridged: bool = false
+}
+
+@derive(std.Json)
+struct ShareEdition {
+    metadata: SharedMetadata = SharedMetadata {}
+    item: str
+    title: str
+    author: str
+    kind: str
+    status: str
+    bytes: u64
+    audienceRevision: u64
+    existing: Option<str> = .None
+    cover: str = ""
+}
+
+@derive(std.Json)
+struct SharePreview {
+    decisionId: str
+    action: str
+    library: str
+    name: str
+    message: str
+    editions: Vec<ShareEdition>
+    canConfirm: bool
+}
+
+@derive(std.Json)
+struct ShareCommit { decisionId: str, operationId: str, action: str, library: str }
+
+@derive(std.Json)
+struct ShareOutcome { action: str, library: str, items: Vec<str>, skipped: Vec<str> }
+
+@derive(std.Json)
+struct Confirmed {
+    draft: str
+    operation: Publication
+    legacy: bool
+    destination: str
+    subjects: Vec<str> = []
+    included: Vec<str> = []
+    skipped: Vec<str> = []
+}
+
+struct Transfer {
+    stage: Stage = .Closed
+    retry_stage: Stage = .Closed
+    message: str = ""
+    destinations: Vec<Destination> = []
+    readable: Vec<Person> = []
+    library: str = ""
+    files: Vec<FileInfo> = []
+    order: Vec<u64> = []
+    total: u64 = 0
+    sent: u64 = 0
+    part: u64 = 0
+    offset: u64 = 0
+    draft: str = ""
+    title: str = ""
+    author: str = ""
+    restoring: bool = false
+    reviewed: Option<Inspection> = .None
+    subject: str = ""
+    origin_name: str = ""
+    blocked_move: bool = false
+    show_tracks: bool = false
+    format: str = ""
+    series_name: str = ""
+    sharing: ShareChoice = ShareChoice { action: "" }
+    actions: Vec<str> = []
+    preview: Option<SharePreview> = .None
+    confirmed: Option<Confirmed> = .None
+    skipped_choice: bool = false
+    cancel: bool = false
+    open_item: str = ""
+    focus: bool = false
+}
+
+fn Transfer.running(u: Transfer) -> bool {
+    match u.stage {
+        .Start | .Send | .Inspect | .Review | .Commit | .CancelDraft | .Sharing | .Preview => true
+        _ => false
+    }
+}
+
+fn Transfer.destination(u: Transfer, id: str) -> Option<Destination> {
+    for d in u.destinations { if d.id == id && safe_item(id) { return .Some(d.clone()) } }
+    .None
+}
+
+// A readable copy may be opened even if the reader cannot contribute to that library.
+fn Transfer.allows_match(u: Transfer, found: FoundEdition) -> bool {
+    if !safe_item(found.item) || !safe_item(found.library) { return false }
+    if found.duplicate {
+        for lib in u.readable {
+            if lib.id == found.library && lib.name == found.name && lib.visibility == "shared" { return true }
+        }
+        return false
+    }
+    let .Some(target) = u.destination(found.library) else { return false }
+    target.name == found.name && target.visibility == "shared"
+}
+
+fn Destination.label(d: Destination) -> str {
+    if d.visibility == "private" { return "Private" }
+    shared_label(d.name)
+}
+
+fn shared_label(name: str) -> str {
+    if std.text.lower(name.trim()) == "private" { return "Private (Shared)" }
+    name.clone()
+}
+
+fn SharePreview.destination_label(p: SharePreview) -> str {
+    if p.action == "share" || p.action == "withdraw" { shared_label(p.name) } else { p.name.clone() }
+}
+
+fn Connection.targets(c: Connection) -> Vec<Destination> {
+    let .Some(a) = c.account else { return [] }
+    if c.options is .Some(opts) { return opts.destinations.clone() }
+    let result: Vec<Destination> = []
+    if !a.privateLibrariesV1 && a.upload {
+        for lib in a.libraries {
+            if safe_item(lib.id) && !lib.name.is_empty() {
+                result.push(Destination { id: lib.id.clone(), name: lib.name.clone(), visibility: "shared" })
+            }
+        }
+    }
+    move result
+}
+
+fn Connection.can_upload(c: Connection) -> bool {
+    if c.account is .Some(a) { return a.upload && c.catalog_ready && !c.targets().is_empty() }
+    false
+}
+
+fn Connection.preferred(c: Connection, scope: str) -> str {
+    let private_first = scope == "private" || (scope.is_empty() && c.options is .Some(opts) && opts.defaultPrivate)
+    let offered = c.targets()
+    let only = ""
+    let count: u64 = 0
+    for d in offered {
+        if scope.starts_with("id:") {
+            if scope == "id:${d.id}" { return d.id.clone() }
+        } else if private_first {
+            if d.visibility == "private" { return d.id.clone() }
+        } else if d.visibility == "shared" { only = d.id.clone(); count += 1 }
+    }
+    if scope.starts_with("id:") || private_first { return "" }
+    if count == 1 { return move only }
+    if scope.is_empty() && !private_first && offered.len() == 1 { return offered[0].id.clone() }
+    ""
+}
+
+fn State.transfer_ready(s: State) -> bool {
+    s.online() && !s.net.personal_busy() && s.net.catalog_ready && s.net.progress.pending.is_none() && s.net.progress.problem.is_empty() &&
+        s.net.edits.free() && s.net.collections.free() && s.net.work.free() && !s.net.opening() && !s.net.reload && s.net.decisions.checking.is_empty() &&
+        s.net.save.is_none() && s.stream.handle == 0 && s.net.transfer.stage == .Closed
+}
+
+fn Transfer.fail(mut u: Transfer, why: str) {
+    u.message = why.clone()
+    u.retry_stage = .Closed
+    u.stage = .Failed
+    u.cancel = false
+}
+
+fn valid_info(title: str, author: str) -> bool {
+    !title.trim().is_empty() && valid_fields(title, author)
+}
+
+fn valid_fields(title: str, author: str) -> bool {
+    if title.len() + author.len() > 16384 { return false }
+    for line in [title.clone(), author.clone()] {
+        for ch in line.chars() {
+            let c = ch + 0u32
+            if c < 32 || (c >= 127 && c <= 159) { return false }
+        }
+    }
+    true
+}
+
+fn Transfer.add_part(mut u: Transfer, name: str, size: u64) -> bool {
+    u.message = "Choose a file with a shorter, valid name."
+    if !valid_info(name, "") || name.len() > 255 || name.contains("/") || name.contains("\\") || name.contains("\"") { return false }
+    if u.files.len() >= 512 { u.message = "Choose up to 512 MP3 tracks."; return false }
+    if size == 0 { u.message = "“$name” is empty."; return false }
+    if size > 8589934592 - u.total { u.message = "Choose up to 8 GiB of files."; return false }
+    let lower = std.text.lower(name)
+    if !lower.ends_with(".mp3") {
+        if !(lower.ends_with(".epub") || lower.ends_with(".m4a") || lower.ends_with(".m4b")) {
+            u.message = "Choose an EPUB, M4B, M4A or MP3 file."
+            return false
+        }
+        if !u.files.is_empty() { u.message = "Only MP3 tracks can be added together."; return false }
+        if lower.ends_with(".epub") && size > 134217728 { u.message = "Choose an EPUB up to 128 MiB."; return false }
+    }
+    for f in u.files {
+        let old = std.text.lower(f.name)
+        if old == lower { u.message = "Two tracks have the name “$name”. Rename one and try again."; return false }
+        if !old.ends_with(".mp3") { u.message = "Only MP3 tracks can be added together."; return false }
+    }
+    u.order.push(u.files.len())
+    u.files.push(FileInfo { name: name.clone(), size })
+    u.total += size
+    u.message = ""
+    true
+}
+
+// Compare runs of digits by length and digits, without integer overflow.
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn track_order(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        if digit(a.byte(i)) && digit(b.byte(j)) {
+            while i < a.len() && a.byte(i) == 48 { i += 1 }
+            while j < b.len() && b.byte(j) == 48 { j += 1 }
+            let left = i
+            let right = j
+            while i < a.len() && digit(a.byte(i)) { i += 1 }
+            while j < b.len() && digit(b.byte(j)) { j += 1 }
+            if i-left != j-right { return if i-left < j-right { .Less } else { .Greater } }
+            for k in 0..i-left {
+                if a.byte(left+k) != b.byte(right+k) { return if a.byte(left+k) < b.byte(right+k) { .Less } else { .Greater } }
+            }
+        } else {
+            if a.byte(i) != b.byte(j) { return if a.byte(i) < b.byte(j) { .Less } else { .Greater } }
+            i += 1
+            j += 1
+        }
+    }
+    if i < a.len() { return .Greater }
+    if j < b.len() { return .Less }
+    std.text.cmp(a, b)
+}
+
+fn Transfer.sort_tracks(mut u: Transfer) {
+    let names: Vec<str> = []
+    for f in u.files { names.push(std.text.lower(f.name)) }
+    u.order.sort_by { a, b => track_order(names[a], names[b]) }
+}
+
+fn State.close_files(mut s: State) needs { HTTPS } {
+    for f in s.local_files { HTTPS.close_file(f) }
+    s.local_files.clear()
+}
+
+fn State.select_paths(mut s: State, data: [u8]) -> bool needs { HTTPS } {
+    let next = Transfer {}
+    let handles: Vec<u64> = []
+    if !selected_parts(mut next, mut handles, data) {
+        for f in handles { HTTPS.close_file(f) }
+        s.net.transfer.message = if next.message.is_empty() { "Couldn’t read the selection. Choose the files again." } else { next.message.clone() }
+        return false
+    }
+    s.close_files()
+    s.local_files = move handles
+    s.net.transfer.files = move next.files
+    s.net.transfer.order = move next.order
+    s.net.transfer.total = next.total
+    true
+}
+
+priv fn selected_parts(mut next: Transfer, mut handles: Vec<u64>, data: [u8]) -> bool needs { HTTPS } {
+    let at: u64 = 0
+    for end in 0..data.len() {
+        if data[end] != 0 { continue }
+        if end == at { return false }
+        if next.files.len() == 512 { next.message = "Choose up to 512 MP3 tracks."; return false }
+        let path = data[at..end]
+        let name = at
+        for k in at..end { if data[k] == 47 || data[k] == 92 { name = k + 1 } }
+        let .Ok(base) = try data[name..end].to_str() else { return false }
+        let f = HTTPS.open_file(path)
+        if f == 0 { next.message = "Couldn’t read “$base”. Check its permissions or close it in other apps."; return false }
+        handles.push(f)
+        if !next.add_part(base, HTTPS.file_size(f)) { return false }
+        at = end + 1
+    }
+    at == data.len() && !handles.is_empty()
+}
+
+fn State.choose_files(mut s: State) needs { HTTPS } {
+    let data = Vec.filled<u8>(4194304, 0)
+    let n = HTTPS.pick(mut data)
+    s.net.transfer.stage = .SelectFiles
+    if n == 0 { return }
+    if n < 0 || n.to_u64() > data.len() {
+        s.net.transfer.message = "Couldn’t open the file chooser. Try again."
+    } else if s.select_paths(data[0..n.to_u64()]) {
+        s.net.transfer.message = ""
+        s.net.transfer.sort_tracks()
+        s.net.transfer.show_tracks = false
+        s.net.transfer.focus = true
+    }
+}

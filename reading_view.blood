@@ -1,0 +1,130 @@
+namespace pagehound_desktop
+
+fn reader_type(t: Palette, options: Reading) -> ui.Style {
+    let size = options.size.to_f32()
+    ui.Style { color: .Some(t.ink), font: ui.Font {
+        face: if options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR }, size_pt: size,
+        line_height: size * 1.65, explicit_face: true
+    } }
+}
+
+fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, can_finish: bool) {
+    if !f.owns(b) { return }
+    let section = f.section
+    let current = b.positions[section.start].spine
+    let at = f.rows.shown()
+    let body = v.style(reader_type(t, options))
+    let marker = v.style(ui.Style { radius: 1.5, bg: .Some(t.accent) })
+    let line = options.size.to_f32() * 1.65
+    let page = std.num.max<f32>(line, f.height - line)
+    v.key(.Home, ui.Mods {}, .ReadAt { paragraph: section.start })
+    v.key(.End, ui.Mods {}, .ReadAt { paragraph: section.end - 1 })
+    v.key(.PageUp, ui.Mods {}, .ScrollText { points: -page })
+    v.key(.PageDown, ui.Mods {}, .ScrollText { points: page })
+    v.key(.Up, ui.Mods {}, .ScrollText { points: -line })
+    v.key(.Down, ui.Mods {}, .ScrollText { points: line })
+    v.list(f.key(), ui.Box { h: .Fill }, at) { mut v =>
+        for j in at.first..at.end {
+            let i = section.start + j
+            v.row_ix(i, ui.Box { gap: 13.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                v.on_click(.ReadAt { paragraph: i })
+                v.on_key(.Space, ui.Mods {}, .ReadAt { paragraph: i })
+                v.on_key(.Enter, ui.Mods {}, .ReadAt { paragraph: i })
+                v.describe_click_label("Set reading position to paragraph ${j + 1}")
+                let marked = options.marker && b.unmapped_paragraph == i
+                v.rect("marker", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill,
+                    style: if marked { marker } else { ui.StyleId.none() } })
+                v.text_box("text", b.text[i], .Fill, .Hug, body)
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => if dy != 0.0 { .Send(.ScrollText { points: dy }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    v.row("sections", ui.Box { align: .Center, min_h: 44.0 }) { mut v =>
+        if section.start > 0 {
+            let prior = b.section_at(section.start - 1).start
+            v.key(.Left, ui.Mods {}, .ReadAt { paragraph: prior })
+            action(mut v, t, "Previous section", .ReadAt { paragraph: prior })
+        }
+        v.space()
+        let number = "${current + 1} of ${b.sections}"
+        if b.sections > 1 {
+            v.text("number", if v.width() < 460.0 { number } else { "Section $number" }, v.style(type_style(t.tint(0.72), 15.0)))
+        }
+        v.space()
+        if f.at_end() && section.end < b.positions.len() {
+            v.key(.Right, ui.Mods {}, .ReadAt { paragraph: section.end })
+            action(mut v, t, "Next section", .ReadAt { paragraph: section.end })
+        } else if can_finish && f.at_end() && b.edition_index(b.ebook) is .Some(j) {
+            if !(b.editions[j].place is .Some(p) && p.finished && !f.dirty) {
+                action(mut v, t, "Finish book", .FinishText, true)
+            }
+        }
+    }
+}
+
+priv fn excerpt(line: str, cap: u64) -> str {
+    if line.len() <= cap { return line.clone() }
+    let end = line.floor_char_boundary(cap)
+    let head = line[0..end]
+    "$head…"
+}
+
+fn match_excerpt(line: str, query: str) -> str {
+    if line.len() <= 180 { return line.clone() }
+    let needle = std.text.lower(query.trim())
+    let lower = std.text.lower(line)
+    let at = std.num.min<u64>(line.len(), lower.find(needle) ?? 0)
+    let start = line.floor_char_boundary(at - std.num.min<u64>(60, at))
+    if start == 0 { return excerpt(line, 180) }
+    let tail = line[start..line.floor_char_boundary(std.num.min(line.len(), start + 184))].clone()
+    let text = excerpt(tail, 180)
+    "…$text"
+}
+
+fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
+    if row >= b.positions.len() { return }
+    let current = b.positions[row].spine
+    let at: u64 = 0
+    while at < b.positions.len() {
+        let n = b.positions[at].spine
+        let selected = n == current
+        let text = if n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title { b.toc[n].clone() }
+            else { excerpt(b.text[at], if v.width() < 460.0 { 48 } else { 88 }) }
+        let ink = if selected { t.accent } else { t.ink }
+        let box = row_target(mut v, t)
+        box.min_h = 48.0
+        if selected { box.style = v.style(ui.Style { bg: .Some(t.tint(0.08)), radius: 8.0 }) }
+        v.row_ix(at, box) { mut v =>
+            activate(mut v, .Passage { paragraph: at }, "Section ${n + 1}, $text")
+            v.describe_radio(selected)
+            v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0)))
+            v.text_box("text", text, .Fill, .Hug, v.style(type_style(ink, 17.0,
+                if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
+            if selected { glyph(mut v, "here", .Book, 20.0, ink) }
+        }
+        at = b.section_at(at).end
+    }
+}
+
+fn online_reading(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
+        v.describe_heading()
+        action(mut v, t, if v.width() < 460.0 { "Back" } else { "Back to book" }, .Show { panel: .None })
+    }
+    v.row("tools", segments(mut v, t)) { mut v =>
+        choice(mut v, t, "Contents", .ReaderTab { tab: .Contents }, s.reading_tab == .Contents)
+        choice(mut v, t, "Find", .ReaderTab { tab: .Find }, s.reading_tab == .Find)
+        choice(mut v, t, "Text", .ReaderTab { tab: .Text }, s.reading_tab == .Text)
+    }
+    if s.reading_tab == .Contents { contents(mut v, s, b, t) }
+    else if s.reading_tab == .Find {
+        passage_search(mut v, s, b, t)
+    } else { reading_settings(mut v, s, b, t) }
+}

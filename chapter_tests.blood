@@ -1,0 +1,96 @@
+namespace pagehound_desktop
+
+test "Listen dots stay on chapter starts even when dense or starting after an intro" {
+    let ch: Vec<Chapter> = []
+    assert chapter_dots(ch, 1000, 4.0, 100.0).is_empty()
+    ch.push(Chapter { frame: 0, title: "Opening" })
+    assert chapter_dots(ch, 1000, 4.0, 100.0).is_empty()
+    for at in [1u64, 100, 130, 180, 800, 999, 1000] {
+        ch.push(Chapter { frame: at, title: "Section" })
+    }
+    assert chapter_dots(ch, 1000, 4.0, 100.0) == [14.0f32, 22.0, 84.0]
+    assert chapter_dots([Chapter { frame: 200, title: "After the intro" }], 1000, 4.0, 100.0) == [24.0f32]
+    ch.clear()
+    for i in 0..2000 { ch.push(Chapter { frame: i, title: "Section" }) }
+    for travel in [280.0f32, 496.0, 20000.0] {
+        let dots = chapter_dots(ch, 2000, 4.0, travel)
+        assert !dots.is_empty() && dots.len() + meter_bars(.Listen, 160) + 1 <= 256
+        for i in 1..dots.len() { assert dots[i] - dots[i - 1] >= 8.0 }
+    }
+    assert ch.len() == 2000 && meter_bars(.Along, 160) == 0
+}
+
+test "pointer seeks preserve integer endpoints of very long audiobooks" {
+    let end = 150000 * RATE + 1
+    assert end.to_f32().to_u64() != end
+    assert seek_frame(-12.0, 496.0, end) == 0
+    assert seek_frame(0.0, 496.0, end) == 0
+    assert seek_frame(124.0, 496.0, end) == 37500 * RATE
+    assert seek_frame(496.0, 496.0, end) == end
+    assert seek_frame(508.0, 496.0, end) == end
+}
+
+priv fn seek_from_control(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { HTTPS, Media } {
+    if msg is .Seek || msg is .Scrub { assert s.stream_event(msg, mut cmds) }
+    else { assert msg is .Tick || msg is .Poll }
+    move cmds
+}
+
+test "a connected paused timeline accepts pointer and keyboard input without starting playback" {
+    provide { std.sys.Host, HTTPS, Media } {
+        for width in [320.0f32, 1080.0] {
+            let s = edit_sample()
+            let end = 150000 * RATE + 1
+            s.panel = .Details
+            s.listen_book()
+            s.books[0].duration = end
+            s.books[0].chapters = [Chapter { frame: 0, title: "Introduction" },
+                Chapter { frame: 90000 * RATE, title: "After dark" }]
+            let scene = ui.Scene.new<Msg>(width, 750.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let found = false
+            for n in nodes {
+                let start = n.label_at.to_u64()
+                if names[start..start + n.label_len.to_u64()].to_str()? != "Playback position, Introduction" { continue }
+                found = true
+                let .Some(rect) = scene.rect_of(ui.Id { bits: n.id }) else { assert false; return }
+                let x = rect.x + rect.w / 2.0
+                let y = rect.y + rect.h / 2.0
+                scene.input_with(mut s, .Move { x, y }, draw_book_window, seek_from_control)
+                scene.input_with(mut s, .Down { x, y }, draw_book_window, seek_from_control)
+                assert s.net.progress.pending.is_none()
+                scene.input_with(mut s, .Up { x, y }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == end / 2 + 1 && !s.player.playing
+                assert s.net.progress.pending is .Some(p) && p.later.is_none()
+                scene.input_with(mut s, .Focus { id: ui.Id { bits: n.id } }, draw_book_window, seek_from_control)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                scene.input_with(mut s, .Key { key: .End }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == end && s.books[0].current_chapter() == .Some(1)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (_, updated) = controls(scene)
+                assert updated.to_str()?.contains("Playback position, After dark")
+                scene.input_with(mut s, .Key { key: .Left }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == end - RATE
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                scene.input_with(mut s, .Key { key: .Home }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == 0 && !s.player.playing
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                scene.input_with(mut s, .Key { key: .Right }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == RATE && !s.player.playing && s.player.drag.is_none()
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let right = rect.x + rect.w - 1.0
+                scene.input_with(mut s, .Down { x, y }, draw_book_window, seek_from_control)
+                scene.input_with(mut s, .Move { x: right, y }, draw_book_window, seek_from_control)
+                assert s.player.drag.is_some() && s.books[0].frame == end
+                scene.input_with(mut s, .Key { key: .Home }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == end
+                scene.input_with(mut s, .Up { x: right, y }, draw_book_window, seek_from_control)
+                assert s.books[0].frame == end && !s.player.playing && s.player.drag.is_none()
+            }
+            assert found
+            scene.close()
+        }
+    }
+}

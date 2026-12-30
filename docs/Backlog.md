@@ -1,0 +1,69 @@
+# Desktop parity checklist
+
+Neon compared the Web routes and browser, the shared Mobile client, iOS, Android and Desktop on December 29, 2026. These 46 entries retain the audit IDs with the PHD prefix omitted. A check requires a reachable native action and test evidence. Sample-only behavior does not count as server support.
+
+Work starts with connected reading and listening, then switching formats. For implementation evidence and limits, see [Parity](Parity.md). The protocol reference is Pagehound’s `docs/NATIVE.md`. Verify behavior against the implementations when documentation differs.
+
+Private library work added after the audit is tracked in [Private libraries and uploads](Parity.md#private-libraries-and-uploads). [Upload checks](../upload_tests.blood) exercise actual file transfers, server-selected track order, audience changes and receipt recovery. Full platform verification is still open.
+
+## Connect and resume
+
+- [ ] NET-01 · Validate byte ranges, entity tags and length on both transports. Support binary uploads, error payloads and cancellation.
+- [ ] CAT-01 · Carry each account grant, edition, track, place, hold, job, bookmark and generation through refresh without losing precision.
+- [ ] READ-01 · Match `media.rs` and Mobile `reader.go` section order, visible blocks, whitespace and anchors. Exercise large and malformed EPUBs and range access.
+- [ ] READ-02 · [Section navigation](../reading_view.blood), [Contents](../contents.blood), Find, scroll saves and reflow are implemented. [Reader checks](../reading_tests.blood) cover native input and exact restoration. In a Linux window, scrolling saved section two, paragraph three. Resizing left the server revision unchanged. [Loopback checks](../server_tests.blood) verified section search, reopening on a match in section three and finishing at the final paragraph. Section-level error recovery remains open.
+- [ ] AUDIO-01 · [Live MP3 and M4B checks](../stream_tests.blood) cover both grants, seeks in both directions, token renewal and track boundaries. [Range tests](../range_tests.blood) cover dropped transfers, cancel, retry and changed files. macOS passed the range fixture on Apple Silicon and under Rosetta. Check full authenticated playback on macOS and Windows and the Windows interruption cases before closing this entry.
+- [x] AUDIO-05 · [Connected playback](../stream_tests.blood) checks a 12-second save across a speed change, pause, seek, track transition, completion, close and stale decoder invalidation. [Recovery checks](../audio_sync_tests.blood) cover closing during a drag and a delayed finish before replay.
+- [ ] SYNC-01 · Journal account changes before transmission, replay lost receipts and retain later edits. Resolve conflicts without overwriting a newer position.
+- [x] ALONG-01 · [Validate](../timing.blood) map identity, generations, track order, spine hashes, bounds and gaps against Mobile. [Native and disposable-server tests](../timing_tests.blood) cover rejection and handoff.
+- [ ] ALONG-02 · Page browsing and rejoining work. Extend continuous scrolling to Read Along. Check section changes and timing gaps with highlighting on and off. Scrolling away should suspend following until the reader rejoins or starts playback from a mapped paragraph.
+- [x] ALONG-03 · [Handoff](../timing_tests.blood) and [saved place tests](../decision_tests.blood) cover switching both ways, held sessions, previous places, finish, reset, undo and conflicts. The [completion checks](../manual_progress_tests.blood) cover manual marks, reset scope and replay. The Linux window check used Manage editions at 1080 and 320 px.
+- [ ] AUTH-01 · Restore sessions from the OS credential store and clear them on sign-out or revocation.
+- [ ] TEST-01 · Exercise the native protocol against disposable servers with multiple users, privileges, stale revisions and dropped responses.
+- [ ] TEST-02 · Exercise details, navigation, labels, focus, keyboard activation and size changes for each new view.
+
+## Read, listen and organize
+
+- [ ] AUDIO-02 · Change speed without changing pitch over long recordings and track boundaries.
+- [ ] AUDIO-03 · Keep listening while browsing. Return from the compact player and stop it on account change.
+- [x] AUDIO-04 · [Timeline checks](../chapter_tests.blood) cover chapter dots, a 41-hour recording, pointer and keyboard seeking and the current chapter in the accessibility tree. Verified elapsed and remaining times at 320 and 1080 points on Linux and macOS. Assistive technology testing on each OS is still pending.
+- [ ] READ-03 · Implement Web typography, spacing, measure, publisher choices and optional paragraph marker.
+- [x] SYNC-02 · [Bookmark tests](../book_edit_tests.blood) verify both formats, private notes, legacy confirmation, stale revisions and timed undo. Linux window checks cover jumps at 320 px, Add a note and a new time after the server expired a removal.
+- [x] SYNC-03 · [Collection tests](../collection_tests.blood) cover personal lists, both formats, scope, shared lists, recovery and stale revisions. Linux window checks covered keyboard creation, removal at 320 px, rename, confirmation and deletion.
+- [ ] BOOK-01 · The book page has Web’s main layout, byline, metadata, edition details, account ratings and switching choices. Add linked credits, separate jacket art and the post-finish rating prompt.
+- [ ] BOOK-02 · Link to more books by this author and in this series in the same order as their directories.
+- [ ] BROWSE-01 · Build Home with Continue, in-progress and recently added shelves, including See all.
+- [ ] BROWSE-02 · Filter by authorized libraries and check totals against the server.
+- [ ] BROWSE-03 · Match directory stacks, author portraits, biographies and series order.
+- [ ] BROWSE-04 · Preserve jacket proportions in every view. Use a legible fallback for missing artwork.
+- [ ] BROWSE-05 · Match search folding and counts. Preserve filters, scroll and focus on Back and autosave.
+- [ ] CAT-02 · Refresh individual records and apply paginated changes atomically, including removals and expired snapshots.
+- [ ] CAT-03 · Verify smooth scrolling and memory bounds beyond the current page and catalog limits.
+
+## Account and library tools
+
+- [ ] AUTH-02 · Handle address entry, busy libraries, reconnection and sign-out consistently.
+- [x] AUTH-03 · [Activity tests](../session_use_tests.blood) cover input, focus, renewal, sleep and closing. [Disposable playback checks](../stream_tests.blood) verify which ranges count toward recent use.
+- [x] PREF-01 · [Account tests](../personal_tests.blood) verify switching, highlighting, finish defaults, storage and library totals, and revoking other sessions. Linux checks covered a stale session count, drafts and confirmation at 320–1440 px.
+- [ ] MGMT-01 · [Activity and analysis](../analysis_tests.blood) cover active jobs, retry, pause, cancel, requests and expired results. Verify successful speech processing, approval and conversion controls.
+- [ ] MGMT-03 · Join and separate editions, edit metadata and handle concurrent changes.
+- [ ] NET-02 · Use native file, folder and save dialogs on all targets.
+- [ ] MGMT-02 · Cover permitted administration, invitation, theme, matching, portrait, artwork, conversion and EPUB inspection workflows.
+- [ ] MGMT-04 · Upload, preview, cancel and recover interrupted transfers. Export original and converted files explicitly.
+- [ ] OFFLINE-01 · Verify automatic and manual downloads, storage limits, checksums, offline lease expiry and sign-out cleanup.
+- [ ] OFFLINE-02 · Compare device and server positions after reconnecting. Keep the chosen place for the correct account.
+- [ ] OFFLINE-03 · Bound the account artwork cache and invalidate changed or revoked items.
+
+## Native desktop verification
+
+- [ ] UX-01 · Keep focused controls visible when scrolling. Trap and restore modal focus.
+- [ ] UX-02 · Cover Enter, Space and Escape on every action and avoid accidental quits.
+- [ ] UX-03 · Verify contrast, focus, reduced motion, long titles, scaling, copy and screen-reader output.
+- [ ] PLAT-01 · Support Linux, macOS and Windows media controls and audio output changes.
+- [ ] PLAT-02 · Verify window restoration, menus and installable packaging on both architectures for each OS.
+- [ ] TEST-03 · Record real-device playback, reader, accessibility and lifecycle results separately for all six targets.
+- [ ] READ-04 · Optional extension beyond current Web text rendering. Display inert inline formatting and bounded illustrations.
+
+## Scope notes
+
+The existing APIs cover direct saves, streaming and verified handoff. Use native decoding, the catalog and individual author requests, local search and refresh polling. The audit found no need to require a transcoding service, sanitized chapter endpoint, waveform API, server name, bulk author lookup, server search or push events for these flows. Stream-only users retain their existing EPUB restrictions. Manual collection reordering, a sleep timer and the proposed on-device library need evidence of a shipped reference feature before they count as parity gaps.

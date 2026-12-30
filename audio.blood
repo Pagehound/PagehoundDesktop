@@ -13,22 +13,43 @@ extern service Audio {
 
 const RATE: u64 = 16000
 
+@derive(Copy, Eq)
+enum AudioFailure { Output, Connection, Recording }
+
+fn Player.changed_recording(p: Player) -> bool { p.failed && p.failure == .Recording }
+
 struct Player {
+    failure: AudioFailure = .Output
+    reconnecting: bool = false
     device: u32 = 0
     playing: bool = false
+    buffering: bool = false
     failed: bool = false
     drag: Option<Scrub> = .None
+    quarters: u64 = 4
+    rendered: Vec<u8> = []
+    anchor: u64 = 0
+    queued: u64 = 0
+    speed_menu: Option<ui.Id> = .None
+    saved: Option<u64> = .None
+    saved_mark: str = ""
+    notice: u64 = 0
 }
 
 @derive(Copy)
 struct Scrub { origin: u64, resume: bool }
 
-// SDL copies the requested suffix. Its remaining queue estimates the head
-// of playback to within the device buffer, even after a backwards seek.
+// One queue can play faster or slower than the recording. Anchor every
+// seek to its exact source frame, including a short final partial window.
+fn Player.source_frame(p: Player, left: u64, end: u64) -> u64 {
+    if left == 0 || p.queued == 0 { return end }
+    let played = p.queued - std.num.min(left, p.queued)
+    p.anchor + played * (end - p.anchor) / p.queued
+}
 fn Player.sample(mut p: Player, mut b: Book) needs { Audio } {
     if !p.playing { return }
     let left = Audio.remaining(p.device).to_u64() / 2
-    b.frame = b.frames() - std.num.min(left, b.frames())
+    b.frame = p.source_frame(left, b.frames())
     if left == 0 {
         Audio.pause(p.device, 1)
         p.playing = false
@@ -49,30 +70,60 @@ fn Player.stop(mut p: Player, mut b: Book) needs { Audio } {
     p.drag = .None
     Audio.close(p.device)
     p.device = 0
+    p.rendered = []
+    p.speed_menu = .None
+    p.saved = .None
     p.failed = false
 }
 
 fn Player.seek(mut p: Player, mut b: Book, target: u64) needs { Audio } {
+    if p.drag is .Some(d) { p.playing = d.resume }
     p.drag = .None
+    p.speed_menu = .None
+    p.saved = .None
     b.frame = std.num.min(target, b.frames())
     if p.device == 0 { return }
     Audio.pause(p.device, 1)
     Audio.clear(p.device)
+    p.anchor = b.frame
+    p.queued = 0
     if b.frame == b.frames() {
         p.playing = false
         return
     }
-    let data = b.pcm.view_of()
-    let tail = data[b.frame * 2..data.len]
-    p.failed = Audio.queue(p.device, tail, tail.len.to_u32()) != 0
+    if p.quarters != 4 && p.rendered.is_empty() {
+        p.rendered = stretch(b.pcm, p.quarters)
+        if p.rendered.is_empty() {
+            p.failed = true
+            p.playing = false
+            return
+        }
+    }
+    let data = if p.quarters == 4 { b.pcm.view_of() } else { p.rendered.view_of() }
+    let offset = b.frame * 4 / p.quarters
+    let tail = data[offset * 2..data.len]
+    p.queued = tail.len / 2
+    p.failed = tail.len > std.u32.MAX.to_u64() || Audio.queue(p.device, tail, tail.len.to_u32()) != 0
     if p.failed { p.playing = false }
     if p.playing { Audio.pause(p.device, 0) }
+}
+
+fn Player.change_speed(mut p: Player, mut b: Book, quarters: u64) needs { Audio } {
+    if !speeds().contains(quarters) || quarters == p.quarters || b.frames() > TEMPO_LIMIT { return }
+    let resume = p.playing
+    p.pause(mut b)
+    p.quarters = quarters
+    p.rendered = []
+    if p.drag.is_some() { return }
+    p.playing = resume && b.frame < b.frames()
+    p.seek(mut b, b.frame)
 }
 
 // Preview movements without copying the PCM suffix on every pointer event.
 // Crossing the end mid-gesture must not turn a playing seek into a paused one.
 fn Player.scrub(mut p: Player, mut b: Book, kind: ui.DragKind, frame: u64) needs { Audio } {
     if kind is .Start {
+        p.saved = .None
         let resume = p.playing
         p.pause(mut b)
         p.drag = .Some(Scrub { origin: b.frame, resume })
@@ -87,7 +138,14 @@ fn Player.scrub(mut p: Player, mut b: Book, kind: ui.DragKind, frame: u64) needs
     }
 }
 
+// Removing the waveform also removes its drag target. No End or Cancel
+// will arrive, so commit the preview before replacing the control.
+fn Player.commit_scrub(mut p: Player, mut b: Book) needs { Audio } {
+    if p.drag.is_some() { p.seek(mut b, b.frame) }
+}
+
 fn Player.toggle(mut p: Player, mut b: Book) needs { Audio } {
+    if p.drag.is_some() { return }
     if p.playing {
         p.pause(mut b)
         return

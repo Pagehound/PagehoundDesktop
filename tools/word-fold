@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Regenerate the Pagehound v1 BMP folds. The desktop runtime only needs the JSON."""
+from collections import defaultdict
+import json
+from pathlib import Path
+from unicodedata import category, normalize
+
+groups = defaultdict(str)
+for code in range(128, 0x10000):
+    ch = chr(code)
+    normalized = normalize("NFKD", "'" if ch == "’" else ch)
+    folded = "".join(c.lower() if c.isascii() and (c.isalnum() or c == "'") else " "
+                     for c in normalized if category(c) not in ("Mn", "Mc", "Me"))
+    if folded == "" or folded.strip():
+        groups[folded] += ch
+data = [{"value": key, "letters": letters} for key, letters in sorted(groups.items())]
+Path(__file__).resolve().parents[1].joinpath("assets/word-fold.json").write_text(
+    json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

@@ -42,3 +42,13 @@ SDL_AudioDeviceID ph_audio_dummy(int rate) {
 int ph_open_policy(void) {
     return SDL_OpenURL("https://github.com/Pagehound/PagehoundDesktop/blob/main/PRIVACY.md");
 }
+
+// SDL returns the platform-specific per-user directory, including separator.
+uint64_t ph_preferences(unsigned char *out, size_t size) {
+    char *dir = SDL_GetPrefPath("Pagehound", "Desktop");
+    if (!dir) return 0;
+    size_t n = SDL_strlen(dir);
+    if (n < size) SDL_memcpy(out, dir, n);
+    SDL_free(dir);
+    return n < size ? n : 0;
+}

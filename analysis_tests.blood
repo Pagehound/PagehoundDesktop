@@ -1,0 +1,352 @@
+namespace pagehound_desktop
+
+priv fn job_example(mut s: State) {
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    assert s.books.len() == 1
+    let .Some(account) = s.net.account.clone() else { assert false; return }
+    account.analyze = true
+    s.net.account = .Some(move account)
+    s.inspect_book(0, ui.Id.none())
+    for ed in mut s.books[0].editions {
+        ed.generation = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+        ed.pairRevision = 7
+        ed.mapId = .Some("prior")
+    }
+    s.books[0].timing.id = "prior"
+    s.net.usage = SessionUse {}
+    s.net.job = .Idle
+}
+
+test "analysis rights and exact request bodies stay bound to both audiences, recordings, pair and login rights" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let .Some(account) = s.net.account.clone() else { assert false; return }
+    let .Some(intent) = analysis_change(account, s.books[0], "start") else { assert false; return }
+    intent.op.id = "ab26bb8e-dd6f-4358-9fe4-7627b0859270"
+    assert intent.bound(s) && intent.op.item == "a" && intent.op.other == "e" && intent.op.pairRevision == 7
+    assert intent.op.wire().contains("\"audienceRevision\":0") && intent.op.wire().contains("\"otherAudienceRevision\":2")
+    let reader = account.clone()
+    reader.analyze = false
+    assert !analysis_allowed(reader, s.books[0], "start")
+    let legacy = account.clone()
+    legacy.privateLibrariesV1 = false
+    let .Some(old) = analysis_change(legacy, s.books[0], "start") else { assert false; return }
+    assert !old.op.wire().is_empty() && !old.op.wire().contains("udienceRevision")
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    s.books[0].editions[j].analysis = .Some(Analysis { id: "last", revision: 4, progress: 38, state: "failed", cause: .Some("mismatch") })
+    assert !analysis_allowed(account, s.books[0], "retry") && analysis_allowed(account, s.books[0], "again")
+    assert intent.bound(s)
+    s.books[0].editions[k].audienceRevision = .Some(3)
+    assert !intent.bound(s)
+    s.books[0].editions[k].audienceRevision = .Some(2)
+    s.books[0].editions[j].pairRevision = 8
+    assert !intent.bound(s)
+    s.books[0].editions[j].pairRevision = 7
+    s.books[0].editions[k].visibility = "shared"
+    assert analysis_allowed(reader, s.books[0], "again")
+    s.net.account = .Some(reader)
+    assert !intent.bound(s)
+    s.books[0].editions[j].analysis = .Some(Analysis { id: "last", revision: 5, progress: 38, state: "stopping" })
+    assert !analysis_allowed(account, s.books[0], "pause") && !analysis_allowed(account, s.books[0], "cancel")
+    assert !intent.op.accepts(JobReceipt { job: "new", revision: 6, otherRevision: 5 })
+}
+
+test "a rejected analysis command rechecks both editions without replacing a newer place" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let c = ui.Cmds.new<Msg>()
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    let a = s.books[0].editions[j].clone()
+    let e = s.books[0].editions[k].clone()
+    let running = Analysis { id: "active", revision: 5, state: "running", progress: 39 }
+    e.analysis = .Some(running.clone())
+    a.analysis = .Some(running.clone())
+    s.books[0].editions[k].place = .Some(Place { updated: 130, revision: 61, paragraph: 71 })
+    assert s.account_event(.Show { panel: .Analysis }, mut c)
+    s.schedule()
+    assert s.net.job == .CheckAnalysis
+    reply(mut s, 200, std.json.encode(a))
+    s.schedule()
+    reply(mut s, 200, std.json.encode(e))
+    assert s.net.work.verified == "a" && s.live_work()
+    s.net.foreground = false
+    assert !s.live_work()
+    s.net.foreground = true
+    assert s.books[0].timing.id == "prior"
+    assert s.account_event(.ManageJob { action: "cancel", job: "active", base: 5 }, mut c)
+    assert s.net.work.pending.is_none() && s.net.work.consent.is_some() && !s.live_work()
+    assert s.account_event(.CancelJob, mut c)
+    assert s.account_event(.ManageJob { action: "pause", job: "active", base: 4 }, mut c) && s.net.work.pending.is_none()
+    s.poll_work()
+    assert s.net.work.check == ["a"]
+    s.work_result(.CheckAnalysis, 200, std.json.encode(a))
+    assert s.net.work.first.is_some()
+    assert s.account_event(.ManageJob { action: "pause", job: "active", base: 5 }, mut c)
+    assert s.net.work.pending is .Some(p) && p.op.job == "active" && p.op.action == "pause" && p.op.base == 5
+    s.work_result(.SaveAnalysis, 403, "")
+    assert s.online() && s.net.work.pending.is_none() && s.net.work.fetch() == "a"
+    let done = Analysis { id: "active", revision: 10, state: "complete", progress: 100 }
+    s.work_result(.CheckAnalysis, 200, std.json.encode(a))
+    a.analysis = .Some(done.clone())
+    e.analysis = .Some(done)
+    s.work_result(.CheckAnalysis, 200, std.json.encode(e))
+    assert s.net.work.retried && s.net.work.first.is_none() && s.net.work.fetch() == "a"
+    a.mapId = .Some("new")
+    e.mapId = .Some("new")
+    s.work_result(.CheckAnalysis, 200, std.json.encode(a))
+    assert s.books[0].timing.id == "prior"
+    s.work_result(.CheckAnalysis, 200, std.json.encode(e))
+    assert s.books[0].timing.id.is_empty() && s.books[0].editions[k].mapId == .Some("new")
+    assert s.books[0].editions[k].saved().paragraph == 71 && !s.live_work() && s.current == .Some(0)
+}
+
+test "activity validates rows, distinguishes expiry and refreshes requests which leave the feed" {
+    let s = State { books: [] }
+    job_example(mut s)
+    s.current = .None
+    s.settings = .Jobs
+    let work = WorkRow { id: "visible", item: "a", ebook: "e", kind: "align", state: "requested", progress: 0 }
+    let convert = WorkRow { id: "old", item: "a", kind: "m4b", state: "complete", expired: true, progress: 100 }
+    let hidden = WorkRow { id: "hidden", item: "a", ebook: "other", kind: "align", state: "running", progress: 20 }
+    s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [work, convert.clone(), hidden] }))
+    assert s.net.work.rows.len() == 2 && s.net.work.rows[1].expired && s.live_work()
+    s.net.work.check.clear()
+    s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [convert] }))
+    assert !s.live_work() && s.net.work.check == ["a"]
+    s.consume_jobs(404, "")
+    assert s.online() && s.net.work.fallback && s.net.work.rows.is_empty()
+}
+
+test "analysis after returning from playback stays live across another book’s recovery" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let c = ui.Cmds.new<Msg>()
+    s.inspecting = false
+    s.panel = .None
+    assert s.account_event(.Show { panel: .Details }, mut c)
+    s.stream.handle = 1
+    assert s.account_event(.Show { panel: .Analysis }, mut c) && s.panel == .Details
+    s.stream.handle = 0
+    assert s.account_event(.Show { panel: .Analysis }, mut c) && s.panel == .Analysis
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    let running = Analysis { id: "task", revision: 4, progress: 25, state: "running" }
+    let a = s.books[0].editions[j].clone()
+    let e = s.books[0].editions[k].clone()
+    a.analysis = .Some(running.clone())
+    e.analysis = .Some(running)
+    s.work_result(.CheckAnalysis, 200, std.json.encode(a))
+    s.work_result(.CheckAnalysis, 200, std.json.encode(e))
+    assert s.live_work() && s.net.work.verified == "a"
+    s.poll_work()
+    s.net.handoff.choice = .Some(.Listen)
+    assert !s.live_work()
+    a.mapId = .Some("new")
+    e.mapId = .Some("new")
+    s.work_result(.CheckAnalysis, 200, std.json.encode(a))
+    s.work_result(.CheckAnalysis, 200, std.json.encode(e))
+    assert s.books[0].timing.id == "prior"
+    s.net.handoff.choice = .None
+    let .Some(account) = s.net.account else { assert false; return }
+    let .Some(p) = analysis_change(account, s.books[0], "pause") else { assert false; return }
+    p.op.item = "different"
+    s.net.work.pending = .Some(move p)
+    s.work_result(.SaveAnalysis, 409, "")
+    assert s.net.work.verified == "a" && s.net.work.fetch() == "different"
+    s.net.work.dirty = false
+    s.work_result(.CheckAnalysis, 503, "")
+    assert s.net.work.verified == "a" && s.net.work.error.is_empty() && s.live_work()
+    assert s.account_event(.ManageJob { action: "cancel", job: "task", base: 4 }, mut c)
+    assert s.net.work.consent.is_some()
+    s.books[0].editions[j].analysis = .None
+    assert s.account_event(.ConfirmJob, mut c) && s.net.work.pending.is_none()
+}
+
+test "leaving Activity drops queued feed rows without losing a foreground check or a pending write" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let c = ui.Cmds.new<Msg>()
+    s.settings = .Jobs
+    s.current = .None
+    s.net.work.feed_item("background")
+    s.net.work.feed_item("old")
+    s.net.work.inspect("a")
+    let _ = s.account_event(.Settings { screen: .Closed }, mut c)
+    assert s.net.work.backlog.is_empty() && s.net.work.check == ["background", "a"]
+    s.work_result(.CheckAnalysis, 500, "")
+    assert s.net.work.check == ["a"] && s.net.work.error.is_empty()
+    s.net.work.locked = true
+    s.net.work.problem = "Disk error"
+    s.net.collections.dirty = true
+    assert s.account_event(.RetryJob, mut c) && !s.net.reload
+    let .Some(a) = s.net.account else { assert false; return }
+    s.net.work.pending = analysis_change(a, s.books[0], "start")
+    s.net.work.dirty = true
+    s.net.collections.unavailable = true
+    s.net.collections.problem = "Disk error"
+    assert s.account_event(.RetryCollection, mut c) && !s.net.reload
+    s.net.work.pending = .None
+    assert s.account_event(.RetryCollection, mut c) && s.net.reload
+}
+
+test "the viewer’s explicit cancellation grant wins, and a historical Activity row cannot authorize a replacement" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let .Some(manager) = s.net.account.clone() else { assert false; return }
+    let reader = manager.clone()
+    reader.analyze = false
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    let job = Analysis { id: "request", revision: 17, state: "requested", progress: 0 }
+    s.books[0].editions[j].analysis = .Some(job.clone())
+    assert analysis_allowed(manager, s.books[0], "cancel") && !analysis_allowed(reader, s.books[0], "cancel")
+    job.canCancel = .Some(false)
+    s.books[0].editions[j].analysis = .Some(job.clone())
+    assert !analysis_allowed(manager, s.books[0], "cancel")
+    job.canCancel = .Some(true)
+    s.books[0].editions[j].analysis = .Some(job.clone())
+    s.books[0].editions[k].analysis = .Some(job.clone())
+    assert analysis_allowed(reader, s.books[0], "cancel") && !analysis_allowed(reader, s.books[0], "approve")
+    assert job_label("cancel", true, true) == "Cancel request" && job_label("cancel", false) == "Cancel analysis"
+    let .Some(p) = analysis_change(reader, s.books[0], "cancel") else { assert false; return }
+    p.op.id = "ab26bb8e-dd6f-4358-9fe4-7627b0859270"
+    s.net.account = .Some(reader)
+    assert p.bound(s) && p.awaiting
+    assert p.matches(std.json.encode(p))
+    job.canCancel = .Some(false)
+    s.books[0].editions[j].analysis = .Some(job.clone())
+    assert !p.bound(s)
+    s.books[0].editions[k].analysis = .Some(job.clone())
+    for id in ["older", "request"] {
+        let c = ui.Cmds.new<Msg>()
+        s.settings = .Jobs
+        s.current = .None
+        s.net.work.rows = [WorkRow { id: id.clone(), item: "a", ebook: "e", state: "requested", kind: "align",
+            revision: .Some(if id == "request" { 16 } else { 17 }), progress: 0 }]
+        assert s.account_event(.OpenJob { id: id.clone() }, mut c)
+        for n in [j, k] {
+            let data = std.json.encode(s.books[0].editions[n])
+            s.work_result(.CheckAnalysis, 200, data)
+        }
+        assert s.net.work.replaced && s.net.work.verified == "a"
+        assert s.account_event(.ManageJob { action: "cancel", job: "request", base: 17 }, mut c)
+        assert s.net.work.consent.is_none()
+    }
+    let c = ui.Cmds.new<Msg>()
+    s.settings = .Jobs
+    s.current = .None
+    s.net.work.rows[0].revision = .Some(17)
+    assert s.account_event(.OpenJob { id: "request" }, mut c)
+    for n in [j, k] { s.work_result(.CheckAnalysis, 200, std.json.encode(s.books[0].editions[n])) }
+    assert !s.net.work.replaced && s.net.work.origin == "request"
+    s.net.work.inspect("a")
+    job.id = "replacement"
+    job.canCancel = .Some(true)
+    for n in [j, k] {
+        let ed = s.books[0].editions[n].clone()
+        ed.analysis = .Some(job.clone())
+        s.work_result(.CheckAnalysis, 200, std.json.encode(ed))
+    }
+    assert s.net.work.replaced && p.bound(s)
+    assert s.account_event(.ManageJob { action: "cancel", job: "replacement", base: 17 }, mut c)
+    assert s.net.work.consent.is_none()
+    assert s.account_event(.RefreshJobs, mut c)
+    assert s.net.work.origin.is_empty() && !s.net.work.replaced && s.net.work.verified.is_empty()
+}
+
+test "approving a request leaves the Activity controls before the job can disappear" {
+    let s = State { books: [] }
+    job_example(mut s)
+    let .Some(a) = s.net.account else { assert false; return }
+    for ed in mut s.books[0].editions {
+        ed.analysis = .Some(Analysis { id: "task", state: "requested", revision: 8, progress: 0 })
+    }
+    s.panel = .Analysis
+    s.net.work.origin = "task"
+    s.net.work.pending = analysis_change(a, s.books[0], "approve")
+    s.work_result(.SaveAnalysis, 200, std.json.encode(JobReceipt { job: "task", revision: 9, otherRevision: 9 }))
+    assert s.panel == .Details && s.net.work.origin.is_empty() && !s.net.work.replaced
+    assert s.net.work.fetch() == "a"
+}
+
+fn connected_analysis(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.net.account is .Some(reader) && !reader.analyze
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    assert s.account_event(.MoreOptions, mut c)
+    exchange(mut s)
+    assert s.account_event(.Show { panel: .Analysis }, mut c)
+    exchange(mut s)
+    let .Some((j, _)) = s.books[0].analysis_pair() else { assert false; return }
+    assert s.net.work.verified == s.books[0].audio && s.books[0].editions[j].analysis.is_none()
+    assert s.account_event(.ManageJob { action: "start", job: "", base: 0 }, mut c)
+    s.pump(false)
+    assert s.net.job == .SaveAnalysis
+    let .Some(sent) = s.request_for() else { assert false; return }
+    assert sent.body.contains("\"audienceRevision\":0") && sent.body.contains("\"otherAudienceRevision\":")
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == 200
+    HTTPS.drop(s.net.request)
+    s.net.request = 0
+    upload_login(mut s, "alice")
+    assert s.net.work.free()
+    upload_login(mut s, "bob")
+    assert !s.net.work.problem.is_empty() && s.net.work.pending.is_some()
+    assert s.account_event(.RetryJob, mut c)
+    s.pump(false)
+    let .Some(retry) = s.request_for() else { assert false; return }
+    assert sent.body == retry.body && sent.token != retry.token
+    exchange(mut s)
+    assert s.net.work.free() && s.net.work.stored.is_empty()
+    upload_login(mut s, "alice")
+    assert s.account_event(.Settings { screen: .Jobs }, mut c)
+    exchange(mut s)
+    assert s.settings == .Jobs && s.net.work.rows.len() == 1 && s.net.work.rows[0].state == "requested"
+    let id = s.net.work.rows[0].id.clone()
+    assert s.account_event(.OpenJob { id: id.clone() }, mut c)
+    exchange(mut s)
+    assert s.panel == .Analysis
+    let .Some((n, _)) = s.books[0].analysis_pair() else { assert false; return }
+    let .Some(job) = s.books[0].editions[n].analysis.clone() else { assert false; return }
+    assert job.state == "requested" && job.id == id
+    assert s.account_event(.ManageJob { action: "cancel", job: id, base: job.revision }, mut c)
+    assert s.net.work.consent.is_some() && s.account_event(.ConfirmJob, mut c)
+    exchange(mut s)
+    // Only the owner can still see the job once it leaves the approval queue.
+    assert s.net.work.free() && s.books[0].editions[n].analysis.is_none()
+    assert s.panel == .Details && !s.net.work.replaced && s.net.work.origin.is_empty()
+    upload_login(mut s, "bob")
+    let .Some((owner, _)) = s.books[0].analysis_pair() else { assert false; return }
+    let .Some(end) = s.books[0].editions[owner].analysis.clone() else { assert false; return }
+    assert end.state == "canceled"
+    if end.canCancel.is_none() { return }
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    assert s.account_event(.Show { panel: .Analysis }, mut c)
+    exchange(mut s)
+    assert s.account_event(.ManageJob { action: "start", job: end.id.clone(), base: end.revision }, mut c)
+    exchange(mut s)
+    let .Some(own) = s.books[0].editions[owner].analysis.clone() else { assert false; return }
+    assert own.id != end.id && own.canCancel == .Some(true) && own.state == "requested"
+    let peer = State { books: [] }
+    peer.net.origin = s.net.origin.clone()
+    upload_login(mut peer, "peer")
+    let .Some(a) = peer.net.account else { assert false; return }
+    assert !analysis_allowed(a, peer.books[0], "cancel")
+    peer.leave_account()
+    exchange(mut peer)
+    assert s.account_event(.ManageJob { action: "cancel", job: own.id.clone(), base: own.revision }, mut c)
+    assert s.net.work.consent.is_some() && s.account_event(.ConfirmJob, mut c)
+    s.pump(false)
+    assert s.net.job == .SaveAnalysis
+    let .Some(cancel) = s.request_for() else { assert false; return }
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == 200
+    HTTPS.drop(s.net.request)
+    s.net.request = 0
+    upload_login(mut s, "bob")
+    assert s.net.work.pending.is_some() && s.account_event(.RetryJob, mut c)
+    s.pump(false)
+    assert s.request_for() is .Some(again) && cancel.body == again.body
+    exchange(mut s)
+    assert s.net.work.free() && s.books[0].editions[owner].analysis is .Some(last) &&
+        last.id == own.id && last.state == "canceled" && last.canCancel == .Some(false)
+}

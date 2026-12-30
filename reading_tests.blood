@@ -1,0 +1,320 @@
+namespace pagehound_desktop
+
+priv fn reader_sample(count: u64, at: u64) -> State {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let hash = std.text.repeat("a", 64)
+    let gen = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(hash)))
+    let ed = Edition { kind: "epub", title: "Night Mail", author: "Ellis North", id: "e", pair: .None, generation: gen,
+        tracks: [Track { path: "/v1/files/e/1", sha256: hash, bytes: 120, mime: "application/epub+zip" }] }
+    s.books = works(Catalog { items: [ed] })
+    s.inspect_book(0, ui.Id.none())
+    s.panel = .None
+    s.mode = .Read
+    s.inspecting = false
+    s.books[0].text = Vec.filled<str>(count, "The last train crossed the pass.")
+    for n in 0..count { s.books[0].positions.push(Position { spine: 2, paragraph: n }) }
+    s.books[0].sections = 4
+    s.books[0].unmapped_paragraph = at
+    s.align_reader()
+    move s
+}
+
+priv fn turn_text(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .ScrollText || msg is .ReadAt || msg is .Poll || msg is .Tick || msg is .FinishText
+    assert s.account_event(msg, mut cmds)
+    s.align_reader()
+    move cmds
+}
+
+priv fn layout_text(mut s: State, mut scene: ui.Scene<Msg>) {
+    let shell = ui.FakeShell {}
+    for _ in 0..6 {
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        if !s.flow.measure(scene) { break }
+    }
+    assert s.flow.height > 0.0 && s.flow.width > 0.0
+}
+
+test "native virtual reader restores a middle row, scrolls in both directions and reflows without a write" {
+    provide { std.sys.Host } {
+        let s = reader_sample(50000, 25000)
+        let small = ui.Scene.new<Msg>(320.0, 720.0)
+        layout_text(mut s, mut small)
+        let id = s.flow.list_id()
+        let .Some(view) = small.rect_of(id) else { assert false; return }
+        let .Some(row) = small.rect_of(id.index(25000)) else { assert false; return }
+        assert std.f32.abs(row.y - view.y) < 0.01 && s.flow.rows.shown().end - s.flow.rows.shown().first < 64
+        assert !s.flow.dirty && s.net.progress.pending.is_none()
+        small.input_with(mut s, .Wheel { x: view.x + 20.0, y: view.y + 80.0, dy: -100.0 }, draw_book_window, turn_text)
+        assert s.flow.dirty && s.books[0].unmapped_paragraph < 25000
+        let chosen = s.books[0].unmapped_paragraph
+        s.flush_text_place()
+        assert s.net.progress.pending is .Some(p) && p.request.spine == 2 && p.request.paragraph == chosen && p.later.is_none()
+        small.close()
+        let wide = ui.Scene.new<Msg>(1080.0, 750.0)
+        s.options.size = 28
+        s.options.serif = false
+        s.align_reader()
+        layout_text(mut s, mut wide)
+        let .Some(view2) = wide.rect_of(id) else { assert false; return }
+        let .Some(row2) = wide.rect_of(id.index(chosen)) else { assert false; return }
+        assert std.f32.abs(row2.y - view2.y) < 0.01 && s.books[0].unmapped_paragraph == chosen && !s.flow.dirty
+        wide.input_with(mut s, .Key { key: .PageDown }, draw_book_window, turn_text)
+        assert s.flow.dirty && s.books[0].unmapped_paragraph > chosen
+        s.flush_text_place()
+        assert s.net.progress.pending is .Some(save) && save.later is .Some(next) && next.paragraph == s.books[0].unmapped_paragraph
+        layout_text(mut s, mut wide)
+        wide.input_with(mut s, .Key { key: .Home }, draw_book_window, turn_text)
+        assert s.books[0].unmapped_paragraph == 0
+        layout_text(mut s, mut wide)
+        wide.input_with(mut s, .Key { key: .End }, draw_book_window, turn_text)
+        assert s.books[0].unmapped_paragraph == 49999
+        layout_text(mut s, mut wide)
+        assert s.flow.at_end()
+        wide.close()
+    }
+}
+
+test "section search, whole book and contents use original spine positions and coalesce during a save" {
+    let s = reader_sample(4, 0)
+    s.books[0].text[0] = "The house beside the river"
+    s.books[0].text[1] = "The bridge"
+    s.books[0].positions[0] = Position { spine: 0, paragraph: 0 }
+    for i in 1..4 { s.books[0].positions[i].paragraph = i - 1 }
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    assert s.account_event(.ReaderTab { tab: .Find }, mut c)
+    s.find_passages("Train")
+    assert s.hits.is_empty()
+    assert s.account_event(.SearchBook { whole: true }, mut c)
+    assert s.hits == [2u64, 3]
+    assert s.account_event(.Passage { paragraph: 1 }, mut c)
+    assert s.net.progress.pending is .Some(p) && p.request.spine == 2 && p.request.paragraph == 0
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    s.find_passages("TRAIN")
+    assert s.hits == [2u64, 3]
+    assert s.account_event(.Passage { paragraph: 3 }, mut c)
+    assert s.net.progress.pending is .Some(other) && other.later is .Some(next) && next.spine == 2 && next.paragraph == 2
+    assert s.books[0].section_at(2) == TextSection { start: 1, end: 4 }
+}
+
+test "finish is explicit, stores the final readable paragraph and cannot become an audio replay" {
+    provide { std.sys.Host } {
+        let s = reader_sample(24, 0)
+        let c = ui.Cmds.new<Msg>()
+        let scene = ui.Scene.new<Msg>(320.0, 720.0)
+        layout_text(mut s, mut scene)
+        assert s.account_event(.FinishText, mut c)
+        assert s.panel == .None && s.net.progress.pending.is_none()
+        s.scroll_text(110.0, 20)
+        s.flush_text_place()
+        s.scroll_text(90000.0, 25)
+        layout_text(mut s, mut scene)
+        assert s.flow.at_end() && s.flow.dirty
+        assert s.net.progress.pending is .Some(op) && !op.request.finished && op.later.is_none()
+        assert s.account_event(.FinishText, mut c)
+        assert s.panel == .Details && !s.flow.dirty
+        assert s.net.progress.pending is .Some(p) && p.later is .Some(end) && end.finished && end.spine == 2 && end.paragraph == 23
+        s.panel = .None
+        s.observe_place()
+        assert s.net.progress.pending is .Some(q) && q.replaySeconds.is_none() && q.later is .Some(last) && last.finished
+        scene.close()
+    }
+}
+
+test "navigation labels stay in spine order, ignore outside links and respect the first destination" {
+    let nav = "<html><nav epub:type='page-list'><a href='../one.xhtml'>17</a></nav><nav epub:type='toc'><a href='../one.xhtml#p'>First\n &amp;  last</a><a href='../one.xhtml#q'>Again</a><a href='https://example.invalid/two'>Outside</a><a href='../two'>Second</a></nav></html>"
+    let order: Vec<str> = ["one.xhtml", "", "two"]
+    assert navigation_labels(std.bytes.of_str(nav), "OPS/links/toc.xhtml", "OPS/package.opf", order)? == ["First & last", "", "Second"]
+    let other = "<html><nav type='landmarks'><a href='two'>Landmark</a></nav><nav type='toc'><a href='two'>Two</a></nav></html>"
+    assert navigation_labels(std.bytes.of_str(other), "OPS/toc.xhtml", "OPS/package.opf", order)? == ["", "", "Two"]
+    let ncx = "<ncx><navPoint><navLabel><text>The ferry</text></navLabel><content src='two#start'/></navPoint></ncx>"
+    assert navigation_labels(std.bytes.of_str(ncx), "OPS/toc.ncx", "OPS/package.opf", order)? == ["", "", "The ferry"]
+    let long = std.text.repeat("é", 200)
+    long.push("The lantern")
+    long.push(std.text.repeat("夜", 80))
+    assert match_excerpt(long, "LANTERN").contains("The lantern")
+}
+
+test "a one-screen section keeps its selected last paragraph on reopen and resize" {
+    provide { std.sys.Host } {
+        let s = reader_sample(3, 2)
+        for width in [1080.0f32, 320.0, 900.0] {
+            let scene = ui.Scene.new<Msg>(width, 750.0)
+            layout_text(mut s, mut scene)
+            let id = s.flow.list_id()
+            let .Some(last) = scene.rect_of(id.index(2)) else { assert false; return }
+            let .Some(view) = scene.rect_of(id) else { assert false; return }
+            assert std.f32.abs(last.y - view.y) < 0.01 && s.flow.at_end() && s.books[0].unmapped_paragraph == 2
+            s.scroll_text(9000.0, 30)
+            s.flush_text_place()
+            assert s.net.progress.pending.is_none()
+            scene.close()
+        }
+    }
+}
+
+test "a transient save failure keeps the original request and the latest offline passage" {
+    let s = reader_sample(100, 0)
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.ReadAt { paragraph: 1 }, mut c)
+    s.align_reader()
+    let .Some(first) = s.net.progress.pending else { assert false; return }
+    let bytes = first.request.wire()
+    s.scroll_text(300.0, 5)
+    s.place_result(-1, "")
+    assert !s.net.progress.problem.is_empty() && s.flow.dirty
+    s.flush_text_place()
+    assert !s.flow.dirty && s.net.progress.pending is .Some(p) && p.request.wire() == bytes && p.later.is_some()
+    let at = s.books[0].unmapped_paragraph
+    s.scroll_text(400.0, 600)
+    assert s.books[0].unmapped_paragraph > at
+    s.flush_text_place()
+    assert s.account_event(.ReadAt { paragraph: 25 }, mut c)
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    s.align_reader()
+    assert s.account_event(.Passage { paragraph: 51 }, mut c)
+    assert s.net.progress.pending is .Some(q) && q.request.wire() == bytes && q.later is .Some(last) && last.paragraph == 51
+    assert s.account_event(.RetryPlace, mut c)
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"spine\":2,\"paragraph\":1},\"tied\":false}")
+    assert s.net.progress.pending is .Some(retry) && retry.request.paragraph == 51 && retry.request.base == 1
+    s.place_result(200, "{\"revision\":2,\"place\":{\"revision\":2,\"spine\":2,\"paragraph\":51},\"tied\":false}")
+    assert s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+}
+
+test "read ahead during recovery without modifying the recovered request" {
+    let s = reader_sample(100, 0)
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.ReadAt { paragraph: 1 }, mut c)
+    let .Some(first) = s.net.progress.pending.clone() else { assert false; return }
+    first.recovered = true
+    s.net.progress.pending = .Some(first.clone())
+    assert s.account_event(.ReadAt { paragraph: 12 }, mut c)
+    s.align_reader()
+    assert s.flow.dirty && s.books[0].unmapped_paragraph == 12
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    s.align_reader()
+    assert s.account_event(.Show { panel: .None }, mut c)
+    s.align_reader()
+    assert s.flow.dirty && s.net.progress.pending is .Some(copy) && std.json.encode(copy) == std.json.encode(first)
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"spine\":2,\"paragraph\":1},\"tied\":false}")
+    s.flush_text_place()
+    assert s.net.progress.pending is .Some(p) && p.request.base == 1 && p.request.paragraph == 12
+}
+
+test "width-only reflow discards stale heights and Page Up cannot skip a tall paragraph" {
+    provide { std.sys.Host } {
+        let s = reader_sample(180, 91)
+        s.books[0].text[85] = std.text.repeat("A tall paragraph wraps across many lines. ", 100)
+        let small = ui.Scene.new<Msg>(320.0, 690.0)
+        layout_text(mut s, mut small)
+        let _ = s.flow.rows.resize(170, 4000.0)
+        small.close()
+        let wide = ui.Scene.new<Msg>(1080.0, 690.0)
+        layout_text(mut s, mut wide)
+        assert s.flow.rows.rows.height(170) < 4000 * 64 && s.books[0].unmapped_paragraph == 91
+        assert s.net.progress.pending.is_none() && !s.flow.dirty
+        wide.input_with(mut s, .Key { key: .PageUp }, draw_book_window, turn_text)
+        assert s.books[0].unmapped_paragraph == 85 && s.flow.rows.anchor.within > 0
+        let offset = s.flow.rows.anchor.within
+        wide.close()
+        let shorter = ui.Scene.new<Msg>(1080.0, 610.0)
+        layout_text(mut s, mut shorter)
+        assert s.flow.rows.anchor.within == offset
+        shorter.close()
+    }
+}
+
+test "a natural text finish behind a direct save remains recoverable when a map becomes available" {
+    let s = reader_sample(6, 1)
+    s.books[0].switchable = true
+    s.books[0].editions[0].pair = .Some("audio")
+    s.books[0].editions[0].follow = "together"
+    s.books[0].audio = "audio"
+    s.books[0].editions.push(Edition { kind: "audio", id: "audio", pair: .Some("e"), generation: std.text.repeat("b", 64),
+        title: "Night Mail", author: "A", follow: "together", tracks: [Track { path: "file", mime: "audio/mpeg", bytes: 4, sha256: "hash", seconds: 40.0 }] })
+    s.observe_place()
+    let .Some(first) = s.net.progress.pending.clone() else { assert false; return }
+    first.request.id = "791b4894-a8f4-46d1-8012-1eead75b819a"
+    s.net.progress.pending = .Some(move first)
+    for ed in mut s.books[0].editions { ed.mapId = .Some("timing") }
+    s.books[0].timing.id = "timing"
+    s.books[0].unmapped_paragraph = 5
+    assert s.books[0].map_key() == "timing"
+    s.observe_place(true)
+    let .Some(p) = s.net.progress.pending else { assert false; return }
+    assert p.later is .Some(last) && last.finished && last.mapId.is_empty()
+    assert valid_pending(s.books, std.json.decode<Pending>(std.json.encode(p))?)
+}
+
+priv fn text_with_audio() -> State {
+    let s = reader_sample(12, 0)
+    s.decoder = true
+    s.books[0].switchable = true
+    let hash = std.text.repeat("c", 64)
+    let generation = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(hash)))
+    let b = s.books[0].ebook.clone()
+    s.books[0].audio = "audio"
+    s.books[0].duration = 60 * RATE
+    s.books[0].frame = 12 * RATE
+    s.books[0].editions[0].pair = .Some("audio")
+    s.books[0].editions.push(Edition { kind: "audio", id: "audio", pair: .Some(b), generation,
+        title: "Night Mail", author: "A", tracks: [Track { path: "/v1/files/audio/1", mime: "audio/mpeg", bytes: 4, sha256: hash, seconds: 60.0 }] })
+    for ed in mut s.books[0].editions { ed.mapId = .Some("map") }
+    s.books[0].timing = Timing { id: "map", points: [Point { ms: 12000, until: 15000, word: 3, row: 3 }] }
+    move s
+}
+
+test "a late linked audio receipt rebases a newer Contents jump without moving it back" {
+    let s = text_with_audio()
+    s.mode = .Along
+    s.observe_place()
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    assert s.account_event(.Passage { paragraph: 9 }, mut c)
+    s.align_reader()
+    assert s.books[0].text_waiting && s.mode == .Read
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":12},\"otherRevision\":1,\"otherPlace\":{\"revision\":1,\"spine\":2,\"paragraph\":3},\"tied\":true}")
+    assert s.books[0].editions[0].place is .Some(server) && server.paragraph == 3
+    assert s.books[0].unmapped_paragraph == 9 && s.flow.rows.anchor.row == 9
+    assert !s.flow.dirty && !s.books[0].text_waiting
+    let .Some(save) = s.net.progress.pending else { assert false; return }
+    assert save.request.item == "e" && save.request.spine == 2 && save.request.paragraph == 9
+    assert save.request.base == 1 && save.request.otherBase == 1
+}
+
+test "a recovered ebook receipt commits the newer passage before switching to Listen" {
+    let s = text_with_audio()
+    let c = ui.Cmds.new<Msg>()
+    s.observe_place()
+    let .Some(first) = s.net.progress.pending.clone() else { assert false; return }
+    first.recovered = true
+    s.net.progress.pending = .Some(move first)
+    s.net.progress.problem = "Retry save"
+    assert s.account_event(.ReadAt { paragraph: 9 }, mut c)
+    s.align_reader()
+    assert s.account_event(.Select { mode: .Listen }, mut c)
+    assert s.net.after_save == .Some(Mode.Listen)
+    assert s.account_event(.RetryPlace, mut c)
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"spine\":2,\"paragraph\":0},\"tied\":false}")
+    s.continue_open()
+    assert s.net.after_save == .Some(Mode.Listen) && !s.books[0].text_waiting
+    assert s.net.progress.pending is .Some(next) && next.request.paragraph == 9 && next.request.base == 1
+}
+
+test "an explicit handoff supersedes a waiting local paragraph" {
+    let s = text_with_audio()
+    s.books[0].unmapped_paragraph = 9
+    s.books[0].text_waiting = true
+    s.flow.dirty = true
+    s.panel = .Details
+    s.net.handoff.choice = .Some(Mode.Listen)
+    s.choose_place(.Listen)
+    assert s.net.progress.pending is .Some(op) && op.request.consent
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":12},\"otherRevision\":1,\"otherPlace\":{\"revision\":1,\"spine\":2,\"paragraph\":3},\"tied\":true}")
+    assert s.books[0].unmapped_paragraph == 3 && !s.books[0].text_waiting && !s.flow.dirty
+    assert s.mode == .Listen && s.panel == .None && s.net.progress.pending.is_none()
+}

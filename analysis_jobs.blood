@@ -1,0 +1,230 @@
+namespace pagehound_desktop
+
+@derive(std.Json)
+struct Analysis {
+    id: str
+    revision: u64
+    state: str
+    progress: u64
+    note: str = ""
+    cause: Option<str> = .None
+    canCancel: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct WorkRow {
+    id: str
+    item: str
+    ebook: str = ""
+    kind: str
+    state: str
+    progress: u64
+    expired: bool = false
+    revision: Option<u64> = .None
+    cause: Option<str> = .None
+}
+
+@derive(std.Json)
+struct ActivityFeed { jobs: Vec<WorkRow> }
+
+@derive(std.Json)
+struct AnalysisChange {
+    id: str = ""
+    kind: str = "analysis"
+    action: str
+    item: str
+    other: str
+    generation: str
+    otherGeneration: str
+    pairRevision: u64
+    job: str = ""
+    base: u64 = 0
+    audienceRevision: Option<u64> = .None
+    otherAudienceRevision: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct AnalysisIntent { op: AnalysisChange, requesting: bool, awaiting: bool = false }
+
+@derive(std.Json)
+struct PriorAnalysisIntent { op: AnalysisChange, requesting: bool }
+
+fn AnalysisIntent.matches(p: AnalysisIntent, data: str) -> bool {
+    std.json.encode(p) == data || (!p.awaiting && std.json.encode(PriorAnalysisIntent { op: p.op.clone(), requesting: p.requesting }) == data)
+}
+
+@derive(std.Json)
+struct JobReceipt { revision: u64, otherRevision: u64, job: str }
+
+struct WorkQueue {
+    rows: Vec<WorkRow> = []
+    feed: bool = false
+    fallback: bool = false
+    feed_error: str = ""
+    check: Vec<str> = []
+    backlog: Vec<str> = []
+    first: Option<Edition> = .None
+    retried: bool = false
+    verified: str = ""
+    selected: Option<WorkRow> = .None
+    origin: str = ""
+    replaced: bool = false
+    error: str = ""
+    consent: Option<AnalysisIntent> = .None
+    pending: Option<AnalysisIntent> = .None
+    path: str = ""
+    stored: str = ""
+    dirty: bool = false
+    problem: str = ""
+    locked: bool = false
+}
+
+fn WorkQueue.free(q: WorkQueue) -> bool {
+    q.pending.is_none() && q.problem.is_empty() && !q.dirty
+}
+
+fn WorkQueue.inspect(mut q: WorkQueue, item: str) {
+    if safe_item(item) && !q.check.contains(item) { q.check.push(item.clone()) }
+}
+
+// Only one feed row at a time can occupy the foreground queue. Leaving
+// Activity drops the remaining rows without losing a write's reconciliation.
+fn WorkQueue.feed_item(mut q: WorkQueue, item: str) {
+    if q.check.is_empty() { q.inspect(item) }
+    else if !q.check.contains(item) && !q.backlog.contains(item) { q.backlog.push(item.clone()) }
+}
+
+fn WorkQueue.advance_feed(mut q: WorkQueue) {
+    if q.check.is_empty() && q.backlog.try_remove(0) is .Some(item) { q.inspect(item) }
+}
+
+fn WorkQueue.leave_feed(mut q: WorkQueue) {
+    q.backlog.clear()
+    q.feed = false
+}
+
+fn WorkQueue.fetch(q: WorkQueue) -> str {
+    if q.first is .Some(audio) { return (audio.pair ?? "").clone() }
+    if q.check.is_empty() { "" } else { q.check[0].clone() }
+}
+
+fn WorkQueue.next(q: WorkQueue) -> Job {
+    if q.pending.is_some() && q.problem.is_empty() && !q.dirty { return .SaveAnalysis }
+    if !q.check.is_empty() { return .CheckAnalysis }
+    if q.feed { return .Jobs }
+    .Idle
+}
+
+fn work_job(job: Job) -> bool { job == .SaveAnalysis || job == .CheckAnalysis || job == .Jobs }
+
+fn running_job(state: str) -> bool {
+    state == "requested" || state == "queued" || state == "running" || state == "stopping" || state == "paused"
+}
+
+fn Book.analysis_pair(b: Book) -> Option<(u64, u64)> {
+    let .Some(j) = b.edition_index(b.audio) else { return .None }
+    let .Some(k) = b.edition_index(b.ebook) else { return .None }
+    let a = b.editions[j]
+    let e = b.editions[k]
+    if a.kind != "audio" || e.kind != "epub" || a.pair != .Some(e.id.clone()) ||
+        e.pair != .Some(a.id.clone()) || !safe_item(a.id) || !safe_item(e.id) ||
+        a.generation.len() != 64 || e.generation.len() != 64 { return .None }
+    .Some((j, k))
+}
+
+fn State.record_index(s: State, item: str) -> Option<u64> {
+    for i in 0..s.books.len() { if s.books[i].audio == item && !item.is_empty() { return .Some(i) } }
+    .None
+}
+
+fn analysis_allowed(a: Account, b: Book, verb: str) -> bool {
+    if verb != "cancel" && !a.analyze && (b.private_count() != 0 || !(verb == "start" || verb == "again")) { return false }
+    let .Some((j, _)) = b.analysis_pair() else { return false }
+    let .Some(job) = b.editions[j].analysis else {
+        return verb == "start"
+    }
+    if !safe_item(job.id) || job.progress > 100 { return false }
+    if verb == "cancel" && !(job.canCancel ?? a.analyze) { return false }
+    match job.state {
+        "requested" => verb == "approve" || verb == "cancel"
+        "running" | "queued" => verb == "pause" || verb == "cancel"
+        "paused" => verb == "resume" || verb == "cancel"
+        "complete" => verb == "again"
+        "canceled" => verb == "start"
+        "failed" => verb == "again" || (verb == "retry" && job.cause != .Some("mismatch"))
+        _ => false
+    }
+}
+
+fn analysis_change(a: Account, b: Book, verb: str) -> Option<AnalysisIntent> {
+    if !analysis_allowed(a, b, verb) { return .None }
+    let .Some((j, k)) = b.analysis_pair() else { return .None }
+    let audio = b.editions[j]
+    let ebook = b.editions[k]
+    let op = AnalysisChange { action: verb.clone(), item: audio.id.clone(), other: ebook.id.clone(),
+        generation: audio.generation.clone(), otherGeneration: ebook.generation.clone(), pairRevision: audio.pairRevision }
+    if a.privateLibrariesV1 {
+        if audio.audienceRevision.is_none() || ebook.audienceRevision.is_none() { return .None }
+        op.audienceRevision = audio.audienceRevision
+        op.otherAudienceRevision = ebook.audienceRevision
+    }
+    if audio.analysis is .Some(job) { op.job = job.id.clone(); op.base = job.revision }
+    let awaiting = audio.analysis is .Some(current) && current.state == "requested"
+    .Some(AnalysisIntent { op: move op, requesting: !a.analyze, awaiting })
+}
+
+// A successful command can change the job or remove it from the viewer's
+// feed. Check the original pair, audience and permission on recovery. Only
+// the server can resolve a job revision against an existing receipt.
+fn AnalysisIntent.bound(intent: AnalysisIntent, s: State) -> bool {
+    let op = intent.op
+    let .Some(i) = s.record_index(op.item) else { return false }
+    let .Some(account) = s.net.account else { return false }
+    let b = s.books[i]
+    let .Some((j, k)) = b.analysis_pair() else { return false }
+    let a = b.editions[j]
+    let e = b.editions[k]
+    if op.kind != "analysis" || (try std.Uuid.parse(op.id)) is .Err || intent.requesting == account.analyze ||
+        (intent.requesting && op.action != "cancel" && (b.private_count() != 0 || !(op.action == "start" || op.action == "again"))) { return false }
+    if op.action == "cancel" {
+        // A lost cancellation can be replayed once the same job is already
+        // canceled. A current refusal can never authorize a new cancellation.
+        if a.analysis is .Some(current) {
+            if current.id == op.job && current.state != "canceled" && !analysis_allowed(account, b, "cancel") { return false }
+        } else if !account.analyze { return false }
+    }
+    if op.job.is_empty() {
+        if op.base != 0 || op.action != "start" { return false }
+    } else if !safe_item(op.job) ||
+        !(op.action == "approve" || op.action == "pause" || op.action == "resume" || op.action == "cancel" ||
+          op.action == "start" || op.action == "again" || op.action == "retry") { return false }
+    if account.privateLibrariesV1 {
+        if op.audienceRevision.is_none() || op.otherAudienceRevision.is_none() ||
+            op.audienceRevision != a.audienceRevision || op.otherAudienceRevision != e.audienceRevision { return false }
+    } else if op.audienceRevision.is_some() || op.otherAudienceRevision.is_some() { return false }
+    op.other == e.id && op.generation == a.generation && op.otherGeneration == e.generation && op.pairRevision == a.pairRevision
+}
+
+fn AnalysisChange.wire(op: AnalysisChange) -> str {
+    let data = std.json.encode(op)
+    if op.audienceRevision.is_some() { return move data }
+    if (try std.text.strip_suffix(data, ",\"audienceRevision\":null,\"otherAudienceRevision\":null}")) is .Ok(prefix) {
+        return "$prefix}"
+    }
+    ""
+}
+
+fn State.work_request(s: State, token: str) -> Option<Request> {
+    let q = s.net.work
+    if s.net.job == .Jobs { return .Some(Request { path: "/v1/activity", token: token.clone() }) }
+    if s.net.job == .CheckAnalysis {
+        let item = q.fetch()
+        if !safe_item(item) { return .None }
+        return .Some(Request { path: "/v1/items/$item", token: token.clone(), limit: 8388608 })
+    }
+    let .Some(intent) = q.pending else { return .None }
+    if q.path.is_empty() || q.next() != .SaveAnalysis || q.stored != std.json.encode(intent) || !intent.bound(s) { return .None }
+    let body = intent.op.wire()
+    if body.is_empty() { return .None }
+    .Some(Request { method: 1, path: "/v1/change", token: token.clone(), body })
+}

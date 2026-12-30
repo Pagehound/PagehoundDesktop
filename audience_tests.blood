@@ -1,0 +1,130 @@
+namespace pagehound_desktop
+
+priv fn mixed_login(mut s: State) -> str {
+    s.settings = .Account
+    s.net.origin = "https://books.example.org/"
+    s.net.username = "reader"
+    s.net.password = "sample"
+    s.begin_login()
+    reply(mut s, 200, empty_page().replace("\"product\":", "\"privateLibrariesV1\":true,\"product\":"))
+    let .Some(login) = s.request_for() else { assert false; return "" }
+    assert login.body.contains("\"capabilities\":[\"privateLibrariesV1\"]")
+    let audience = "\"privateLibrariesV1\":true,\"upload\":true,\"libraries\":[{\"id\":\"home\",\"name\":\"Household\",\"visibility\":\"shared\"},{\"id\":\"mine\",\"name\":\"Private\",\"visibility\":\"private\"}],\"uploadOptions\":{\"enabled\":true,\"defaultPrivate\":true,\"destinations\":[{\"id\":\"mine\",\"name\":\"Private\",\"visibility\":\"private\"}],\"usedBytes\":4,\"quotaBytes\":null}"
+    let page = empty_page().replace("\"libraries\":[]", audience)
+    reply(mut s, 200, page.replace("\"items\":[]", "\"accessToken\":\"first\",\"refreshToken\":\"second\""))
+    assert s.net.job == .Catalog
+    let private_book = Edition { id: "e", libraryId: "mine", visibility: "private", audienceRevision: .Some(2),
+        title: "Secret Letter", author: "Elise", genres: ["Personal"], kind: "epub", pair: .Some("a"),
+        cover: "/v1/covers/e", place: .Some(Place { updated: 80, spine: .Some(1), revision: 2 }) }
+    let shared = Edition { id: "a", libraryId: "home", visibility: "shared", audienceRevision: .Some(0),
+        title: "House Audio", author: "June", genres: ["Mystery"], kind: "audio", pair: .Some("e"),
+        cover: "/v1/covers/a", place: .Some(Place { seconds: 9.0, updated: 12, revision: 2 }) }
+    page.replace("\"items\":[]", "\"items\":${std.json.encode<Vec<Edition>>([private_book, shared])}")
+}
+
+test "library scope projects editions before filtering, indexing, counting and choosing a jacket" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page.replace("\"usedBytes\":4", "\"usedBytes\":38"))
+    assert s.online() && s.books.len() == 1 && s.books[0].private_count() == 1
+    assert s.books[0].matches(.Both) && s.shelf_path(0) == "/v1/covers/e"
+    s.lists = [Collection { name: "Private list", id: "p", items: ["e"] },
+        Collection { name: "Public list", id: "b", items: ["a"], shared: true }]
+    let c = ui.Cmds.new<Msg>()
+    s.net.job = .Cover
+    s.net.image = [1, 2, 3]
+    assert s.account_event(.Scope { value: "shared" }, mut c)
+    assert s.net.image.is_empty() && s.net.job == .Idle && s.projecting()
+    assert s.net.shelf[0].title == "House Audio" && s.shelf_path(0) == "/v1/covers/a"
+    assert s.net.shelf[0].resume == .Listen && s.net.shelf[0].recent == 12
+    s.filter = .MissingText
+    assert directory(s)[0].members == [0]
+    s.browser.query = "secret"
+    assert directory(s)[0].members.is_empty()
+    s.browser.query = ""
+    s.browser.section = .Authors
+    let people = directory(s)
+    assert people.len() == 1 && people[0].name == "June"
+    s.browser.section = .Collections
+    let lists = directory(s)
+    assert lists[0].members.is_empty() && lists[1].members == [0]
+    s.filter = .All
+    s.set_scope("private")
+    assert s.net.shelf[0].matches(.MissingAudio) && s.shelf_path(0) == "/v1/covers/e"
+    assert s.net.shelf[0].resume == .Read && s.books[0].matches(.Both)
+    s.set_scope("id:home")
+    assert s.shelf_path(0) == "/v1/covers/a"
+    s.set_scope("id:missing")
+    assert s.browser.scope == "id:home"
+    s.disconnect("")
+    assert s.net.shelf.is_empty() && s.net.options.is_none() && s.browser.scope.is_empty()
+}
+
+test "a negotiated session refuses missing grants, inconsistent visibility and absent revisions" {
+    for field in ["\"privateLibrariesV1\":true", "\"audienceRevision\":2", "\"visibility\":\"private\"", "\"libraryId\":\"mine\""] {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page.replace(field, "\"unused\":0"))
+        assert !s.online() && s.books.is_empty() && s.net.tokens.accessToken.is_empty()
+    }
+    let legacy = State { books: [] }
+    fake_login(mut legacy)
+    assert !legacy.net.login_body().contains("capabilities")
+    let foreign = Edition { id: "id", visibility: "private", kind: "audio", pair: .None, title: "No", author: "" }
+    reply(mut legacy, 200, empty_page().replace("\"items\":[]", "\"items\":${std.json.encode<Vec<Edition>>([foreign])}"))
+    assert !legacy.online() && legacy.books.is_empty()
+}
+
+test "scope survives author navigation, private reads survive paused uploads and inaccessible editions close" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    let copy = page.replace("\"destinations\":[{\"id\":\"mine\",\"name\":\"Private\",\"visibility\":\"private\"}]", "\"destinations\":[]")
+    reply(mut s, 200, copy)
+    assert s.online() && s.net.private_enabled()
+    s.set_scope("shared")
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    assert s.account_event(.ByAuthor { id: "June" }, mut c)
+    assert s.browser.scope == "shared" && directory(s)[0].name == "June"
+    s.net.job = .CheckDecisions
+    reply(mut s, 404)
+    assert s.books.is_empty() && s.net.shelf.is_empty() && !s.net.catalog_ready
+}
+
+test "identical private and shared editions count once and retain separate library copies" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let e = s.books[0].editions[0].clone()
+    e.pair = .None
+    e.generation = std.text.repeat("d", 64)
+    let other = e.clone()
+    other.id = "public"
+    other.visibility = "shared"
+    other.libraryId = "home"
+    s.books = works(Catalog { items: [other, e] })
+    assert s.books.len() == 2 && directory(s)[0].members == [1]
+    assert directory(s)[0].originals == [0, 1]
+    s.set_scope("shared")
+    assert directory(s)[0].members == [0]
+    s.set_scope("private")
+    assert directory(s)[0].members == [1]
+}
+
+test "missing mounted files keep the shelf only after rechecking access" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.inspect_book(0, ui.Id.none())
+    s.net.job = .Ebook
+    reply(mut s, 404)
+    s.schedule()
+    assert s.net.job == .CheckMedia
+    let data = std.json.encode(s.books[0].editions[0])
+    reply(mut s, 200, data)
+    assert s.net.catalog_ready && !s.net.read_error.is_empty() && s.books.len() == 1
+    s.check_missing("a")
+    s.schedule()
+    reply(mut s, 404)
+    assert !s.net.catalog_ready && s.books.is_empty()
+}

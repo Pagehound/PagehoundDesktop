@@ -1,0 +1,44 @@
+namespace pagehound_desktop
+
+// A visible edition can temporarily be the only one available. Even a zero
+// companion revision asserts that the other edition was part of the edit.
+// Choose this wire shape when assigning a new UUID, then keep it on replay.
+@derive(std.Json)
+struct DirectPlace {
+    id: str
+    kind: str
+    item: str
+    generation: str
+    base: u64
+    pairRevision: u64
+    followRevision: u64
+    spine: u64
+    paragraph: u64
+    seconds: f64
+    finished: bool
+    anchor: Option<WordAnchor>
+}
+
+fn PlaceChange.direct_place(op: PlaceChange) -> bool {
+    op.kind == "place" && op.otherGeneration.is_empty() && op.otherBase == 0 && op.mapId.is_empty() && !op.consent
+}
+
+fn PlaceChange.direct_json(op: PlaceChange) -> str {
+    std.json.encode(DirectPlace { id: op.id.clone(), kind: op.kind.clone(), item: op.item.clone(),
+        generation: op.generation.clone(), base: op.base, pairRevision: op.pairRevision,
+        followRevision: op.followRevision, spine: op.spine, paragraph: op.paragraph, seconds: op.seconds,
+        finished: op.finished, anchor: op.anchor.clone() })
+}
+
+@derive(std.Json)
+struct DirectRating { id: str, kind: str, item: str, generation: str, base: u64, pairRevision: u64, stars: u64 }
+
+fn BookChange.direct_rating(op: BookChange) -> bool {
+    op.kind == "rating" && op.otherGeneration.is_empty() && op.otherBase == 0
+}
+
+fn BookChange.edit_json(op: BookChange, direct: bool) -> str {
+    if !direct || !op.direct_rating() { return std.json.encode(op) }
+    std.json.encode(DirectRating { id: op.id.clone(), kind: op.kind.clone(), item: op.item.clone(),
+        generation: op.generation.clone(), base: op.base, pairRevision: op.pairRevision, stars: op.stars })
+}

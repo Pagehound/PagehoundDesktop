@@ -1,0 +1,181 @@
+namespace pagehound_desktop
+
+// The two rows replace the waveform and clocks in place. The speed button
+// stays put and gets focus back after a choice or Escape.
+fn speed_button(player: ui.Id) -> ui.Id { player.child("transport").child("speed") }
+
+fn speed_option(player: ui.Id, quarters: u64) -> ui.Id {
+    player.child("rates").child(if quarters <= 6 { "low" } else { "high" }).child("rate-$quarters")
+}
+
+priv fn speed_choices(mut v: ui.View<Msg>, p: Player, t: Palette) {
+    let rates = speeds()
+    v.col("rates", ui.Box { h: .Fixed { pt: 88.0 } }) { mut v =>
+        for r in 0..2 {
+            v.row(if r == 0 { "low" } else { "high" }, ui.Box {}) { mut v =>
+                for i in r * 4..r * 4 + 4 {
+                    let quarters = rates[i]
+                    let active = quarters == p.quarters
+                    let style = v.style(ui.Style { radius: 8.0,
+                        bg: .Some(if active { ui.Color.mix_srgb(t.paper, t.accent, 0.14) } else { ui.Color.clear() }),
+                        hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) })
+                    v.row("rate-$quarters", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
+                        let msg = Msg.Speed { quarters }
+                        v.on_click(msg.clone())
+                        v.on_key(.Space, ui.Mods {}, msg.clone())
+                        v.on_key(.Enter, ui.Mods {}, msg)
+                        v.describe_label(speed_label(quarters))
+                        v.describe_radio(active)
+                        v.text("value", speed_label(quarters), v.style(type_style(t.accent, 16.0, ui.FACE_SEMIBOLD)))
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn skip_icon(mut v: ui.View<Msg>, ink: ui.Color, forward: bool) {
+    // Mirror the direction of the arrow, leaving the numeral upright.
+    v.stack("skip", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
+        v.canvas_static("turn", ui.Size.new(36.0, 36.0)) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+            let center = ui.canvas.Pt.new(18.0, 19.0)
+            if forward { c.arc(center, 13.0, -0.88, 4.82, st) }
+            else { c.arc(center, 13.0, -1.68, 4.02, st) }
+            let dx: f32 = if forward { 1.0 } else { -1.0 }
+            let tip = ui.canvas.Pt.new(18.0 + dx * 2.0, 6.0)
+            c.line(tip, ui.canvas.Pt.new(18.0 - dx * 2.0, 2.0), st)
+            c.line(tip, ui.canvas.Pt.new(18.0 - dx * 2.0, 10.0), st)
+        }
+        v.decorative()
+        v.row("number", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("seconds", "15", v.style(type_style(ink, 13.0, ui.FACE_SEMIBOLD)))
+            v.decorative()
+        }
+    }
+}
+
+priv fn play_icon(mut v: ui.View<Msg>, ink: ui.Color, playing: bool, retry: bool) {
+    v.canvas_static("play", ui.Size.new(28.0, 28.0)) { mut c =>
+        if retry {
+            let line = ui.canvas.StrokeStyle { ink, width: 2.6, caps: ui.CAP_ROUND }
+            let tip = ui.canvas.Pt.new(23.0, 9.0)
+            c.arc(ui.canvas.Pt.new(14.0, 14.0), 10.0, 0.18, 5.75, line)
+            c.line(tip, ui.canvas.Pt.new(16.0, 9.0), line)
+            c.line(tip, ui.canvas.Pt.new(23.0, 2.0), line)
+        } else if playing {
+            let bar = ui.canvas.StrokeStyle { ink, width: 5.0 }
+            for x in [9.0f32, 19.0] {
+                c.line(ui.canvas.Pt.new(x, 4.0), ui.canvas.Pt.new(x, 24.0), bar)
+            }
+        } else {
+            c.tri_solid(ui.canvas.Pt.new(7.0, 2.0), ui.canvas.Pt.new(26.0, 14.0), ui.canvas.Pt.new(7.0, 26.0), ink, 0)
+        }
+    }
+    v.decorative()
+}
+
+priv fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: Msg, p: Player, size: f32) {
+    let primary = msg is .Play
+    let bg = if primary { t.primary() } else { t.paper }
+    let fg = if primary { t.paper } else { t.accent }
+    let style = v.style(ui.Style {
+        bg: .Some(bg), radius: if primary { size / 2.0 } else { 10.0 },
+        hover_bg: .Some(ui.Color.mix_srgb(bg, fg, 0.09)),
+        pressed_bg: .Some(ui.Color.mix_srgb(bg, fg, 0.19))
+    })
+    v.row(key, ui.Box { style, w: .Fixed { pt: size }, h: .Fixed { pt: if primary { size } else { 48.0 } },
+        align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        v.on_click(msg.clone())
+        v.on_key(.Space, ui.Mods {}, msg.clone())
+        v.on_key(.Enter, ui.Mods {}, msg.clone())
+        v.describe_label(label)
+        match msg {
+            .Play => play_icon(mut v, fg, p.playing, p.failed && p.failure == .Connection)
+            .Skip { forward } => skip_icon(mut v, fg, forward)
+            .BookmarkTime | .Show { panel: .Marks } => {
+                glyph(mut v, "bookmark", .Bookmark, 26.0, fg)
+                v.decorative()
+            }
+            .SpeedMenu { trigger: _ } => {
+                v.text("rate", speed_label(p.quarters), v.style(type_style(fg, 16.0, ui.FACE_SEMIBOLD)))
+                v.decorative()
+                if size >= 68.0 {
+                    v.canvas_static("arrow", ui.Size.new(10.0, 10.0)) { mut c =>
+                        let st = ui.canvas.StrokeStyle { width: 1.7, ink: fg, caps: ui.CAP_ROUND }
+                        let dy: f32 = if p.speed_menu.is_some() { -2.0 } else { 2.0 }
+                        let tip = ui.canvas.Pt.new(5.0, 5.0 + dy)
+                        c.line(ui.canvas.Pt.new(1.0, 5.0 - dy), tip, st)
+                        c.line(ui.canvas.Pt.new(9.0, 5.0 - dy), tip, st)
+                    }
+                    v.decorative()
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool) {
+    let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
+    if !p.changed_recording() {
+        v.key(.Space, ui.Mods {}, .Play)
+        v.key(.Char { ch: 'p' }, ui.Mods {}, .Play)
+    }
+    v.col("player", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let player = v.scope_id()
+        if p.speed_menu.is_some() {
+            speed_choices(mut v, p, t)
+        } else {
+            v.col("timeline", ui.Box { h: .Fixed { pt: 88.0 }, justify: .Center }) { mut v =>
+                timeline(mut v, b, t, width, mode, !p.changed_recording())
+                v.row("time", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("elapsed", timestamp(b.frame), times)
+                    if p.failed || p.reconnecting || p.buffering {
+                        let status = if p.failed {
+                            match p.failure {
+                                .Connection => "Connection lost"
+                                .Recording => "Recording changed"
+                                .Output => "Playback failed"
+                            }
+                        } else if p.reconnecting { "Reconnecting…" } else { "Buffering…" }
+                        v.text("status", status, v.style(type_style(t.tint(0.82), if width < 340.0 { 13.0 } else { 15.0 }, ui.FACE_MEDIUM)))
+                        v.describe_live_polite()
+                    } else if p.saved is .Some(at) {
+                        let note = !p.saved_mark.is_empty() && b.duration > 0
+                        if !note || width >= 410.0 {
+                            let label = if note { "Saved at ${timestamp(at)}" } else if width < 410.0 { "Saved" } else { "Bookmark saved at ${timestamp(at)}" }
+                            v.text("saved", label, v.style(type_style(t.accent, 14.0, ui.FACE_MEDIUM)))
+                            v.describe_live_polite()
+                        }
+                        if note { action(mut v, t, "Add a note", .AddNote { token: p.notice }) }
+                    }
+                    v.text("remaining", "−${timestamp(b.frames() - b.frame)}", times)
+                }
+            }
+        }
+        let outer: f32 = if width < 324.0 { 56.0 } else { 68.0 }
+        let side: f32 = if mode == .Along || width < 324.0 { 52.0 } else { 64.0 }
+        if p.changed_recording() {
+            v.row("recovery", ui.Box { h: .Fixed { pt: side }, justify: .Center, align: .Center }) { mut v =>
+                if refresh { action(mut v, t, "Refresh library", .Reload, true) }
+                else { v.text("waiting", "Waiting for changes to sync…", times) }
+            }
+            return
+        }
+        v.row("transport", ui.Box { w: .Fixed { pt: std.num.min<f32>(width, 416.0) },
+            justify: .SpaceBetween, align: .Center }) { mut v =>
+            if b.duration > 0 || b.frames() <= TEMPO_LIMIT {
+                transport_button(mut v, t, "speed", "Playback speed, ${speed_label(p.quarters)}", .SpeedMenu { trigger: player }, p, outer)
+            } else {
+                v.text_box("fixed", "1×", .Fixed { pt: outer }, .Hug, times)
+                v.describe_label("Playback speed fixed at 1× for recordings over one minute")
+            }
+            transport_button(mut v, t, "back", "Back 15 seconds", .Skip { forward: false }, p, 48.0)
+            transport_button(mut v, t, "playback", if p.playing { "Pause" } else if p.failed && p.failure == .Connection { "Retry playback" } else { "Play" }, .Play, p, side)
+            transport_button(mut v, t, "forward", "Forward 15 seconds", .Skip { forward: true }, p, 48.0)
+            transport_button(mut v, t, "mark", "Add bookmark", .BookmarkTime, p, outer)
+        }
+    }
+}

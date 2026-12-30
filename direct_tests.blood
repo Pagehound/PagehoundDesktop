@@ -1,0 +1,37 @@
+namespace pagehound_desktop
+
+priv fn no_companion(data: str) -> bool {
+    !data.contains("\"otherBase\"") && !data.contains("\"otherGeneration\"") && !data.contains("\"consent\"")
+}
+
+test "direct observations omit companion fields without changing issued requests" {
+    let op = PlaceChange { id: "same", base: 1, pairRevision: 5, generation: "single", item: "book",
+        seconds: 14.25, followRevision: 4 }
+    let pending = Pending { request: op.clone(), direct: op.direct_place() }
+    assert no_companion(pending.wire()) && pending.wire().contains("\"seconds\":14.25")
+    let back = std.json.decode<Pending>(std.json.encode(pending))?
+    assert back.wire() == pending.wire()
+    pending.intent = .Some(PlaceIntent { verb: "reset", reset: true })
+    assert no_companion(pending.wire()) && pending.wire().contains("\"reset\":true")
+    let old = std.json.decode<Pending>("{\"request\":${std.json.encode(op)}}")?
+    assert old.wire() == op.wire() && old.wire().contains("\"otherBase\":0")
+    op.otherGeneration = "visible"
+    assert !op.direct_place()
+    let both = Pending { request: op.clone(), direct: true }
+    assert both.wire() == op.wire() && both.wire().contains("\"otherGeneration\":\"visible\"")
+    op.otherGeneration = ""
+    op.consent = true
+    assert !op.direct_place()
+}
+
+test "direct ratings preserve pair revision and old two-sided replay bodies" {
+    let op = BookChange { id: "same", kind: "rating", base: 2, pairRevision: 7, generation: "e", item: "book", stars: 3 }
+    let text = op.edit_json(op.direct_rating())
+    assert no_companion(text) && text.contains("\"pairRevision\":7") && text.contains("\"stars\":3")
+    assert op.edit_json(false) == std.json.encode(op)
+    op.otherGeneration = "visible"
+    assert !op.direct_rating() && op.edit_json(true) == std.json.encode(op)
+    op.otherGeneration = ""
+    op.otherBase = 3
+    assert !op.direct_rating()
+}

@@ -1,4 +1,6 @@
 namespace pagehound_desktop
+const PAGE_SIZE: u64 = 24
+
 
 @derive(Copy, Eq)
 enum Section { Books, Authors, Series, Genres, Collections }
@@ -10,6 +12,8 @@ enum Status { Any, New, Active, Finished }
 enum Sort { Default, Title, Author, Rating, Added, Recent }
 
 struct Browser {
+    scope: str = ""
+    offset: u64 = 0
     section: Section = .Books
     group: str = ""
     query: str = ""
@@ -23,6 +27,7 @@ struct Group {
     id: str
     name: str
     members: Vec<u64> = []
+    originals: Vec<u64> = []
     shared: bool = false
 }
 
@@ -50,7 +55,15 @@ fn identity(id: str, name: str) -> str {
 }
 
 fn Place.active(p: Place) -> bool {
-    !p.finished && (p.seconds > 0.0 || p.paragraph > 0 || (p.spine ?? 0) > 0)
+    if p.finished { return false }
+    if p.anchor is .Some(a) {
+        if a.reset { return false }
+        if (a.word ?? 0) > 0 { return true }
+        for value in [a.fraction, a.total] {
+            if value is .Some(n) && n > 0.0 && n <= 1.0 { return true }
+        }
+    }
+    p.seconds > 0.0 || p.paragraph > 0 || (p.spine ?? 0) > 0
 }
 
 // Index once. Keep linked audio-only metadata and both edition IDs on a pair.
@@ -66,6 +79,7 @@ fn Book.index_metadata(mut b: Book) {
     }
     let added: u64 = 0
     let recent: u64 = 0
+    let last_place: u64 = 0
     let resume = Mode.Read
     let finished = false
     let started = false
@@ -80,29 +94,28 @@ fn Book.index_metadata(mut b: Book) {
         for name in ed.tags { fields.push(name.clone()) }
         added = std.num.max(added, ed.added)
         if ed.place is .Some(p) {
-            if p.finished { finished = true }
-            else if p.active() {
-                if !started || p.updated > recent {
-                    recent = p.updated
+            recent = std.num.max(recent, p.updated)
+            if p.finished || p.active() {
+                if (!finished && !started) || p.updated > last_place {
+                    last_place = p.updated
                     resume = if ed.kind == "audio" { .Listen } else { .Read }
                 }
-                started = true
+                if p.finished { finished = true } else { started = true }
             }
-            if !started { recent = std.num.max(recent, p.updated) }
         }
     }
     b.added = added
     b.recent = recent
     b.resume = resume
     b.finished = finished
-    b.started = started
+    b.started = started && !finished
     b.search = std.text.lower(std.text.join(fields, "\n"))
 }
 
 fn Book.matches_status(b: Book, status: Status) -> bool {
     match status {
         .Any => true
-        .Active => b.started
+        .Active => b.started && !b.finished
         .Finished => b.finished
         .New => !b.started && !b.finished
     }
@@ -134,6 +147,11 @@ fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, i
 
 // Indices always address the original shelf, never the order on screen.
 fn directory(s: State) -> Vec<Group> {
+    if s.projecting() { return groups_for(s, s.net.shelf) }
+    groups_for(s, s.books)
+}
+
+priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
     let groups: Vec<Group> = []
     let ids = Map.new<str, u64>()
     let section = s.browser.section
@@ -144,8 +162,9 @@ fn directory(s: State) -> Vec<Group> {
             groups.push(Group { id: c.id.clone(), name: c.name.clone(), shared: c.shared })
         }
     }
-    for i in 0..s.books.len() {
-        let b = s.books[i]
+    for i in 0..books.len() {
+        let b = books[i]
+        if !s.browser.scope.is_empty() && b.editions.is_empty() { continue }
         if !b.matches(s.filter) || !b.matches_status(s.browser.status) || !b.includes(needle, s.lists) { continue }
         if section == .Books { groups[0].members.push(i) }
         else if section == .Collections {
@@ -168,11 +187,14 @@ fn directory(s: State) -> Vec<Group> {
         for j in 0..groups.len() {
             if !groups[j].shared { continue }
             groups[j].members.sort_by { a, b =>
-                let x = s.lists[j].rank(s.books[a]) ?? std.u64.MAX
-                let y = s.lists[j].rank(s.books[b]) ?? std.u64.MAX
+                let x = s.lists[j].rank(books[a]) ?? std.u64.MAX
+                let y = s.lists[j].rank(books[b]) ?? std.u64.MAX
                 if x < y { .Less } else if x > y { .Greater } else { .Equal }
             }
         }
+    }
+    if s.browser.scope.is_empty() && s.net.private_enabled() {
+        for g in mut groups { g.collapse_copies(books) }
     }
     if section != .Books {
         groups.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
@@ -181,12 +203,17 @@ fn directory(s: State) -> Vec<Group> {
 }
 
 fn sorted_books(s: State, g: Group) -> Vec<u64> {
+    if s.projecting() { return sorted_for(s, g, s.net.shelf) }
+    sorted_for(s, g, s.books)
+}
+
+priv fn sorted_for(s: State, g: Group, books: Vec<Book>) -> Vec<u64> {
     let result = g.members.clone()
     let order = s.browser.order
     if order == .Default && g.shared { return move result }
     result.sort_by { a, b =>
-        let x = s.books[a]
-        let y = s.books[b]
+        let x = books[a]
+        let y = books[b]
         if order == .Default && s.browser.section == .Series {
             let left = x.series_number(g.id)
             let right = y.series_number(g.id)

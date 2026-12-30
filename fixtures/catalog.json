@@ -84,6 +84,12 @@
             "number": "1"
           }
         ],
+        "chapters": [
+          {"start": 0.0, "title": "The brass key", "end": 8.22},
+          {"start": 8.22, "title": "The keeper", "end": 15.475},
+          {"start": 15.475, "title": "A line of lamps", "end": 23.05},
+          {"start": 23.05, "title": "The road home", "end": 29.215}
+        ],
         "narrators": [
           "Flite"
         ],
@@ -170,6 +176,12 @@
             "number": "4"
           }
         ],
+        "chapters": [
+          {"start": 0.0, "title": "The last train", "end": 8.38},
+          {"start": 8.38, "title": "A single note", "end": 17.185},
+          {"start": 17.185, "title": "At the summit", "end": 24.47},
+          {"start": 24.47, "title": "Across the valley", "end": 30.1}
+        ],
         "narrators": [
           "Flite"
         ],
@@ -189,6 +201,11 @@
         ],
         "genres": [
           "Fiction"
+        ],
+        "chapters": [
+          {"start": 0.0, "title": "Under glass", "end": 8.155},
+          {"start": 8.155, "title": "A ticket to the coast", "end": 14.5},
+          {"start": 14.5, "title": "The garden", "end": 21.855}
         ],
         "narrators": [
           "Flite"

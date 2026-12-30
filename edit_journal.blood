@@ -1,0 +1,118 @@
+namespace pagehound_desktop
+
+// Private note text lives in memory only. After a restart the catalog
+// supplies the server copy. Never turn a redacted note into an empty edit.
+@derive(std.Json)
+struct EditRecord {
+    direct: bool = false
+    id: str
+    kind: str
+    item: str
+    request: Option<BookChange> = .None
+    later: Option<u64> = .None
+}
+
+fn BookEdits.record(e: BookEdits) -> str {
+    let .Some(op) = e.pending else { return "" }
+    let record = EditRecord { direct: e.direct, id: op.id.clone(), kind: op.kind.clone(), item: op.item.clone() }
+    if op.label.is_empty() && op.kind != "bookmarkNote" {
+        record.request = .Some(op.clone())
+        record.later = e.later
+    }
+    std.json.encode(record)
+}
+
+fn BookEdits.write_record(mut e: BookEdits) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if e.path.is_empty() || e.changed { return false }
+    let .Ok(lock) = try std.sys.Fs.try_lock_path("${e.path}.lock") else { return false }
+    let .Some(held) = move lock else { return false }
+    defer held.release()
+    if read_journal(e.path) != .Some(e.stored.clone()) {
+        e.changed = true
+        e.problem = "Another window changed the pending edit. Refresh this library."
+        return false
+    }
+    if e.pending is .Some(p) && p.id.is_empty() {
+        let .Ok(id) = try std.Uuid.v4() else { return false }
+        let copy = p.clone()
+        copy.id = id.text()
+        e.direct = copy.direct_rating()
+        e.pending = .Some(move copy)
+    }
+    let text = e.record()
+    let .Ok(_) = try std.sys.Fs.write_atomic(e.path, std.bytes.of_str(text)) else { return false }
+    e.dirty = false
+    e.stored = move text
+    true
+}
+
+priv fn State.can_retry_edit(s: State, op: BookChange) -> bool {
+    let .Some((i, j)) = s.affected(op) else { return false }
+    let ed = s.books[i].editions[j]
+    if (try std.Uuid.parse(op.id)) is .Err || !op.label.is_empty() { return false }
+    if op.kind == "rating" { return op.stars <= 5 }
+    if op.kind == "follow" { return ed.pair.is_some() && (op.mode == "ask" || op.mode == "apart" || op.mode == "together") }
+    if op.kind == "bookmark" {
+        if !op.bookmark.is_empty() { return false }
+        if ed.kind == "audio" {
+            return op.anchor.is_none() && std.f64.is_finite(op.seconds) && op.seconds >= 0.0 &&
+                to_frame(op.seconds) <= s.recording(s.books[i]) && op.seconds <= 31536000.0
+        }
+        if op.anchor is .Some(a) && (a.generation != op.generation || a.version != 1 || a.word >= 800000) { return false }
+        let .Some(account) = s.net.account else { return false }
+        return account.download && ed.kind == "epub" && op.spine < 50000 && op.paragraph <= 100000
+    }
+    if !safe_item(op.bookmark) { return false }
+    if s.net.notes() { return op.kind == "removeBookmark" || op.kind == "restoreBookmark" }
+    op.kind == "unbookmark"
+}
+
+priv fn State.recover_edit(mut s: State, text: str) {
+    s.net.edits.problem = "A pending edit no longer matches this library. Check the server copy."
+    s.net.edits.reviewed = true
+    let .Ok(row) = try std.json.decode<EditRecord>(text) else { return }
+    if row.request is .Some(op) {
+        if row.kind != op.kind || op.id != row.id || op.item != row.item || !s.can_retry_edit(op) { return }
+        if row.later is .Some(stars) && (op.kind != "rating" || stars > 5) { return }
+        // The original request may have reached the server before a
+        // restart. Reuse its ID, and never mint a replacement on conflict.
+        s.net.edits.direct = row.direct
+        s.net.edits.rebased = true
+        s.net.edits.pending = .Some(op.clone())
+        s.net.edits.later = row.later
+        s.net.edits.reviewed = false
+        s.net.edits.problem = "An edit wasn’t confirmed before Pagehound closed. Retry it or check the server."
+        return
+    }
+    for b in s.books {
+        let .Some(j) = b.edition_index(row.item) else { continue }
+        if row.kind == "bookmark" {
+            for mark in b.editions[j].bookmarks {
+                if mark.id == row.id { s.net.edits.done(); return }
+            }
+        }
+        s.net.edits.problem = "Check your bookmarks in “${b.title}”. A private note wasn’t confirmed before Pagehound closed."
+        return
+    }
+}
+
+fn State.prepare_edits(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !s.online() || !s.net.catalog_ready { return }
+    if s.net.progress.path.is_empty() {
+        if s.net.edits.dirty { s.net.edits.problem = "Can’t record the edit until the Pagehound data folder is available." }
+        return
+    }
+    if s.net.edits.path.is_empty() {
+        let path = "${s.net.progress.path}.book"
+        let .Some(data) = read_journal(path) else {
+            s.net.edits.problem = "Can’t read the pending edit. Check the Pagehound data folder."
+            return
+        }
+        s.net.edits.path = move path
+        s.net.edits.stored = data.clone()
+        if !data.is_empty() { s.recover_edit(data) }
+    }
+    if s.net.edits.dirty && s.net.edits.problem.is_empty() && !s.net.edits.write_record() && !s.net.edits.changed {
+        s.net.edits.problem = "Can’t save the edit on this device. Check disk space and try again."
+    }
+}

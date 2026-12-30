@@ -1,0 +1,90 @@
+#!/bin/sh
+# Linux only. Never start or modify a server in the sibling source tree.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+server=${1:-"$root/../Pagehound/target/release/pagehound-server"}
+server=$(realpath "$server")
+test -x "$server"
+dir=$(mktemp -d "$root/.blood/https.XXXXXXXX")
+pid=
+cleanup() {
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+umask 077
+mkdir "$dir/books" "$dir/empty" "$dir/match"
+cp fixtures/mail.epub "$dir/match/mail.epub"
+ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 46 -b:a 128k \
+    -metadata title="Night Mail" -metadata artist="Ellis North" "$dir/match/night.mp3"
+python3 - "$dir" <<'PY'
+import pathlib, sys, zipfile
+folder = pathlib.Path(sys.argv[1]) / 'books'
+with zipfile.ZipFile('fixtures/mail.epub') as source:
+    for i in range(54):
+        with zipfile.ZipFile(folder / f'{i}.epub', 'w') as out:
+            for name in source.namelist():
+                data = source.read(name)
+                if name == 'package.opf':
+                    data = data.replace(b'</dc:title>', f' {i}</dc:title>'.encode())
+                    data = data.replace(b'</dc:identifier>', f'-{i}</dc:identifier>'.encode())
+                    data = data.replace(b'</manifest>', b'<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>')
+                    for section in (2, 3):
+                        key = f'part{section}'
+                        manifest = f'<item id="{key}" href="{key}.xhtml" media-type="application/xhtml+xml"/>'
+                        data = data.replace(b'</manifest>', manifest.encode() + b'</manifest>')
+                        data = data.replace(b'</spine>', f'<itemref idref="{key}"/></spine>'.encode())
+                        body = f'<h1>Station {section}</h1><p>The lantern is lit.</p><p>The last letter arrives.</p>'
+                        out.writestr(key + '.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + body + '</body></html>')
+                out.writestr(name, data)
+            out.write('fixtures/mail.png', 'cover.png')
+PY
+mkdir "$dir/books/recording" "$dir/vbr"
+# No Xing header. The first frames of silence are a poor bitrate estimate.
+for part in 1 2; do
+    ffmpeg -v error -f lavfi -i "aevalsrc=if(lt(t\,0.18)\,0\,0.05*(random(0)-0.5)):s=44100" \
+        -t 1.3 -q:a 4 -write_xing 0 -metadata artist=Test -metadata album=Variable \
+        -metadata title="Track $part" -metadata track="$part/2" "$dir/vbr/$part.mp3"
+done
+for part in 1 2; do
+    ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 20 -b:a 256k \
+        -metadata artist=Fixture -metadata album=Crossings -metadata title="Part $part" -metadata track="$part/2" \
+        "$dir/books/recording/$part.mp3"
+done
+ffmpeg -v error -f lavfi -i anoisesrc=amplitude=0.02:sample_rate=44100:seed=42 -t 32 -c:a aac -b:a 160k \
+    -metadata title="Harbor" -metadata artist=Fixture -f mp4 "$dir/books/harbor.m4b"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext subjectAltName=DNS:localhost -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+pagehound() { LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" "$@"; }
+pagehound init
+pagehound library-add Books "$dir/books"
+pagehound library-add Variable "$dir/vbr"
+printf '%s\n' sample-local-127 | pagehound user-add variable --library Variable
+pagehound library-add Match "$dir/match"
+printf '%s\n' sample-local-127 | pagehound user-add matched --library Match --download
+pagehound promote-admin matched
+printf '%s\n' sample-local-127 | pagehound user-add finisher --library Match --download
+printf '%s\n' sample-local-127 | pagehound user-add freshmarks --library Match --download
+printf '%s\n' sample-local-127 | pagehound user-add decisions --library Match --download
+pagehound library-add Empty "$dir/empty"
+printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --download
+printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
+printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
+pagehound scan
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
+    --cert "$dir/cert.pem" --key "$dir/key.pem" >"$dir/server.log" 2>&1 &
+pid=$!
+curl -fs --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --cacert "$dir/cert.pem" \
+    "https://localhost:$port/v1/info" > /dev/null
+kill -0 "$pid"
+python3 tools/seed-map "$dir" "$port"
+export XDG_DATA_HOME="$dir/storage"
+export PAGEHOUND_TEST_PORT="$port"
+export BLOOD_NO_VERDICT_CACHE=1
+PAGEHOUND_TEST_REJECT=yes tools/blood-linux test -k 'disposable Pagehound HTTPS server'
+unset PAGEHOUND_TEST_REJECT
+python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound HTTPS server' \
+    --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180'

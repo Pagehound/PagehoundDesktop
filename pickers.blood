@@ -1,0 +1,249 @@
+namespace pagehound_desktop
+
+priv fn picker_title(kind: Picker) -> str { if kind == .Theme { "Theme" } else { "Style" } }
+
+priv fn activate(mut v: ui.View<Msg>, msg: Msg, name: str) {
+    v.on_click(msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+    v.describe_label(name)
+}
+
+fn settings_look(mut v: ui.View<Msg>, a: Appearance, t: Palette, width: f32) {
+    let theme = if a.theme.is_empty() { "Server default" } else { a.sample(a.theme, false).name }
+    if a.night != "same" && a.night != a.theme {
+        let other = if a.night.is_empty() { "Server default" } else { a.sample(a.night, true).name }
+        theme = "$theme / $other"
+    }
+    for kind in [Picker.Theme, .Style] {
+        let label = picker_title(kind)
+        let text = if kind == .Theme { theme.clone() } else { style_name(a.mode) }
+        let row = row_target(mut v, t)
+        row.min_h = 48.0
+        row.gap = 12.0
+        v.row(label, row) { mut v =>
+            activate(mut v, .Pick { kind, trigger: v.scope_id() }, "$label, $text")
+            glyph(mut v, "icon", if kind == .Theme { .Appearance } else { .Style }, 22.0, t.accent)
+            v.decorative()
+            v.text("label", label, v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+            v.decorative()
+            let value = type_style(t.tint(0.76), if width < 400.0 { 14.0 } else { 16.0 })
+            value.text_align = .Some(.Right)
+            v.text_box("value", text, .Fill, .Hug, v.style(value))
+            v.decorative()
+            v.text("open", "›", v.style(type_style(t.accent, 22.0)))
+            v.decorative()
+        }
+    }
+}
+
+priv fn option_row(mut v: ui.View<Msg>, t: Palette, selected: bool, pad: f32) -> ui.Box {
+    let fill = ui.Color.mix_srgb(t.paper, t.accent, 0.09)
+    let edge = if selected { t.accent } else { t.line(0.18) }
+    ui.Box { min_h: 48.0, pad: ui.Insets.xy(pad, 8.0), gap: 12.0, align: .Center,
+        style: v.style(ui.Style { radius: 10.0, border: .Some(edge), border_w: if selected { 1.8 } else { 1.0 },
+            bg: .Some(if selected { fill } else { t.paper }), hover_bg: .Some(t.tint(0.07)),
+            pressed_bg: .Some(t.tint(0.18)), pressed_border: .Some(t.accent) }) }
+}
+
+priv fn selected_mark(mut v: ui.View<Msg>, t: Palette, selected: bool) {
+    glyph(mut v, "selected", .Tick, 20.0, if selected { t.accent } else { ui.Color.clear() })
+    v.decorative()
+}
+
+priv fn style_disk(mut v: ui.View<Msg>, mode: str) {
+    let light = ui.Color.from_rgb(0xfcfbf8, 1.0)
+    let dark = ui.Color.from_rgb(0x272722, 1.0)
+    v.canvas_static("icon", ui.Size.new(36.0, 36.0)) { mut c =>
+        let center = ui.canvas.Pt.new(18.0, 18.0)
+        let prev = ui.canvas.Pt.new(35.0, 18.0)
+        for i in 1..=64 {
+            let a = i.to_f32() * 6.2831853 / 64.0
+            let next = ui.canvas.Pt.new(18.0 + 17.0 * std.f32.cos(a), 18.0 + 17.0 * std.f32.sin(a))
+            let ink = match mode {
+                "light" => light
+                "dark" => dark
+                "contrast" => ui.Color.from_rgb(if i > 16 && i <= 48 { 0 } else { 0xffffff }, 1.0)
+                "day" => ui.Color.from_rgb(if i <= 32 { 0xf8ba72 } else { 0x354660 }, 1.0)
+                _ => if i > 18 && i <= 50 { light } else { dark }
+            }
+            c.tri_solid(center, prev, next, ink, 0)
+            prev = next
+        }
+        c.arc(center, 17.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x888888, 0.55) })
+    }
+    v.decorative()
+}
+
+priv fn style_options(mut v: ui.View<Msg>, p: Preview, device: Device, t: Palette, compact: bool) {
+    for mode in style_modes() {
+        let selected = p.mode == mode
+        let label = style_name(mode)
+        let hint = match mode {
+            "light" => "Always use the light style"
+            "dark" => "Always use the dark style"
+            "day" => "Light at sunrise, dark at sunset"
+            "contrast" => "Black text on white, regardless of theme"
+            _ => "Follow this device"
+        }
+        let row = option_row(mut v, t, selected, 16.0)
+        if compact { row.pad = ui.Insets.xy(12.0, 4.0); row.min_h = 44.0 }
+        v.row(mode, row) { mut v =>
+            activate(mut v, .ChooseStyle { mode: mode.clone() }, "$label, $hint")
+            v.describe_radio(selected)
+            style_disk(mut v, mode)
+            v.col("copy", ui.Box { gap: 4.0, align: .Start }) { mut v =>
+                v.text_box("title", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                v.decorative()
+                if !compact {
+                    v.text_box("hint", hint, .Fill, .Hug, v.style(type_style(t.tint(0.76), 14.0)))
+                    v.decorative()
+                }
+            }
+            selected_mark(mut v, t, selected)
+        }
+    }
+    if p.mode == "day" {
+        v.text_box("sunrise", device.estimate, .Fill, .Hug, v.style(type_style(t.tint(0.8), 14.0)))
+        v.describe_live_polite()
+    }
+}
+
+priv fn theme_page(mut v: ui.View<Msg>, sample: Sample, dark: bool, width: f32, brief: bool) {
+    let t = sample.colors
+    let compact = width < 560.0
+    let side = if dark { "Dark" } else { "Light" }
+    let label = v.style(type_style(t.ink, 14.0, ui.FACE_SEMIBOLD))
+    let small = v.style(type_style(t.ink, if width < 390.0 { 11.0 } else { 13.0 }))
+    v.col(side, ui.Box { gap: 8.0, pad: ui.Insets.all(if brief { 6.0 } else if compact { 12.0 } else { 20.0 }),
+        style: v.style(ui.Style { bg: .Some(t.paper), border_w: 1.0, border: .Some(t.tint(0.2)), radius: 12.0 }) }) { mut v =>
+        v.row("side", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("label", side, label)
+            if sample.generated { v.text("generated", "Generated", small) }
+        }
+        if brief { return }
+        v.text_box("name", sample.name, .Fill, .Hug, v.style(type_style(t.ink, if compact { 18.0 } else { 24.0 }, ui.FACE_USER)))
+        if !compact {
+            v.text_box("passage", "The last light faded over the hills.", .Fill, .Hug,
+                v.style(type_style(t.ink, 16.0, ui.FACE_USER + 1)))
+        }
+        v.text_box("accent", "Continue reading", .Fill, .Hug, v.style(type_style(t.accent, if width < 340.0 { 12.0 } else { 14.0 }, ui.FACE_SEMIBOLD)))
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, t: Palette, dark: bool) {
+    v.col(if dark { "dark" } else { "light" }, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 36.0 },
+        align: .Center, justify: .Center, style: v.style(ui.Style {
+            bg: .Some(t.paper), border: .Some(t.tint(0.25)), border_w: 1.0, radius: 5.0 }) }) { mut v =>
+        v.text("type", "Aa", v.style(type_style(t.ink, 16.0, ui.FACE_USER)))
+        v.decorative()
+    }
+}
+
+priv fn theme_list(mut v: ui.View<Msg>, a: Appearance, p: Preview, t: Palette, dark: bool, width: f32, brief: bool) {
+    let split = p.night != "same"
+    let current = if dark { p.night.clone() } else { p.theme.clone() }
+    let side = if !split { "Theme" } else if dark { "Dark theme" } else { "Light theme" }
+    let ids: Vec<str> = ["", "paper"]
+    for theme in a.themes {
+        if theme.id != "same" && !ids.contains(theme.id) { ids.push(theme.id.clone()) }
+    }
+    let cols: u64 = if !split && width >= 600.0 { 2 } else { 1 }
+    v.col(if dark { "night" } else { "main" }, ui.Box { gap: 8.0 }) { mut v =>
+        if split && !brief {
+            v.text("label", side, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+        }
+        for row in 0..((ids.len() + cols - 1) / cols) {
+            v.row_ix(row, ui.Box { gap: 12.0 }) { mut v =>
+                for i in row * cols..(row + 1) * cols {
+                    if i >= ids.len() { v.space(); continue }
+                    let id = ids[i]
+                    let name = if id.is_empty() { "Follow server default" } else { a.sample(id, dark).name }
+                    let selected = id == current
+                    let row = option_row(mut v, t, selected, if width < 400.0 { 8.0 } else { 12.0 })
+                    if brief { row.pad = ui.Insets.xy(8.0, 4.0); row.min_h = 44.0; row.gap = 8.0 }
+                    v.row_ix(i, row) { mut v =>
+                        activate(mut v, .ChooseTheme { id: id.clone(), dark }, "$side, $name")
+                        v.describe_radio(selected)
+                        if !split || width >= 540.0 {
+                            v.row("colors", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                                if !split || !dark { swatch(mut v, a.sample(id, false).colors, false) }
+                                if !split || dark { swatch(mut v, a.sample(id, true).colors, true) }
+                            }
+                        }
+                        v.text_box("name", name, .Fill, .Hug, v.style(type_style(t.ink, if width < 420.0 { 14.0 } else { 16.0 })))
+                        v.decorative()
+                        selected_mark(mut v, t, selected)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn theme_options(mut v: ui.View<Msg>, a: Appearance, p: Preview, t: Palette, width: f32, brief: bool) {
+    let split = p.night != "same"
+    let gap: f32 = if width < 480.0 { 8.0 } else { 16.0 }
+    v.row("pages", ui.Box { gap }) { mut v =>
+        theme_page(mut v, a.sample(p.theme, false), false, width, brief)
+        theme_page(mut v, a.sample(if split { p.night.clone() } else { p.theme.clone() }, true), true, width, brief)
+    }
+    setting_toggle(mut v, t, "split", "Choose separate light and dark themes", .Split, split)
+    v.row("lists", ui.Box { gap }) { mut v =>
+        theme_list(mut v, a, p, t, false, width, brief)
+        if split { theme_list(mut v, a, p, t, true, width, brief) }
+    }
+    if p.mode == "contrast" {
+        v.text_box("contrast", "High contrast is on. Switch Style to see these colors in the library.",
+            .Fill, .Hug, v.style(type_style(t.ink, 15.0)))
+    }
+}
+
+fn appearance_dialog(mut v: ui.View<Msg>, s: State, t: Palette, p: Preview) {
+    let theme = p.kind == .Theme
+    let title = picker_title(p.kind)
+    let pad: f32 = if v.width() < 520.0 { 12.0 } else { 24.0 }
+    let width = std.num.min<f32>(v.width() - 24.0, if theme { 752.0 } else { 528.0 })
+    let split = p.night != "same"
+    let ideal: f32 = if !theme { if width < 460.0 { 624.0 } else { 548.0 } } else if split || width - pad * 2.0 < 600.0 { 592.0 } else { 504.0 }
+    let height = std.num.min<f32>(v.height() - 24.0, ideal + (if theme && p.mode == "contrast" { 36.0 } else { 0.0 }))
+    // Tab only visits visible rows in a Blood scroll view. Give the choices
+    // priority over the full preview and descriptions in a short window.
+    let brief = height < ideal
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0, 0.42)) })
+    let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.paper), radius: 16.0,
+        border: .Some(t.line(0.15)), border_w: 1.0, shadow_blur: 32.0, shadow_alpha: 0.16, shadow_dy: 8.0 })
+    v.stack("look", ui.Box { h: .Fill, style: backdrop }) { mut v =>
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.FinishLook { apply: false })
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("sheet", ui.Box { style: sheet, w: .Fixed { pt: width }, h: .Fixed { pt: height },
+                pad: ui.Insets.all(pad), gap: 12.0 }) { mut v =>
+                v.describe_dialog()
+                v.describe_label(title)
+                v.key(.Escape, ui.Mods {}, .FinishLook { apply: false })
+                v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
+                v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("heading", title, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+                    v.describe_heading()
+                    v.row("close", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center,
+                        justify: .Center, style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) }) }) { mut v =>
+                        activate(mut v, .FinishLook { apply: false }, "Close")
+                        glyph(mut v, "icon", .Close, 22.0, t.ink)
+                        v.decorative()
+                    }
+                }
+                v.scroll("options", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                    if theme { theme_options(mut v, s.appearance, p, t, width - pad * 2.0, brief) }
+                    else { style_options(mut v, p, s.device, t, brief) }
+                }
+                v.row("end", ui.Box { gap: 12.0, justify: .End, align: .Center }) { mut v =>
+                    action(mut v, t, "Cancel", .FinishLook { apply: false })
+                    action(mut v, t, if theme { "Apply theme" } else { "Apply style" }, .FinishLook { apply: true }, true)
+                }
+            }
+        }
+    }
+}

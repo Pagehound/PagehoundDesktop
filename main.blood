@@ -6,15 +6,87 @@ enum Mode { Read, Listen, Along }
 @derive(Copy, Eq)
 enum Filter { All, Ebooks, Audio, Both, MissingAudio, MissingText }
 
-@derive(Eq)
 enum Msg {
-    Open { index: u64 }
+    Upload
+    PickFiles
+    ChangeDestination
+    ExpandTracks
+    Destination { id: str }
+    UploadTitle { text: str }
+    UploadAuthor { text: str }
+    SendFiles
+    ReviewFiles
+    ConfirmUpload { action: str }
+    RetryTransfer
+    BackTransfer
+    CancelTransfer
+    Existing { item: str }
+    ManageAccess { item: str }
+    ShareSeries { series: str }
+    ShareAction { action: str }
+    ConfirmShare
+    Address { text: str }
+    Username { text: str }
+    Password { change: ui.FieldChange }
+    ReadBook
+    ListenBook
+    AlongBook
+    StartAt { source: Mode }
+    KeepPlace
+    BrowseText { row: u64 }
+    Rejoin
+    Follow { mode: str }
+    SwitchDefault { mode: str }
+    HighlightDefault
+    FinishDefault
+    SaveDefaults
+    ReviewDefaults { keep: bool }
+    RecheckSettings
+    LeaveDefaults { discard: bool }
+    AskRevoke
+    CancelRevoke
+    RevokeOthers { revision: str, sessions: str }
+    PollWork
+    RefreshJobs
+    OpenJob { id: str }
+    ManageJob { action: str, job: str, base: u64 }
+    ConfirmJob
+    CancelJob
+    RetryJob
+    DiscardJob
+    RetryCollection
+    DiscardCollection
+    RetryEdit
+    CheckEdit
+    DiscardEdit
+    UndoMark { item: str }
+    RetryPlace
+    UseServer
+    MoreOptions
+    ManageEdition { value: Filter }
+    PreviewAction { item: str, verb: str }
+    ConfirmAction
+    CancelAction
+    SignIn
+    SignOut
+    Reload
+    Poll
+    ReviewLook
+    DiscardLook
+    DismissNotice
+    RefreshAccount
+    Scope { value: str }
+    BrowsePage { offset: u64 }
+    Inspect { index: u64, trigger: ui.Id }
+    ByAuthor { id: str }
+    Synopsis
     Shelf
     Select { mode: Mode }
     FilterBy { value: Filter }
     ReadAt { paragraph: u64 }
     Navigate { section: Section }
     Group { id: str }
+    SearchFocus { id: ui.Id }
     Query { text: str }
     Filters
     Progress { value: Status }
@@ -31,17 +103,31 @@ enum Msg {
     Save
     Cancel
     Jump { index: u64 }
+    ReaderTab { tab: ReadingTab }
+    SearchBook { whole: bool }
+    ScrollText { points: f32 }
+    FinishText
     Find { query: str }
+    FindPage { start: u64 }
     Passage { paragraph: u64 }
     Resize { larger: bool }
     Typeface { serif: bool }
     Marker
     Settings { screen: Settings }
-    ChooseTheme { index: u64 }
     OpenPolicy
-    Light { dark: bool }
-    ToggleTheme
+    Pick { kind: Picker, trigger: ui.Id }
+    Split
+    ChooseTheme { id: str, dark: bool }
+    ChooseStyle { mode: str }
+    FinishLook { apply: bool }
+    RefreshLook
     Play
+    Skip { forward: bool }
+    SpeedMenu { trigger: ui.Id }
+    Speed { quarters: u64 }
+    BookmarkTime
+    AddNote { token: u64 }
+    ClearNotice { token: u64 }
     Seek { frame: u64 }
     Scrub { kind: ui.DragKind, frame: u64 }
     Tick
@@ -49,13 +135,20 @@ enum Msg {
 }
 
 struct State {
+    local_files: Vec<u64> = []
+    from_login: bool = false
+    net: Connection = Connection {}
+    folds: Map<u32, str> = Map.new<u32, str>()
+    decoder: bool = false
+    stream: Stream = Stream {}
     books: Vec<Book>
     browser: Browser = Browser {}
     lists: Vec<Collection> = []
     icon: ui.ImageId = ui.ImageId.none()
-    dark: bool = false
-    themes: Vec<Theme> = []
-    theme: u64 = 0
+    appearance: Appearance = Appearance {}
+    preview: Option<Preview> = .None
+    device: Device = Device {}
+    zones: str = ""
     settings: Settings = .Closed
     policy: str = ""
     link_failed: bool = false
@@ -65,9 +158,17 @@ struct State {
     edit: Edit = .None
     draft: str = ""
     query: str = ""
+    hits: Vec<u64> = []
+    hit_start: u64 = 0
     next_list: u64 = 0
     options: Reading = Reading {}
+    flow: ReadingFlow = ReadingFlow {}
+    reading_tab: ReadingTab = .Contents
+    whole_book: bool = false
     current: Option<u64> = .None
+    inspecting: bool = false
+    book_trigger: ui.Id = ui.Id.none()
+    expanded: bool = false
     mode: Mode = .Read
     player: Player = Player {}
 }
@@ -75,8 +176,9 @@ struct State {
 fn Book.supports(b: Book, mode: Mode) -> bool {
     match mode {
         .Read => !b.text.is_empty()
-        .Listen => !b.pcm.is_empty()
-        .Along => !b.text.is_empty() && b.cues.len() == b.text.len() && !b.pcm.is_empty()
+        .Listen => b.duration > 0 || !b.pcm.is_empty()
+        .Along => !b.text.is_empty() && ((!b.timing.id.is_empty() && b.duration > 0) ||
+            (b.cues.len() == b.text.len() && !b.pcm.is_empty()))
     }
 }
 
@@ -93,9 +195,28 @@ fn Book.matches(b: Book, filter: Filter) -> bool {
 
 fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
     sh.window_with(1, "Pagehound", ui.app.WindowSpec {
-        theme: if s.dark { .Dark } else { .Light },
+        theme: if s.dark() { .Dark } else { .Light },
         ..ui.app.WindowSpec.standard(1080.0, 660.0)
     })
+    let mode = s.style_mode()
+    if mode == "system" || mode == "day" {
+        if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
+        else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
+    }
+    if s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || s.net.reload || s.net.load_book {
+        sh.every("network", std.time.millis(45), .Poll)
+    }
+    if s.online() && s.panel == .Marks && s.current is .Some(i) {
+        for ed in s.books[i].editions {
+            if s.net.edits.undoable(ed).is_some() {
+                sh.every("undo-clock", std.time.seconds(1), .Poll)
+                break
+            }
+        }
+    }
+    if s.flow.dirty && s.reading_index() is .Some(i) && s.can_queue_text(s.books[i]) { sh.every("settle-text", std.time.millis(100), .Poll) }
+    if s.live_work() { sh.every("jobs", std.time.seconds(6), .PollWork) }
+    if s.online() { sh.every("account", std.time.seconds(120), .RefreshAccount) }
     if s.player.playing { sh.every("playback", std.time.millis(100), .Tick) }
 }
 
@@ -103,7 +224,9 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
     match msg {
         .Select { mode } => {
             if !b.supports(mode) { return }
+            p.speed_menu = .None
             if mode == .Read { p.stop(mut b) }
+            else if mode != active { p.commit_scrub(mut b) }
             active = mode
         }
         .ReadAt { paragraph } => {
@@ -115,6 +238,13 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
             }
         }
         .Play => { if active != .Read { p.toggle(mut b) } }
+        .Skip { forward } => {
+            if active == .Read { return }
+            p.sample(mut b)
+            let jump = 15 * RATE
+            let frame = if forward { b.frame + jump } else { b.frame - std.num.min(jump, b.frame) }
+            p.seek(mut b, frame)
+        }
         .Seek { frame } => { if active != .Read { p.seek(mut b, frame) } }
         .Scrub { kind, frame } => { if active != .Read { p.scrub(mut b, kind, frame) } }
         .Tick => p.sample(mut b)
@@ -124,17 +254,25 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
+    if s.preview.is_some() && !(msg is .Quit || msg is .Tick || msg is .ClearNotice) {
+        s.edit_look(msg, mut cmds)
+        return
+    }
     match msg {
         .Quit => cmds.quit()
-        .Light { dark } => s.dark = dark
-        .ToggleTheme => s.dark = !s.dark
+        .ClearNotice { token } => { if s.player.notice == token { s.player.saved = .None } }
+        .Pick { kind, trigger } => {
+            s.open_picker(kind, trigger)
+            let options = ui.key("window").child("look").child("center").child("sheet").child("options")
+            cmds.focus(options.child(if kind == .Style { s.appearance.mode.clone() } else { "split" }))
+        }
         .Settings { screen } => {
             if s.current.is_some() { return }
             s.cancel_edit()
+            s.from_login = s.settings == .Account && screen == .Privacy
             s.settings = screen
             s.link_failed = false
         }
-        .ChooseTheme { index } => { if index < s.themes.len() { s.theme = index } }
         .OpenPolicy => {
             if s.settings == .Privacy { s.link_failed = Audio.open_policy() != 0 }
         }
@@ -165,41 +303,77 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .ClearQuery => s.browser.query = ""
         .ViewAs { rows } => s.browser.rows = rows
         .Clear => {
-            s.browser.query = ""
             s.browser.status = .Any
-            s.browser.order = .Default
             s.filter = .All
         }
         .Resume { index } => {
             if s.current.is_some() || index >= s.books.len() || !s.books[index].supports(s.books[index].resume) { return }
             s.cancel_edit()
+            if s.books[index].frames() > TEMPO_LIMIT { s.player.quarters = 4 }
             s.current = .Some(index)
             s.mode = s.books[index].resume
         }
-        .Open { index } => {
+        .Inspect { index, trigger } => {
             if s.current.is_some() || index >= s.books.len() { return }
-            s.cancel_edit()
-            s.current = .Some(index)
-            s.mode = if s.books[index].supports(.Listen) && (s.filter == .Audio || !s.books[index].supports(.Read)) {
-                .Listen
-            } else { .Read }
+            s.inspect_book(index, trigger)
         }
         _ => {
             let .Some(i) = s.current else { return }
             match msg {
+                .Synopsis => { if s.panel == .Details { s.expanded = !s.expanded } }
+                .Select { mode } => {
+                    if (s.panel == .None || s.panel == .Details) && s.books[i].supports(mode) {
+                        s.inspecting = false
+                        s.panel = .None
+                        update_book(mut s.player, mut s.books[i], mut s.mode, msg)
+                    }
+                }
+                .SpeedMenu { trigger } => {
+                    if s.panel != .None || s.mode == .Read { return }
+                    if s.player.speed_menu is .Some(id) {
+                        s.player.speed_menu = .None
+                        cmds.focus(speed_button(id))
+                    } else {
+                        s.player.commit_scrub(mut s.books[i])
+                        s.player.speed_menu = .Some(trigger)
+                        cmds.focus(speed_option(trigger, s.player.quarters))
+                    }
+                }
+                .Speed { quarters } => {
+                    if s.panel != .None || s.mode == .Read { return }
+                    if s.player.speed_menu is .Some(id) { cmds.focus(speed_button(id)) }
+                    s.player.speed_menu = .None
+                    s.player.change_speed(mut s.books[i], quarters)
+                }
+                .BookmarkTime => {
+                    s.player.speed_menu = .None
+                    if s.panel != .None || s.mode == .Read || !s.books[i].supports(s.mode) { return }
+                    s.player.sample(mut s.books[i])
+                    let at = s.books[i].frame
+                    if s.player.saved != .Some(at) {
+                        s.begin_edit(.AddMark)
+                        s.save_edit()
+                    }
+                    s.player.saved = .Some(at)
+                    s.player.notice += 1
+                    cmds.after(std.time.millis(2200), .ClearNotice { token: s.player.notice })
+                }
                 .Show { panel } => {
                     if panel != .None { s.player.stop(mut s.books[i]) }
+                    else { s.inspecting = false }
                     s.panel = panel
-                    s.query = ""
+                    s.find_passages("")
                     s.cancel_edit()
                 }
                 .Rate { stars } => { if stars <= 5 { s.books[i].rating = stars } }
                 .Membership { id } => s.toggle_member(id)
                 .Jump { index } => s.jump(i, index)
-                .Find { query } => s.query = query.clone()
+                .Find { query } => s.find_passages(query)
+                .FindPage { start } => { if start < s.hits.len() { s.hit_start = start } }
                 .Passage { paragraph } => {
                     if paragraph >= s.books[i].text.len() { return }
                     s.mode = .Read
+                    s.inspecting = false
                     s.panel = .None
                     update_book(mut s.player, mut s.books[i], mut s.mode, .ReadAt { paragraph })
                 }
@@ -209,14 +383,13 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 }
                 .Typeface { serif } => s.options.serif = serif
                 .Marker => s.options.marker = !s.options.marker
-                .Shelf => {
+                .Shelf | .ByAuthor { .. } => {
                     s.player.stop(mut s.books[i])
-                    if s.clock < std.u64.MAX { s.clock += 1 }
-                    s.books[i].remember(s.mode, s.clock)
-                    s.current = .None
-                    s.panel = .None
-                    s.query = ""
-                    s.cancel_edit()
+                    if !s.inspecting {
+                        if s.clock < std.u64.MAX { s.clock += 1 }
+                        s.books[i].remember(s.mode, s.clock)
+                    }
+                    s.leave_book(msg, mut cmds)
                 }
                 _ => { if s.panel == .None { update_book(mut s.player, mut s.books[i], mut s.mode, msg) } }
             }
@@ -238,17 +411,29 @@ fn bundle_prefix(executable: str) -> str {
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.Error } {
-    provide { std.sys.Host, ui.WindowHost, Audio } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Audio, Desktop, HTTPS, Media } {
         let root = ""
         if std.os.macos() {
             if std.os.argv0_bytes() is .Some(path) { root = bundle_prefix(path.to_str()?) }
         }
+        if std.os.windows() {
+            let prefix = Vec.filled<u8>(131072, 0)
+            let n = Desktop.asset_prefix(mut prefix)
+            if n > 0 && n <= prefix.len() { root = prefix[0..n].to_str()? }
+        }
         let state = samples(root)?
+        state.decoder = Media.available() != 0
+        state.settings = .Account
         state.policy = std.sys.Fs.read_text("${root}PRIVACY.md") ?? ""
         let theme_data = std.sys.Fs.read_text("${root}fixtures/appearance.json") ?? ""
-        if (try std.json.decode<Appearance>(theme_data)) is .Ok(a) { state.themes = a.themes.clone() }
+        state.appearance = appearance(theme_data)
+        state.folds = word_table(std.sys.Fs.read_text("${root}assets/word-fold.json") ?? "")
+        state.zones = std.sys.Fs.read_text("${root}fixtures/zones.json") ?? ""
+        state.device.refresh(state.style_mode(), state.zones)
         let app = ui.app.Runner.open<u8, Msg>()
         defer app.close()
+        defer HTTPS.drop(state.net.request)
+        defer state.stop_stream()
         defer Audio.close(state.player.device)
         shell(state, mut app.sh)
         app.reconcile_windows()
@@ -265,8 +450,45 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
             return 2
         }
         while app.next(mut state, shell, draw, |mut s, move msg, mut cmds| {
-            on(mut s, move msg, mut cmds)
-        }) {}
+            s.update_client(move msg, mut cmds)
+        }) {
+            state.measure_reader(mut app)
+            if !state.net.image.is_empty() || !state.net.release.is_empty() {
+                let _ = app.with_window(1) { mut w => state.images(mut w) }
+                app.invalidate(1)
+            }
+            if app.window(1) is .Some(info) {
+                if !state.online() { state.net.foreground = info.focused }
+                else if state.net.foreground != info.focused {
+                    state.focus_changed(info.focused, wall_ms())
+                    state.pump(false)
+                    app.invalidate(1)
+                }
+            }
+        }
+        if state.online() { state.abandon_draft() }
+        state.close_files()
+        if state.online() {
+            state.flush_text_place()
+            state.net.usage.flush(wall_ms())
+            state.finish_stream()
+            state.prepare_places()
+            state.prepare_edits()
+            state.prepare_collections()
+            state.prepare_work()
+            // Limit shutdown latency. The journal also survives forced exit.
+            for _ in 0..100 {
+                let saving = state.net.progress.pending.is_some() && state.net.progress.problem.is_empty()
+                let editing = state.net.edits.pending.is_some() && state.net.edits.problem.is_empty()
+                let working = state.net.work.pending.is_some() && state.net.work.problem.is_empty()
+                let listing = state.net.collections.pending.is_some() && state.net.collections.problem.is_empty()
+                let draft = state.net.transfer.stage
+                let reporting = state.net.usage.pending || state.net.job == .Activity || state.net.retry == .Activity
+                if !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
+                state.pump(true)
+                std.time.sleep(std.time.millis(15))
+            }
+        }
         0
     }
 }

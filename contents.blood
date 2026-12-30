@@ -1,0 +1,109 @@
+namespace pagehound_desktop
+
+priv fn clean_label(label: str) -> str {
+    let text = ""
+    let space = false
+    for ch in label.chars() {
+        if std.text.is_whitespace(ch) { space = !text.is_empty(); continue }
+        if space { text.push(" "); space = false }
+        std.text.push_char(mut text, ch)
+    }
+    move text
+}
+
+// Match media.rs's NCX-first lookup. Labels are plain text, never routes.
+// A missing or invalid navigation resource cannot invalidate readable prose.
+priv fn navigation_resource(opf: [u8], package: str) -> Option<str> fails { xml.Error } {
+    let scan = xml.Scanner.new()
+    scan.try_push(opf)?
+    scan.finish()
+    let nav: Option<str> = .None
+    let manifest = false
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        if token.named(buf, "manifest") { manifest = token.kind == .StartTag }
+        if !manifest || !(token.kind == .StartTag || token.kind == .EmptyTag) || !token.named(buf, "item") { continue }
+        let href = attr(token, buf, "href")
+        if href.is_empty() || href.len() > 1024 { continue }
+        if attr(token, buf, "media-type") == "application/x-dtbncx+xml" { return epub_path(package, href) }
+        if clean_label(attr(token, buf, "properties")).split(" ").contains("nav") { nav = epub_path(package, href) }
+    }
+    move nav
+}
+
+fn navigation_labels(data: [u8], path: str, package: str, order: Vec<str>) -> Vec<str> fails { xml.Error } {
+    if data.len() > 1048576 { return [] }
+    let scan = xml.Scanner.new()
+    scan.try_push(data)?
+    scan.finish()
+    let labels = Map.new<str, str>()
+    let capture = ""
+    let href = ""
+    let text = ""
+    let ncx = ""
+    let nav_depth: u64 = 0
+    let toc_depth: u64 = 0
+    let point_depth: u64 = 0
+    for _ in 0..64000 {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        if token.kind == .Declaration && (token.content(buf).to_str() ?? "").contains("[") { return [] }
+        if token.kind == .Text || token.kind == .Cdata {
+            if !capture.is_empty() && text.len() < 1024 {
+                let value = token.content(buf).to_str() ?? ""
+                text.push(html.decode_entities(value[0..value.floor_char_boundary(std.num.min<u64>(1024, value.len()))].clone()))
+            }
+            continue
+        }
+        if token.kind != .StartTag && token.kind != .EmptyTag && token.kind != .EndTag { continue }
+        let tag = token.local(buf).to_str() ?? ""
+        if tag == "nav" {
+            if token.kind == .StartTag {
+                nav_depth += 1
+                let kind = attr(token, buf, "epub:type")
+                let types = clean_label(if kind.is_empty() { attr(token, buf, "type") } else { kind.clone() })
+                if types.split(" ").contains("toc") { toc_depth = nav_depth }
+            } else if token.kind == .EndTag && nav_depth > 0 {
+                if nav_depth == toc_depth { toc_depth = 0 }
+                nav_depth -= 1
+            }
+            capture.clear()
+            continue
+        }
+        if tag == "navPoint" {
+            ncx.clear()
+            if token.kind == .StartTag { point_depth += 1 }
+            if token.kind == .EndTag && point_depth > 0 { point_depth -= 1 }
+        }
+        if token.kind == .StartTag && ((tag == "a" && toc_depth != 0 && toc_depth == nav_depth) ||
+            (tag == "text" && point_depth > 0)) {
+            capture = tag.clone()
+            href = attr(token, buf, "href")
+            text.clear()
+        }
+        if token.kind == .EndTag && tag == capture {
+            capture.clear()
+            if tag == "text" { ncx = text.trim(); continue }
+        } else if tag == "content" && point_depth > 0 && token.kind != .EndTag {
+            href = attr(token, buf, "src")
+            text = std.mem.take(mut ncx)
+        } else { continue }
+        if href.is_empty() || href.len() > 1024 || text.trim().is_empty() || labels.len() >= 2048 { continue }
+        if epub_path(path, href) is .Some(target) && !labels.contains(target) {
+            labels.insert(move target, excerpt(clean_label(text), 160))
+        }
+    }
+    let result: Vec<str> = []
+    for name in order {
+        let key = epub_path(package, name) ?? ""
+        result.push(labels.remove(key) ?? "")
+    }
+    move result
+}
+
+fn read_labels(archive: zip.Archive, opf: [u8], package: str, order: Vec<str>, limits: zip.Options) -> Vec<str> {
+    let .Some(nav) = navigation_resource(opf, package) ?? .None else { return [] }
+    let .Ok(data) = try archive.bytes(nav, zip.Options { max_entry_bytes: 1048576, ..limits }) else { return [] }
+    navigation_labels(data, nav, package, order) ?? []
+}

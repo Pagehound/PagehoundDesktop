@@ -1,0 +1,243 @@
+namespace pagehound_desktop
+
+test "the server default, an explicit dark theme and same as light remain distinct" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        assert s.appearance.theme == "" && s.appearance.night == "same"
+        assert s.appearance.mode == "system" && s.appearance.revision == "sample"
+        assert s.appearance.sample("autumn", true).generated
+        on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .Split, mut cmds)
+        on(mut s, .ChooseTheme { id: "autumn", dark: false }, mut cmds)
+        assert s.colors().paper == ui.Color.from_rgb(0xfdf2df, 1.0)
+        assert s.appearance.theme == ""
+        s.device.system_dark = true
+        assert s.colors().paper == palette(true).paper
+        on(mut s, .FinishLook { apply: true }, mut cmds)
+        assert s.appearance.night == "" && s.appearance.theme == "autumn"
+        s.appearance.defaultTheme = "autumn"
+        assert s.colors().paper == ui.Color.from_rgb(0x352d1e, 1.0)
+        s.appearance.defaultTheme = "paper"
+        assert s.colors().paper == palette(true).paper
+        on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .Split, mut cmds)
+        on(mut s, .ChooseTheme { id: "missing", dark: false }, mut cmds)
+        on(mut s, .ChooseStyle { mode: "light" }, mut cmds)
+        assert s.colors().paper == ui.Color.from_rgb(0x352d1e, 1.0)
+        on(mut s, .FinishLook { apply: true }, mut cmds)
+        assert s.appearance.mode == "system" && s.appearance.night == "same"
+        on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .Split, mut cmds)
+        on(mut s, .ChooseTheme { id: "paper", dark: false }, mut cmds)
+        on(mut s, .FinishLook { apply: true }, mut cmds)
+        assert s.appearance.theme == "paper" && s.appearance.night == "autumn"
+        on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .ChooseTheme { id: "", dark: true }, mut cmds)
+        assert s.colors().ink == palette(true).ink
+        on(mut s, .FinishLook { apply: false }, mut cmds)
+        assert s.appearance.night == "autumn" && s.colors().ink == ui.Color.from_rgb(0xeeceb7, 1.0)
+    }
+}
+
+test "Style previews override colors without editing the selected themes" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        s.appearance.night = "autumn"
+        s.device.night = true
+        on(mut s, .Pick { kind: .Style, trigger: ui.Id.none() }, mut cmds)
+        for mode in style_modes() {
+            on(mut s, .ChooseStyle { mode: mode.clone() }, mut cmds)
+            assert s.style_mode() == mode
+            assert s.dark() == (mode == "dark" || mode == "day")
+            if s.dark() { assert s.colors().accent == ui.Color.from_rgb(0xde9664, 1.0) }
+        }
+        on(mut s, .ChooseTheme { id: "paper", dark: true }, mut cmds)
+        on(mut s, .ChooseStyle { mode: "unknown" }, mut cmds)
+        assert s.colors().contrast && !s.dark()
+        assert s.colors().paper == ui.Color.from_rgb(0xffffff, 1.0)
+        assert s.colors().tint(0.76) == ui.Color.from_rgb(0, 1.0)
+        assert s.colors().line(0.14) == s.colors().ink
+        assert s.colors().primary() == s.colors().ink && s.colors().accent != s.colors().ink
+        on(mut s, .FinishLook { apply: false }, mut cmds)
+        assert s.style_mode() == "system" && s.appearance.night == "autumn"
+        on(mut s, .Pick { kind: .Style, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .ChooseStyle { mode: "day" }, mut cmds)
+        on(mut s, .FinishLook { apply: true }, mut cmds)
+        assert s.dark() && s.appearance.mode == "day"
+        s.device.night = false
+        assert !s.dark() && s.colors().paper == palette(false).paper
+        assert s.appearance.theme == "" && s.appearance.night == "autumn"
+        s.appearance = appearance("not json")
+        assert s.colors().paper == palette(false).paper
+    }
+}
+
+test "Day and Night uses local date, daylight saving, polar days and the Web fallback" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read_text("fixtures/zones.json")?
+        let city = "America/New_York"
+        let point = coordinates(data, city)
+        assert point.is_some() && coordinates(data, "unknown").is_none()
+        let june = std.time.utc(std.time.parse_rfc3339("2026-06-21T05:24:00Z")?)
+        let winter = std.time.utc(std.time.parse_rfc3339("2026-12-21T16:31:00Z")?)
+        let (morning, summer_note) = daylight(june, -240, city, point)
+        let (evening, winter_note) = daylight(winter, -300, city, point)
+        assert !morning && summer_note.contains("5:24 am") && summer_note.contains("8:30 pm")
+        assert evening && winter_note.contains("7:16 am") && winter_note.contains("4:31 pm")
+        let polar = "Arctic/Longyearbyen"
+        let (summer_dark, _) = daylight(june, 120, polar, coordinates(data, polar))
+        let (winter_dark, _) = daylight(winter, 60, polar, coordinates(data, polar))
+        assert !summer_dark && winter_dark
+        assert !after_sunset(10, 1300, 300) && after_sunset(300, 1300, 300)
+        for h in [5u8, 6u8, 17u8, 18u8] {
+            let local = std.time.at_offset(std.time.parse_rfc3339("2026-07-01T00:00:00Z")?, h.to_i64() * 3600)
+            let (dark, note) = daylight(local, 0, "", .None)
+            assert dark == (h == 5 || h == 18)
+            assert note.contains("6 am")
+        }
+    }
+}
+
+test "opening a picker over the player keeps the same book and the live playback clock" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        open_sample(mut s, 0, mut cmds)
+        on(mut s, .Select { mode: .Along }, mut cmds)
+        s.player.device = Audio.dummy(RATE.to_i32())
+        assert s.player.device != 0
+        on(mut s, .Play, mut cmds)
+        on(mut s, .Scrub { kind: .Start, frame: RATE * 5 }, mut cmds)
+        on(mut s, .Pick { kind: .Style, trigger: ui.Id.none() }, mut cmds)
+        assert s.player.drag.is_none() && s.player.playing && s.player.anchor == RATE * 5
+        wait_for_queue(s.player.device, (s.player.queued * 2 - 1).to_u32())
+        on(mut s, .Tick, mut cmds)
+        assert s.books[0].frame > RATE * 5
+        on(mut s, .Shelf, mut cmds)
+        on(mut s, .Play, mut cmds)
+        on(mut s, .FinishLook { apply: false }, mut cmds)
+        assert s.current == .Some(0) && s.mode == .Along && s.player.playing
+        on(mut s, .SpeedMenu { trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .Pick { kind: .Theme, trigger: ui.Id.none() }, mut cmds)
+        assert s.player.speed_menu.is_none()
+        on(mut s, .FinishLook { apply: true }, mut cmds)
+        on(mut s, .Show { panel: .Marks }, mut cmds)
+        on(mut s, .Edit { task: .AddMark }, mut cmds)
+        on(mut s, .Draft { text: "Test note" }, mut cmds)
+        on(mut s, .Pick { kind: .Style, trigger: ui.Id.none() }, mut cmds)
+        on(mut s, .FinishLook { apply: false }, mut cmds)
+        assert s.draft == "Test note" && s.edit is .AddMark
+        on(mut s, .Shelf, mut cmds)
+    }
+}
+
+test "Theme and Style stay named and reachable from the shelf and book" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        for book in [false, true] {
+            s.current = if book { .Some(0) } else { .None }
+            for width in [320.0f32, 375.0, 394.0, 396.0, 420.0, 514.0, 536.0, 620.0, 796.0, 832.0, 896.0, 1080.0, 1440.0] {
+                let scene = ui.Scene.new<Msg>(width, 660.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let labels: Vec<str> = []
+                for n in nodes {
+                    let start = n.label_at.to_u64()
+                    let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    if label != "Theme" && label != "Style" { continue }
+                    assert n.role == ui.engine.Role.Button.raw()
+                    assert n.h >= 44.0 && n.w >= 44.0 && n.x >= 0.0 && n.x + n.w <= width
+                    let id = ui.Id { bits: n.id }
+                    assert scene.rect_of(id.child("icon")).is_some()
+                    if width == 320.0 { assert scene.rect_of(id.child("label")).is_none() }
+                    labels.push(move label)
+                }
+                assert labels == ["Theme", "Style"]
+                scene.close()
+            }
+        }
+    }
+}
+
+priv fn change_look(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Audio } {
+    on(mut s, move msg, mut cmds)
+    move cmds
+}
+
+test "a portal timeout retries once on startup and preserves a known preference" {
+    let d = Device {}
+    d.observe(-1)
+    assert !d.system_dark && d.retry
+    d.observe(-1)
+    assert !d.system_dark && !d.retry
+    d.observe(1)
+    d.observe(-1)
+    assert d.system_dark && !d.retry
+    d.observe(0)
+    assert !d.system_dark
+}
+
+test "pickers preview by keyboard, keep actions on screen and return focus on Escape" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        s.current = .Some(0)
+        s.mode = .Listen
+        s.appearance = appearance(std.sys.Fs.read_text("fixtures/appearance.json")?)
+        let options = ui.key("window").child("look").child("center").child("sheet").child("options")
+        for width in [320.0f32, 1080.0] {
+            let height: f32 = if width == 320.0 { 480.0 } else { 750.0 }
+            let scene = ui.Scene.new<Msg>(width, height)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            for name in ["Style", "Theme"] {
+                let trigger = ui.key("window").child("page").child("masthead").child(name)
+                scene.input_with(mut s, .Focus { id: trigger }, draw_book_window, change_look)
+                scene.input_with(mut s, .Key { key: .Space }, draw_book_window, change_look)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                if name == "Style" {
+                    assert scene.focused() == options.child("system")
+                    scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, change_look)
+                    scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, change_look)
+                    assert s.style_mode() == "light"
+                } else {
+                    assert scene.focused() == options.child("split")
+                    scene.input_with(mut s, .Key { key: .Space }, draw_book_window, change_look)
+                    let .Some(p) = s.preview else { assert false; return }
+                    assert p.night == ""
+                }
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                // Reach the last choice without a mouse even in a short dialog.
+                let tabs: u64 = if name == "Style" { 3 } else { 6 }
+                for _ in 0..tabs {
+                    scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, change_look)
+                }
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, change_look)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let .Some(draft) = s.preview else { assert false; return }
+                if name == "Style" { assert draft.mode == "contrast" }
+                else { assert draft.night == "autumn" && draft.theme == "" }
+                let (nodes, names) = controls(scene)
+                let actions: Vec<str> = []
+                let apply = if name == "Style" { "Apply style" } else { "Apply theme" }
+                for n in nodes {
+                    let start = n.label_at.to_u64()
+                    let label = names[start..start + n.label_len.to_u64()].to_str()?
+                    if label != "Cancel" && label != apply { continue }
+                    assert n.x >= 0.0 && n.y >= 0.0 && n.x + n.w <= width && n.y + n.h <= height
+                    actions.push(move label)
+                }
+                assert actions == ["Cancel", apply]
+                scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, change_look)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                assert s.preview.is_none() && scene.focused() == trigger
+                assert s.current == .Some(0) && s.appearance.mode == "system" && s.appearance.night == "same"
+            }
+            scene.close()
+        }
+    }
+}

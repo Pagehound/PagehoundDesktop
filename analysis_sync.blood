@@ -1,0 +1,232 @@
+namespace pagehound_desktop
+
+fn State.prepare_work(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !s.online() || !s.net.catalog_ready || !s.net.work.problem.is_empty() { return }
+    let failed = "Can’t save this analysis request. Check disk space and close other Pagehound windows."
+    if s.net.work.path.is_empty() {
+        if s.net.progress.path.is_empty() {
+            if s.net.work.dirty { s.net.work.problem = failed; s.net.work.locked = true }
+            return
+        }
+        let path = "${s.net.progress.path}.analysis"
+        let .Some(data) = stored_commit(path) else {
+            s.net.work.problem = "Can’t read the pending analysis request."
+            s.net.work.locked = true
+            return
+        }
+        s.net.work.path = move path
+        s.net.work.stored = data.clone()
+        if !data.is_empty() {
+            s.net.work.dirty = false
+            s.net.work.pending = .None
+            if (try std.json.decode<AnalysisIntent>(data)) is .Ok(p) && p.bound(s) && p.matches(data) {
+                s.net.work.pending = .Some(move p)
+                s.net.work.problem = "The last analysis change wasn’t confirmed."
+            } else { s.net.work.problem = "The saved analysis request no longer matches your library or permissions." }
+            return
+        }
+    }
+    if !s.net.work.dirty { return }
+    let data = ""
+    if s.net.work.pending.clone() is .Some(p) {
+        if p.op.id.is_empty() {
+            let .Ok(key) = try std.Uuid.v4() else { s.net.work.problem = failed; return }
+            p.op.id = key.text()
+        }
+        if !p.bound(s) || p.op.wire().is_empty() {
+            s.net.work.pending = .None
+            s.net.work.problem = "The book or your permissions changed."
+            return
+        }
+        data = std.json.encode(p)
+        s.net.work.pending = .Some(move p)
+    }
+    if !store_record(s.net.work.path, s.net.work.stored, data) {
+        s.net.work.locked = true
+        s.net.work.problem = failed
+        return
+    }
+    s.net.work.stored = move data
+    s.net.work.dirty = false
+}
+
+fn AnalysisChange.accepts(op: AnalysisChange, r: JobReceipt) -> bool {
+    if r.revision <= op.base || r.revision != r.otherRevision || !safe_item(r.job) { return false }
+    if op.action == "start" || op.action == "again" { r.job != op.job } else { r.job == op.job }
+}
+
+fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
+    if code == 426 {
+        if job == .SaveAnalysis { s.net.work.pending = .None; s.net.work.dirty = true }
+        s.net.reauthenticate = true
+        return
+    }
+    if job == .Jobs { s.consume_jobs(code, data); return }
+    if job == .CheckAnalysis {
+        if code == 403 || code == 404 || (code == 200 && !s.same_audience(data)) {
+            s.clear_remote()
+            s.network_error("Library access changed. Refresh your library.")
+            return
+        }
+        if code != 200 || !s.merge_analysis(data) {
+            // An attempt can finish between the audio and ebook reads.
+            if code == 200 && s.net.work.first.is_some() && !s.net.work.retried {
+                s.net.work.first = .None
+                s.net.work.retried = true
+                return
+            }
+            s.net.work.first = .None
+            s.net.work.retried = false
+            if s.net.work.check.try_remove(0) is .Some(item) {
+                if s.net.work.verified == item { s.net.work.verified = "" }
+                if s.panel == .Analysis && s.current is .Some(i) && s.books[i].audio == item {
+                    s.net.work.error = "Couldn’t check the current editions."
+                    s.net.work.consent = .None
+                }
+            }
+            s.net.work.backlog.clear()
+            if s.settings == .Jobs { s.net.work.feed_error = "Couldn’t update the books in Activity." }
+        }
+        return
+    }
+    let .Some(p) = s.net.work.pending.clone() else { return }
+    if code == 200 && (try std.json.decode<JobReceipt>(data)) is .Ok(r) && p.op.accepts(r) {
+        if !s.net.work.origin.is_empty() && s.net.work.origin == p.op.job {
+            // A manager's decision can immediately remove this request from
+            // their feed. Leave its controls before refreshing the pair.
+            if p.awaiting && (p.op.action == "approve" || p.op.action == "cancel") {
+                s.net.work.origin = ""
+                if s.panel == .Analysis { s.panel = .Details }
+            } else { s.net.work.origin = r.job.clone() }
+        }
+        s.net.notice = if p.op.action == "approve" { "Analysis request approved." }
+            else if p.op.action == "cancel" && s.record_index(p.op.item) is .Some(i) &&
+                s.books[i].analysis_pair() is .Some((j, _)) && s.books[i].editions[j].analysis is .Some(prior) &&
+                prior.state == "requested" { "Analysis request canceled." } else { "" }
+    } else if code == 403 || code == 404 || code == 409 || code == 400 || code == 422 {
+        s.net.notice = if code == 403 { "You don’t have permission for that analysis change." }
+            else { "The analysis or the editions changed." }
+    } else {
+        s.net.work.problem = "The server didn’t confirm the analysis change."
+        return
+    }
+    s.net.work.pending = .None
+    s.net.work.dirty = true
+    if s.net.work.verified == p.op.item { s.net.work.verified = "" }
+    // A deliberate command may have interrupted a background refresh.
+    // Never combine one pre-command edition with a post-command result.
+    s.net.work.first = .None
+    s.net.work.retried = false
+    s.net.work.inspect(p.op.item)
+    if s.settings == .Jobs { s.net.work.feed = true }
+}
+
+fn State.consume_jobs(mut s: State, code: i32, data: str) {
+    s.net.work.feed = false
+    s.net.work.fallback = code == 404
+    let rows: Vec<WorkRow> = []
+    if code == 404 {
+        // Previous servers expose the latest analysis only on each book.
+        for b in s.books {
+            let .Some((j, _)) = b.analysis_pair() else { continue }
+            if b.editions[j].analysis is .Some(job) {
+                rows.push(WorkRow { id: job.id.clone(), item: b.audio.clone(), ebook: b.ebook.clone(), kind: "align",
+                    state: job.state.clone(), progress: job.progress, revision: .Some(job.revision), cause: job.cause.clone() })
+            }
+        }
+    } else if code == 200 && (try std.json.decode<ActivityFeed>(data)) is .Ok(feed) && feed.jobs.len() <= 80 {
+        let seen = std.Set.new<str>()
+        for row in feed.jobs {
+            if !safe_item(row.id) || !seen.insert(row.id.clone()) || row.progress > 100 { continue }
+            let .Some(i) = s.record_index(row.item) else { continue }
+            let b = s.books[i]
+            if row.kind == "align" {
+                if row.ebook != b.ebook || b.analysis_pair().is_none() { continue }
+            } else if !row.ebook.is_empty() || !(row.kind == "mp3" || row.kind == "m4b" || row.kind == "opus") { continue }
+            rows.push(row.clone())
+        }
+    } else {
+        s.net.work.rows.clear()
+        s.net.work.feed_error = "Couldn’t load Activity."
+        return
+    }
+    if s.settings == .Jobs {
+        // A request may disappear from the approver's feed after approval.
+        // Neither absence nor a past attempt proves the current map is ready.
+        for old in s.net.work.rows {
+            if old.kind != "align" || !running_job(old.state) { continue }
+            let same = for row in rows { if row.id == old.id && row.state == old.state { break true } } else { false }
+            if !same { s.net.work.feed_item(old.item) }
+        }
+        let latest = std.Set.new<str>()
+        for row in rows {
+            if row.kind != "align" || !latest.insert(row.item.clone()) { continue }
+            let .Some(i) = s.record_index(row.item) else { continue }
+            let .Some((j, _)) = s.books[i].analysis_pair() else { continue }
+            if (s.net.work.fallback && running_job(row.state)) ||
+                !(s.books[i].editions[j].analysis is .Some(job) && job.id == row.id && job.state == row.state) {
+                s.net.work.feed_item(row.item)
+            }
+        }
+    }
+    s.net.work.feed_error = ""
+    s.net.work.rows = move rows
+}
+
+fn State.merge_analysis(mut s: State, data: str) -> bool {
+    let .Ok(fresh) = try std.json.decode<Edition>(data) else { return false }
+    if s.net.work.check.is_empty() || fresh.id != s.net.work.fetch() { return false }
+    let item = s.net.work.check[0].clone()
+    let .Some(i) = s.record_index(item) else { return false }
+    let .Some((j, k)) = s.books[i].analysis_pair() else { return false }
+    let old = s.books[i].editions[if s.net.work.first.is_none() { j } else { k }]
+    if old.id != fresh.id || fresh.kind != old.kind || fresh.pair != old.pair ||
+        fresh.generation != old.generation || fresh.pairRevision != old.pairRevision { return false }
+    if fresh.analysis is .Some(job) && (!safe_item(job.id) || job.progress > 100) { return false }
+    let .Some(audio) = s.net.work.first.clone() else { s.net.work.first = .Some(move fresh); return true }
+    if fresh.mapId != audio.mapId || fresh.analysis.is_some() != audio.analysis.is_some() { return false }
+    if audio.analysis is .Some(a) && fresh.analysis is .Some(e) && (a.id != e.id || a.revision != e.revision || a.state != e.state || a.canCancel != e.canCancel) { return false }
+    // A job check has no authority over reading history. Defer a map swap
+    // if the reader has already left the analysis screen and started playing.
+    if s.current != .Some(i) || s.analysis_surface() {
+        let changed = s.books[i].editions[j].mapId != audio.mapId || s.books[i].editions[k].mapId != fresh.mapId
+        if changed { s.books[i].timing = Timing {}; s.books[i].detached = .None }
+        for n in [j, k] {
+            s.books[i].editions[n].analysis = fresh.analysis.clone()
+            s.books[i].editions[n].mapId = fresh.mapId.clone()
+            if changed { s.books[i].editions[n].tied = false }
+        }
+        s.books[i].editions[k].textProfile = fresh.textProfile.clone()
+        s.refresh_projection(i)
+        if s.current == .Some(i) {
+            if std.mem.replace(mut s.net.work.selected, .None) is .Some(row) {
+                s.net.work.origin = row.id.clone()
+                s.net.work.replaced = !(fresh.analysis is .Some(current) && current.id == row.id &&
+                    (row.revision.is_none() || row.revision == .Some(current.revision)))
+            }
+            // Keep the original job pinned through every later background poll.
+            if !s.net.work.origin.is_empty() && !(fresh.analysis is .Some(active) && active.id == s.net.work.origin) {
+                s.net.work.replaced = true
+                s.net.work.consent = .None
+            }
+            s.net.work.verified = item.clone()
+            s.net.work.error = ""
+        }
+    }
+    if s.net.work.fallback && fresh.analysis is .Some(job) {
+        for row in mut s.net.work.rows {
+            if row.kind == "align" && row.item == item {
+                row.id = job.id.clone()
+                row.state = job.state.clone()
+                row.progress = job.progress
+                row.revision = .Some(job.revision)
+                row.cause = job.cause.clone()
+            }
+        }
+    }
+    s.net.work.first = .None
+    s.net.work.retried = false
+    let _ = s.net.work.check.try_remove(0)
+    if s.settings == .Jobs { s.net.work.advance_feed() }
+    true
+}

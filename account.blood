@@ -1,0 +1,334 @@
+namespace pagehound_desktop
+
+// Native v1 identity and grants accompany both sessions and catalog pages.
+@derive(std.Json, Eq)
+struct ServerId {
+    product: str
+    version: u64
+    instance: str
+    generation: u64
+}
+
+@derive(std.Json, Eq)
+struct Account {
+    progressActionsV1: bool = false
+    privateLibrariesV1: bool = false
+    userId: str
+    username: str
+    libraries: Vec<Person>
+    download: bool
+    admin: bool = false
+    analyze: bool = false
+    manage: bool = false
+    metadata: bool = false
+    upload: bool = false
+    invite: bool = false
+    install: bool = false
+    convert: bool = false
+    nativeManage: bool = false
+    bookmarkNotes: bool = false
+}
+
+@derive(std.Json)
+struct Tokens { accessToken: str, refreshToken: str }
+
+@derive(std.Json)
+struct Credentials { username: str, password: str }
+
+@derive(std.Json)
+struct Renew { refreshToken: str }
+
+@derive(std.Json)
+struct LookChange { revision: str, theme: str, night: str, mode: str }
+
+@derive(Copy, Eq)
+enum Job { Idle, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Catalog, Appearance, Activity, Reading, Renew, Logout, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+
+@derive(std.Json)
+struct ReaderPreferences { revision: str, follow: str, highlight: bool }
+
+struct Offline {
+    options: Reading
+    books: Vec<Book>
+    lists: Vec<Collection>
+    clock: u64
+    appearance: Appearance
+}
+
+struct Connection {
+    transfer: Transfer = Transfer {}
+    reauthenticate: bool = false
+    work: WorkQueue = WorkQueue {}
+    collections: ListSync = ListSync {}
+    parked_upload: Option<Transfer> = .None
+    review_art: Vec<ReviewArt> = []
+    review_next: u64 = 0
+    review_image: bool = false
+    confirm_path: str = ""
+    confirm_stored: str = ""
+    confirm_clear: bool = false
+    reopen: str = ""
+    feedback: str = ""
+    check_media: str = ""
+    advertised: bool = false
+    options: Option<UploadOptions> = .None
+    shelf: Vec<Book> = []
+    decisions: Decisions = Decisions {}
+    edits: BookEdits = BookEdits {}
+    jump: Option<RemoteJump> = .None
+    from_book: bool = false
+    progress: ProgressSync = ProgressSync {}
+    after_save: Option<Mode> = .None
+    handoff: Handoff = Handoff {}
+    load_book: bool = false
+    reload: bool = false
+    get_reading: bool = false
+    personal: PersonalSettings = PersonalSettings {}
+    no_reading: bool = false
+    follow_refresh: FollowRefresh = FollowRefresh {}
+    reading: Option<ReaderPreferences> = .None
+    marker_save: Option<ReaderPreferences> = .None
+    known_follow: str = ""
+    update_pairs: bool = false
+    keep_settings: bool = false
+    edit_kind: Picker = .Theme
+    read_error: str = ""
+    origin: str = ""
+    username: str = ""
+    password: str = ""
+    masked: ui.TextField = ui.TextField {}
+    server: Option<ServerId> = .None
+    account: Option<Account> = .None
+    tokens: Tokens = Tokens { accessToken: "", refreshToken: "" }
+    job: Job = .Idle
+    retry: Job = .Idle
+    restarted: bool = false
+    catalog_ready: bool = false
+    pages: Vec<Catalog> = []
+    bytes: u64 = 0
+    notice: str = ""
+    conflict: bool = false
+    update_look: bool = false
+    image_index: u64 = 0
+    foreground: bool = true
+    usage: SessionUse = SessionUse {}
+    look_supported: bool = false
+    save: Option<LookChange> = .None
+    covers: Vec<u64> = []
+    visible: Vec<u64> = []
+    image: Vec<u8> = []
+    target: u64 = 0
+    release: Vec<ui.ImageId> = []
+    request: u64 = 0
+    offline: Option<Offline> = .None
+}
+
+fn State.online(s: State) -> bool { s.net.offline.is_some() }
+
+fn Connection.loading(c: Connection) -> bool {
+    c.job == .Discover || c.job == .Login || c.job == .Catalog || c.job == .Logout ||
+        (c.job == .Renew && (c.retry == .Catalog || c.retry == .Logout))
+}
+
+fn Connection.clear_password(mut c: Connection) {
+    c.password = ""
+    c.masked = ui.TextField {}
+}
+
+// The field, undo history, selection and accessibility tree see only one
+// asterisk per Unicode scalar. Apply the same selection to the private value.
+fn Connection.edit_password(mut c: Connection, move change: ui.FieldChange) {
+    if change.operation is .Undo || change.operation is .Redo { return }
+    let edit = !(change.operation is .Select)
+    let mask = change.clone()
+    if change.text.len() > 1024 || change.text.contains("\n") || change.text.contains("\r") { return }
+    mask.text = std.text.repeat("*", std.text.char_count(change.text))
+    let field = c.masked.clone()
+    let _ = field.apply_change(mask)
+    if edit {
+        let n = std.text.char_count(change.text)
+        if field.selection.caret < n || field.value.len() < field.selection.caret { return }
+        let left = field.selection.caret - n
+        let right = field.value.len() - field.selection.caret
+        let count = c.masked.value.len()
+        if left + right > count { return }
+        let value = ""
+        let i: u64 = 0
+        for ch in c.password.chars() {
+            if i == left { value.push(change.text) }
+            if i < left || i >= count - right { std.text.push_char(mut value, ch) }
+            i += 1
+        }
+        if i == left { value.push(change.text) }
+        if value.len() > 1024 || std.text.char_count(value) != field.value.len() { return }
+        c.password = move value
+    }
+    c.masked = move field
+}
+
+fn server_origin(address: str) -> Option<str> {
+    let raw = address.trim()
+    if raw.len() > 512 || !raw.starts_with("https://") { return .None }
+    let base = std.text.strip_suffix(raw, "/") ?? raw.clone()
+    if base.len() <= 8 { return .None }
+    for c in base[8..base.len()].chars() {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '.' || c == '-' || c == ':' || c == '[' || c == ']') { return .None }
+    }
+    let .Ok(parsed) = try std.url.parse(base) else { return .None }
+    let origin = parsed.origin()
+    if origin != std.text.ascii_lower_str(base) && "${origin}:443" != std.text.ascii_lower_str(base) { return .None }
+    .Some(move origin)
+}
+
+fn valid_token(token: str) -> bool {
+    if token.is_empty() || token.len() > 4096 { return false }
+    for c in token.chars() { if c <= 32 || c >= 127 { return false } }
+    true
+}
+
+fn safe_item(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || id == "." || id == ".." { return false }
+    let encoded = ""
+    std.url.encode_component(mut encoded, id)
+    encoded == id
+}
+
+fn cover_path(b: Book) -> str {
+    for ed in b.editions {
+        if ed.cover == "/v1/covers/${ed.id}" && safe_item(ed.id) { return ed.cover.clone() }
+    }
+    ""
+}
+
+fn State.clear_remote(mut s: State) {
+    s.flow = ReadingFlow {}
+    if !s.online() { return }
+    for b in s.books { if !b.cover.is_none() { s.net.release.push(b.cover) } }
+    s.drop_shelf()
+    s.books = []
+    s.lists = []
+    s.clock = 0
+    s.current = .None
+    s.player = Player { device: s.player.device }
+    s.book_trigger = ui.Id.none()
+    s.inspecting = false
+    s.expanded = false
+    s.panel = .None
+    s.browser = Browser {}
+    s.filter = .All
+    s.net.clear_review_art()
+    s.net.transfer = Transfer {}
+    s.net.confirm_path = ""
+    s.net.confirm_stored = ""
+    s.net.confirm_clear = false
+    s.net.check_media = ""
+    s.net.catalog_ready = false
+    s.net.personal = PersonalSettings {}
+    s.net.marker_save = .None
+    s.net.reading = .None
+    s.net.known_follow = ""
+    s.net.update_pairs = false
+    s.net.keep_settings = false
+    s.net.follow_refresh = FollowRefresh {}
+    s.net.progress = ProgressSync {}
+    s.net.edits = BookEdits {}
+    s.net.collections = ListSync {}
+    s.net.work = WorkQueue {}
+    s.cancel_edit()
+    s.net.decisions = Decisions {}
+    s.net.jump = .None
+    s.net.from_book = false
+    s.net.covers.clear()
+    s.net.visible.clear()
+    s.net.save = .None
+    s.net.conflict = false
+    s.net.load_book = false
+    s.net.after_save = .None
+    s.net.handoff = Handoff {}
+    s.net.image.clear()
+    s.preview = .None
+    s.query = ""
+    s.cancel_edit()
+}
+
+fn State.disconnect(mut s: State, reason: str) {
+    s.clear_remote()
+    if std.mem.replace(mut s.net.offline, .None) is .Some(sample) {
+        s.books = move sample.books
+        s.lists = move sample.lists
+        s.clock = sample.clock
+        s.options = sample.options
+        s.appearance = move sample.appearance
+    }
+    let old = std.mem.replace(mut s.net, Connection {})
+    s.net.origin = move old.origin
+    s.net.release = move old.release
+    s.net.notice = reason.clone()
+    s.settings = .Account
+}
+
+// The catalog is replaced as one unit only after all pages have passed
+// identity, cursor, permission and snapshot checks.
+fn State.publish(mut s: State, catalog: Catalog) {
+    let first = !s.online()
+    let back = if !first && s.net.keep_settings { s.settings } else { Settings.Closed }
+    s.net.keep_settings = false
+    s.net.update_pairs = false
+    if first {
+        // The input was the sign-in gesture, not this response, which
+        // may arrive after focus was lost or the laptop went to sleep.
+        if !s.net.foreground || !s.net.usage.fresh() { s.net.usage = SessionUse {} }
+        s.net.offline = .Some(Offline { options: s.options, books: std.mem.take(mut s.books), lists: std.mem.take(mut s.lists),
+            clock: s.clock, appearance: std.mem.replace(mut s.appearance, Appearance {}) })
+    }
+    let settings = std.mem.replace(mut s.net.personal, PersonalSettings {})
+    let known = std.mem.take(mut s.net.known_follow)
+    s.clear_remote()
+    s.net.known_follow = move known
+    if back == .Profile || back == .Defaults { s.net.personal = move settings }
+    if first { s.options = Reading { marker: false } }
+    let library = library_state(catalog)
+    s.books = move library.books
+    s.lists = move library.lists
+    s.clock = library.clock
+    s.net.catalog_ready = true
+    s.settings = back
+    s.net.notice = ""
+    s.net.pages.clear()
+    s.net.restarted = false
+    s.net.get_reading = true
+    s.net.job = .Appearance
+    s.net.notice = std.mem.take(mut s.net.feedback)
+    if s.net.parked_upload.is_some() { s.net.notice = ""; s.resume_upload() }
+    let item = std.mem.take(mut s.net.reopen)
+    if !item.is_empty() {
+        for i in 0..s.books.len() {
+            if s.books[i].is_member(item) { s.inspect_book(i, ui.Id.none()); break }
+        }
+    }
+    s.queue_covers()
+}
+
+fn State.queue_covers(mut s: State) {
+    s.net.covers.clear()
+    s.net.visible.clear()
+    if !s.online() || s.settings != .Closed { return }
+    if s.current is .Some(i) {
+        s.net.visible.push(i)
+        if s.books[i].cover.is_none() { s.net.covers.push(i) }
+        return
+    }
+    if s.browser.section != .Books && s.browser.group.is_empty() { return }
+    for g in directory(s) {
+        if g.id != s.browser.group { continue }
+        let matches = sorted_books(s, g)
+        let end = std.num.min(s.browser.offset + PAGE_SIZE, matches.len())
+        for j in s.browser.offset..end {
+            let i = matches[end - 1 - (j - s.browser.offset)]
+            s.net.visible.push(i)
+            let missing = if s.projecting() { s.net.shelf[i].cover.is_none() } else { s.books[i].cover.is_none() }
+            if missing && !s.shelf_path(i).is_empty() { s.net.covers.push(i) }
+        }
+    }
+}

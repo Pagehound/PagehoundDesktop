@@ -1,0 +1,73 @@
+#!/bin/sh
+# Exercise the negotiated API on Linux, with a throwaway state directory
+# and a trust root visible only to this test process.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+server=$(realpath "${1:-$root/../Pagehound/target/release/pagehound-server}")
+test -x "$server"
+umask 077
+dir=$(mktemp -d "$root/.blood/uploads.XXXXXXXX")
+pid=
+cleanup() {
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+mkdir "$dir/shared" "$dir/pick"
+cp fixtures/mail.epub "$dir/pick/Night Mail.epub"
+ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 46 -b:a 128k \
+    -metadata title="Night Mail" -metadata artist="Ellis North" "$dir/shared/mail.mp3"
+cp "$dir/shared/mail.mp3" "$dir/pick/copy.mp3"
+for part in 1 2; do
+    seconds=12; name=a
+    if [ "$part" = 1 ]; then seconds=540; name=z; fi
+    ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t "$seconds" -b:a 128k \
+        -metadata artist=Fixture -metadata album=Ferry -metadata title="Part $part" \
+        -metadata track="$part/2" "$dir/pick/$name.mp3"
+done
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext subjectAltName=DNS:localhost -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+pagehound() { LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" "$@"; }
+pagehound init
+pagehound library-add Household "$dir/shared"
+for user in alice bob peer; do
+    printf '%s\n' sample-local-127 | pagehound user-add "$user" --library Household --download
+done
+pagehound promote-admin alice
+pagehound scan
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+serve() {
+    LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
+        --cert "$dir/cert.pem" --key "$dir/key.pem" >"$dir/server.log" 2>&1 &
+    pid=$!
+    curl -fs --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --cacert "$dir/cert.pem" \
+        "https://localhost:$port/v1/info" | python3 -c 'import sys, json; assert json.load(sys.stdin)["privateLibrariesV1"]'
+    kill -0 "$pid"
+}
+# The server installs the web schema on first startup.
+serve
+kill "$pid"
+wait "$pid" 2>/dev/null || true
+pid=
+python3 - "$dir/state/library.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE library_policy SET enabled=1, default_private=1")
+    db.execute("INSERT OR REPLACE INTO server_options(name,value) VALUES('private_reader','yes')")
+PY
+serve
+export XDG_DATA_HOME="$dir/storage"
+export PAGEHOUND_UPLOAD_PORT="$port" PAGEHOUND_UPLOAD_DIR="$dir/pick"
+export BLOOD_NO_VERDICT_CACHE=1
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound upload server' \
+    --timeout='pagehound_desktop.disposable Pagehound upload server=90'
+# Ensure the opt-in test ran, even if a harness drops the environment.
+python3 - "$dir/state/library.sqlite" <<'VERIFY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("SELECT COUNT(*) FROM upload_receipts").fetchone()[0] == 2
+    assert db.execute("SELECT COUNT(*) FROM sharing_receipts").fetchone()[0] == 3
+    assert db.execute("SELECT COUNT(*) FROM upload_reservations").fetchone()[0] == 0
+VERIFY

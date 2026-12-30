@@ -1,36 +1,7 @@
 namespace pagehound_desktop
 
 @derive(Copy, Eq)
-enum Settings { Closed, Appearance, Privacy }
-
-@derive(std.Json)
-struct Swatch { background: str, text: str, accent: str }
-
-@derive(std.Json)
-struct Theme { id: str, name: str, light: Swatch, dark: Swatch }
-
-@derive(std.Json)
-struct Appearance { themes: Vec<Theme> }
-
-fn rgb(value: str) -> Option<ui.Color> {
-    if value.len() != 7 || !value.starts_with("#") { return .None }
-    let n: u32 = 0
-    for i in 1..7 {
-        let .Some(digit) = std.enc.hex_nibble(value.byte(i)) else { return .None }
-        n = n * 16 + digit.to_u32()
-    }
-    .Some(ui.Color.from_rgb(n, 1.0))
-}
-
-fn State.colors(s: State) -> Palette {
-    if s.theme >= s.themes.len() { return palette(s.dark) }
-    let theme = s.themes[s.theme]
-    let swatch = if s.dark { theme.dark.clone() } else { theme.light.clone() }
-    let .Some(paper) = rgb(swatch.background) else { return palette(s.dark) }
-    let .Some(ink) = rgb(swatch.text) else { return palette(s.dark) }
-    let .Some(accent) = rgb(swatch.accent) else { return palette(s.dark) }
-    Palette { paper, ink, accent }
-}
+enum Settings { Closed, Appearance, Privacy, Account, Jobs, Defaults, Profile }
 
 fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let body = v.style(type_style(t.ink, 17.0))
@@ -41,7 +12,8 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             w: .Fixed { pt: std.num.min(width, 700.0) }, h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
             if privacy {
                 v.row("navigation", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                    action(mut v, t, "Settings", .Settings { screen: .Appearance })
+                    if s.from_login { action(mut v, t, "Sign in", .Settings { screen: .Account }) }
+                    else { action(mut v, t, "Settings", .Settings { screen: .Appearance }) }
                     action(mut v, t, "Open on GitHub", .OpenPolicy)
                 }
                 if s.link_failed { v.text_box("unavailable", "Couldn’t open your browser. The policy is in the Pagehound Desktop repository on GitHub.", .Fill, .Hug, body) }
@@ -60,30 +32,19 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     }
                 }
             } else {
-                v.text("heading", "Appearance", heading)
+                v.text("heading", "Settings", heading)
                 v.describe_heading()
-                v.row("modes", segments(mut v, t)) { mut v =>
-                    choice(mut v, t, "Light", .Light { dark: false }, !s.dark)
-                    choice(mut v, t, "Dark", .Light { dark: true }, s.dark)
+                account_settings(mut v, s, t)
+                v.col("appearance", ui.Box { gap: 2.0 }) { mut v =>
+                    settings_look(mut v, s.appearance, t, width)
                 }
-                for j in 0..s.themes.len() {
-                    let theme = s.themes[j]
-                    v.row_ix(j, row_target(mut v, t)) { mut v =>
-                        v.on_click(.ChooseTheme { index: j })
-                        v.on_key(.Space, ui.Mods {}, .ChooseTheme { index: j })
-                        v.describe_click_label("Use ${theme.name}")
-                        v.describe_radio(s.theme == j)
-                        let preview = if s.dark { theme.dark.clone() } else { theme.light.clone() }
-                        v.col("sample", ui.Box { pad: ui.Insets.xy(16.0, 10.0), w: .Hug,
-                            style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(preview.background) ?? t.paper) }) }) { mut v =>
-                            v.text("type", "Aa", v.style(type_style(rgb(preview.accent) ?? t.accent, 25.0, ui.FACE_USER)))
-                        }
-                        v.text_box("label", theme.name, .Fill, .Hug, body)
-                        if s.theme == j { v.text("active", "Selected", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
-                    }
+                if !s.online() || !s.net.look_supported {
+                    account_text(mut v, t, "scope", "Changes last until you quit Pagehound.")
+                } else if s.net.save.is_some() && !s.net.conflict { account_text(mut v, t, "scope", "Saving appearance…") }
+                v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
+                    if s.online() { action(mut v, t, "Sign out", .SignOut) }
                 }
-                v.text_box("scope", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
-                action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
             }
         }
     }

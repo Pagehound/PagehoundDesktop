@@ -1,0 +1,169 @@
+namespace pagehound_desktop
+
+fn job_title(state: str, progress: u64, analysis: bool = true) -> str {
+    match state {
+        "running" => if analysis { "Matching narration · $progress%" } else { "Converting · $progress%" }
+        "requested" => "Awaiting approval"
+        "paused" => "Paused · $progress%"
+        "queued" => "Waiting to start"
+        "stopping" => "Stopping"
+        "complete" => "Ready"
+        "canceled" => "Canceled"
+        "expired" => "Expired"
+        "mismatch" => "Edition mismatch"
+        "failed" => "Needs attention"
+        _ => "Status unavailable"
+    }
+}
+
+priv fn job_label(verb: str, requesting: bool, awaiting: bool = false) -> str {
+    match verb {
+        "start" => if requesting { "Request analysis" } else { "Start analysis" }
+        "again" => if requesting { "Request reanalysis" } else { "Analyze again" }
+        "pause" => "Pause"
+        "resume" => "Resume"
+        "approve" => "Approve"
+        "retry" => "Retry"
+        "cancel" => if awaiting { "Cancel request" } else { "Cancel analysis" }
+        _ => ""
+    }
+}
+
+fn job_meter(mut v: ui.View<Msg>, t: Palette, state: str, progress: u64, width: f32, analysis: bool = true) {
+    let title = job_title(state, progress, analysis)
+    v.text_box("status", title, .Fill, .Hug, v.style(type_style(t.tint(0.84), 16.0)))
+    if progress == 0 || progress > 100 || !(state == "running" || state == "paused") { return }
+    v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>
+        v.rect("done", ui.Box { w: .Fixed { pt: width * progress.to_f32() / 100.0 }, h: .Fill,
+            style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.5 }) })
+    }
+    v.decorative()
+}
+
+fn jobs_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let q = s.net.work
+    let size = std.num.min<f32>(680.0, width)
+    v.col("activity", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll("jobs", ui.Box { h: .Fill, w: .Fixed { pt: size }, gap: 12.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("heading", "Activity", v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+                v.describe_heading()
+                action(mut v, t, "Refresh", .RefreshJobs)
+            }
+            if !q.feed_error.is_empty() { account_text(mut v, t, "error", q.feed_error) }
+            if q.rows.is_empty() && q.feed_error.is_empty() {
+                account_text(mut v, t, "empty", if q.feed { "Loading…" } else { "No recent activity." })
+            }
+            for row in q.rows {
+                let .Some(i) = s.record_index(row.item) else { continue }
+                let b = s.books[i]
+                let title = if row.kind == "align" { "Read Along" } else { "${std.text.upper(row.kind)} conversion" }
+                let state = if row.expired { "expired" } else { row.state.clone() }
+                let progress = row.progress
+                if row.kind == "align" && row.state == "failed" && !row.expired {
+                    if row.cause == .Some("mismatch") { state = "mismatch" }
+                    else if b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && job.id == row.id && job.state == row.state {
+                        if job.cause == .Some("mismatch") { state = "mismatch" }
+                    } else { progress = 0 }
+                }
+                let link = row.kind == "align" && !row.expired && row.state != "expired"
+                v.row(row.id, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0),
+                    style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if link { t.tint(0.08) } else { t.paper }) }) }) { mut v =>
+                    if link { activate(mut v, .OpenJob { id: row.id.clone() }, "${b.title}, $title, ${job_title(state, progress, link)}") }
+                    glyph(mut v, "kind", if link { .Narration } else { .Headphones }, 25.0, t.accent)
+                    v.decorative()
+                    v.col("book", ui.Box { gap: 7.0 }) { mut v =>
+                        v.text_box("name", b.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+                        v.text("kind", title, v.style(type_style(t.ink, 15.0, ui.FACE_SEMIBOLD)))
+                        job_meter(mut v, t, state, progress, size - 92.0, link)
+                    }
+                    if link { v.text("more", "›", v.style(type_style(t.accent, 23.0))); v.decorative() }
+                }
+            }
+        }
+    }
+}
+
+fn analysis_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let .Some(a) = s.net.account else { return }
+    let .Some((j, _)) = b.analysis_pair() else { return }
+    let q = s.net.work
+    book_identity(mut v, b, b, t, width)
+    heading(mut v, t, "Read Along analysis")
+    if !q.error.is_empty() {
+        account_text(mut v, t, "error", q.error)
+        action(mut v, t, "Check again", .RefreshJobs)
+        return
+    }
+    if q.replaced {
+        account_text(mut v, t, "changed", "This analysis changed since you opened Activity.")
+        action(mut v, t, "View current analysis", .RefreshJobs)
+        return
+    }
+    if !q.free() || q.verified != b.audio || q.selected.is_some() {
+        if q.problem.is_empty() { account_text(mut v, t, "pending", if q.pending.is_some() { "Saving…" } else { "Checking analysis…" }) }
+        return
+    }
+    let awaiting = b.editions[j].analysis is .Some(current) && current.state == "requested"
+    if q.consent is .Some(p) {
+        let prompt = if p.op.action == "cancel" {
+            if awaiting { "Cancel this request?" }
+            else if b.editions[j].analysis is .Some(job) && job.progress > 0 { "Cancel this analysis? Progress will be lost." }
+            else { "Cancel this analysis?" }
+        } else if p.requesting { "Request a new analysis from the beginning?" } else { "Analyze this book again from the beginning?" }
+        account_text(mut v, t, "prompt", prompt)
+        v.row("confirm", ui.Box { gap: 8.0 }) { mut v =>
+            action(mut v, if p.op.action == "cancel" { t.for_action("revoke") } else { t }, job_label(p.op.action, p.requesting, awaiting), .ConfirmJob, true)
+            action(mut v, t, "Back", .CancelJob)
+        }
+        return
+    }
+    let id = ""
+    let base: u64 = 0
+    if b.editions[j].analysis is .Some(job) {
+        id = job.id.clone()
+        base = job.revision
+        let mismatch = job.state == "failed" && job.cause == .Some("mismatch")
+        job_meter(mut v, t, if mismatch { "mismatch" } else { job.state.clone() }, job.progress, std.num.min<f32>(width, 680.0))
+        if !mismatch && !job.note.is_empty() { account_text(mut v, t, "note", job.note) }
+        if job.state != "complete" && !b.map_key().is_empty() {
+            account_text(mut v, t, "existing", "You can still use the previous matches.")
+        } else if mismatch {
+            account_text(mut v, t, "existing", "You can still read and listen separately.")
+        }
+    } else if !a.analyze && b.private_count() > 0 {
+        account_text(mut v, t, "access", "Private books require permission to run analysis.")
+    } else if !b.map_key().is_empty() {
+        account_text(mut v, t, "existing", "Read Along is ready.")
+    }
+    if !s.net.collections.free() || !s.net.edits.free() { return }
+    for verb in ["start", "approve", "resume", "retry", "pause", "again", "cancel"] {
+        if !analysis_allowed(a, b, verb) { continue }
+        let primary = verb != "cancel" && verb != "pause" && verb != "again"
+        action(mut v, t, job_label(verb, !a.analyze, awaiting), .ManageJob { action: verb.clone(), job: id.clone(), base }, primary)
+    }
+}
+
+fn work_notice(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let q = s.net.work
+    v.col("analysis-error", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        let text = q.problem.clone()
+        if !q.locked && q.pending is .Some(p) && s.record_index(p.op.item) is .Some(i) {
+            text = "${s.books[i].title} · ${job_label(p.op.action, p.requesting, p.awaiting)}. $text"
+        }
+        if std.text.char_count(text) > 120 {
+            v.scroll("review", ui.Box { h: .Fixed { pt: 88.0 } }) { mut v => account_text(mut v, t, "error", text) }
+        } else { account_text(mut v, t, "error", text) }
+        v.describe_live_polite()
+        let row = if v.width() < 420.0 { v.open_col("choices", ui.Box { gap: 4.0 }) }
+            else { v.open_row("choices", ui.Box { gap: 8.0 }) }
+        if q.locked { action(mut v, t, "Reload", .RetryJob) }
+        else {
+            if q.pending.is_some() {
+                action(mut v, t, "Try again", .RetryJob)
+                action(mut v, t, "Discard pending change", .DiscardJob)
+            } else { action(mut v, t, "Discard", .DiscardJob) }
+        }
+        v.end(move row)
+    }
+}

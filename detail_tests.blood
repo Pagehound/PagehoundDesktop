@@ -1,0 +1,61 @@
+namespace pagehound_desktop
+
+priv fn open_sample(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) needs { Audio } {
+    on(mut s, .Inspect { index, trigger: ui.Id.none() }, mut cmds)
+    let mode = s.mode
+    on(mut s, .Select { mode }, mut cmds)
+}
+
+test "looking at details and bookmarks does not claim a reading session" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        let prior = s.clock
+        on(mut s, .Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.panel == .Details && s.inspecting
+        on(mut s, .Show { panel: .Marks }, mut c)
+        on(mut s, .Show { panel: .Details }, mut c)
+        on(mut s, .Shelf, mut c)
+        assert s.clock == prior && !s.inspecting && s.current.is_none()
+        s.browser.query = "filtered"
+        s.filter = .Audio
+        on(mut s, .Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.mode == .Listen
+        on(mut s, .ByAuthor { id: "ellis" }, mut c)
+        assert s.browser.section == .Authors && s.browser.group == "ellis" && s.browser.query.is_empty() && s.filter == .All
+        assert s.clock == prior
+    }
+}
+
+test "book actions have usable targets and labels at every layout breakpoint" {
+    provide { std.sys.Host } {
+        let s = samples()?
+        s.inspect_book(0, ui.Id.none())
+        for width in [320.0f32, 375.0, 540.0, 830.0, 1080.0, 1440.0] {
+            let scene = ui.Scene.new<Msg>(width, 900.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let found: Vec<str> = []
+            for n in nodes {
+                let start = n.label_at.to_u64()
+                let name = names[start..start + n.label_len.to_u64()].to_str()?
+                if !(name == "Library" || name == "Bookmarks" || name == "Read" || name == "Listen" || name == "Read Along") { continue }
+                if n.role != ui.engine.Role.Button.raw() { continue }
+                assert n.x >= 0.0 && n.x + n.w <= width && n.w >= 44.0 && n.h >= 44.0
+                found.push(move name)
+            }
+            assert found == ["Library", "Bookmarks", "Read", "Listen", "Read Along"]
+            scene.close()
+        }
+    }
+}
+
+test "native paragraph coordinates follow Mobile and Web block boundaries" {
+    let markup = "<!DOCTYPE html><html><head><title>X</title></head><body><h1>One</h1><div>two &amp;   three<br/>four<script>skip</script><p hidden='true'>hide</p><svg><p>hidden</p></svg></div><ul><li>five</li></ul>six&nbsp;é</body></html>"
+    let .Some(rows) = linear_section(std.bytes.of_str(markup))? else { assert false; return }
+    assert rows == ["One", "two & three", "four", "five", "six é"]
+    assert find_position([Position { spine: 2, paragraph: 0 }], Place { spine: .Some(2) }) == .Some(0)
+    assert find_position([], Place { revision: 1 }).is_none()
+    assert fragment("<p>Été &amp; <em>snow</em></p><style>skip</style><p>海</p>")? == "Été & snow\n海"
+}

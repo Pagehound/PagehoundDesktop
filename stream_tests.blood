@@ -1,0 +1,194 @@
+namespace pagehound_desktop
+
+fn first_ebook(s: State) -> u64 {
+    for i in 0..s.books.len() { if s.books[i].epub_file().is_some() { return i } }
+    assert false
+    0
+}
+
+fn advance_stream(mut s: State, frame: u64) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some(i) = s.current else { assert false; return }
+    for n in 0..1200 {
+        s.stream_step(n % 10 == 0)
+        s.pump(true)
+        if !s.player.playing || (s.books[i].frame >= frame && frame < s.books[i].duration) { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert !s.player.failed && s.books[i].frame >= frame
+}
+
+// Start in track two, seek backwards across the boundary while playing,
+// expire the synthetic grant after audio starts and rotate it in place.
+priv fn cross_tracks(mut s: State, i: u64) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.stream_event(.Seek { frame: 24 * RATE }, mut c)
+    exchange(mut s)
+    assert s.stream_event(.Play, mut c) && s.stream.track == 1
+    advance_stream(mut s, 25 * RATE)
+    assert s.stream_event(.Seek { frame: RATE }, mut c)
+    assert s.player.playing && s.stream.track == 0
+    exchange(mut s)
+    assert s.books[i].editions[0].saved().seconds == 1.0
+    advance_stream(mut s, 2 * RATE)
+    let handle = s.stream.handle
+    let old = s.net.tokens.accessToken.clone()
+    assert s.net.request == 0 && s.net.job == .Idle
+    s.net.tokens.accessToken = "expired-disposable-token"
+    let rotations = 0u64
+    for _ in 0..1800 {
+        s.stream_step(false)
+        assert s.player.playing && s.stream.handle == handle
+        if s.net.job == .Renew && s.net.request == 0 {
+            assert s.stream.renew && s.stream.start > 0
+            rotations += 1
+        }
+        if s.net.job == .Renew { s.pump(true) }
+        if rotations == 1 && !s.stream.retried && !s.stream.renew { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert rotations == 1 && s.net.tokens.accessToken != old && s.net.tokens.accessToken != "expired-disposable-token"
+    assert !s.stream.retried && !s.stream.renew && !s.player.reconnecting
+    let before = s.books[i].frame
+    advance_stream(mut s, before + RATE / 2)
+    assert s.stream.handle == handle && s.stream.track == 0
+    assert s.stream_event(.Seek { frame: 23 * RATE }, mut c)
+    assert s.player.playing && s.stream.track == 1
+    advance_stream(mut s, 24 * RATE)
+    assert s.stream_event(.Play, mut c)
+    exchange(mut s)
+    assert to_frame(s.books[i].editions[0].saved().seconds) == s.books[i].frame
+}
+
+// Only invoked inside tools/test-server. libmpv uses the silent null sink.
+fn server_audio(mut s: State, download: bool) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    assert Media.available() != 0
+    s.decoder = true
+    let .Some(a) = s.net.account else { assert false; return }
+    assert a.download == download
+    let c = ui.Cmds.new<Msg>()
+    let count: u64 = 0
+    for i in 0..s.books.len() {
+        if s.books[i].audio.is_empty() { continue }
+        count += 1
+        s.stream.silent = true
+        s.inspect_book(i, ui.Id.none())
+        assert s.account_event(.ListenBook, mut c)
+        assert s.mode == .Listen && s.panel == .None && s.books[i].duration > RATE * 30
+        for track in s.books[i].editions[0].tracks { assert track.bytes > 2 * 262144 }
+        let multi = s.books[i].editions[0].tracks.len() > 1
+        let first = if multi { RATE * 19 } else { RATE * 10 }
+        assert s.stream_event(.Seek { frame: first }, mut c)
+        exchange(mut s)
+        assert s.net.progress.problem.is_empty() && s.books[i].editions[0].revision() == 1
+        assert s.net.usage.credited == s.net.usage.latest
+        s.net.usage.input(wall_ms(), false)
+        assert !s.net.usage.pending
+        assert s.stream_event(.Play, mut c)
+        assert s.player.playing
+        advance_stream(mut s, first + 2 * RATE)
+        assert (s.net.usage.credited == s.net.usage.latest) == !download
+        s.net.usage.flush(wall_ms())
+        exchange(mut s)
+        assert s.net.usage.credited == s.net.usage.latest
+        if multi {
+            assert s.stream.track == 1
+            assert s.books[i].editions[0].saved().seconds >= 19.9
+        } else if download {
+            // Wait for an actual server revision while the decoder continues
+            // playing one uninterrupted track. Reopen at a new speed midway.
+            let initial = s.books[i].editions[0].revision()
+            let changed = false
+            for n in 0..1650 {
+                s.stream_step(n % 10 == 0)
+                s.pump(true)
+                if !changed && s.books[i].frame >= 15 * RATE {
+                    assert s.stream_event(.Speed { quarters: 5 }, mut c)
+                    changed = true
+                }
+                if s.books[i].editions[0].revision() > initial { break }
+                std.time.sleep(std.time.millis(10))
+            }
+            let saved = s.books[i].editions[0].saved()
+            assert changed && s.player.playing && saved.revision > initial && !saved.finished
+            assert saved.seconds > 20.0 && saved.seconds < 30.0
+            assert s.stream_event(.Speed { quarters: 4 }, mut c)
+            advance_stream(mut s, s.books[i].frame + RATE)
+        }
+        assert s.stream_event(.Play, mut c)
+        assert !s.player.playing
+        let paused = s.books[i].frame
+        exchange(mut s)
+        assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none()
+        assert to_frame(s.books[i].editions[0].saved().seconds) == paused
+        assert s.account_event(.Shelf, mut c)
+        assert s.account_event(.Resume { index: i }, mut c)
+        assert s.books[i].frame == paused && !s.player.playing
+        // Opening a book with at most ten seconds left offers Replay.
+        // Choose the timestamp explicitly before exercising window close.
+        assert s.stream.replay == (s.books[i].duration - paused <= 10 * RATE)
+        assert s.stream_event(.Seek { frame: paused }, mut c)
+        assert !s.stream.replay && s.net.progress.pending.is_none()
+        assert s.stream_event(.Play, mut c)
+        advance_stream(mut s, paused + RATE)
+        s.finish_stream()
+        let closed = s.books[i].frame
+        exchange(mut s)
+        assert closed > paused && to_frame(s.books[i].editions[0].saved().seconds) == closed
+        assert !s.player.playing && s.net.progress.pending.is_none()
+        // A companion move received while the decoder is running must win.
+        assert s.stream_event(.Play, mut c)
+        advance_stream(mut s, closed + RATE)
+        s.books[i].frame = closed
+        s.adopt_audio(closed)
+        s.stream_step(true)
+        assert !s.player.playing && s.stream.handle == 0 && s.books[i].frame == closed
+        assert s.net.progress.pending.is_none()
+        if multi { cross_tracks(mut s, i) }
+        let end = s.books[i].duration
+        let revision = s.books[i].editions[0].revision()
+        assert s.stream_event(.Scrub { kind: .Start, frame: 5 * RATE }, mut c)
+        assert s.stream_event(.Scrub { kind: .Move, frame: 2 * RATE }, mut c)
+        assert s.net.progress.pending.is_none()
+        assert s.stream_event(.Scrub { kind: .End, frame: end - RATE }, mut c)
+        exchange(mut s)
+        assert s.books[i].editions[0].revision() == revision + 1
+        assert to_frame(s.books[i].editions[0].saved().seconds) == end - RATE
+        assert s.stream_event(.Play, mut c)
+        advance_stream(mut s, end)
+        exchange(mut s)
+        assert s.books[i].finished && !s.player.failed && !s.player.playing
+        assert s.stream_event(.Play, mut c)
+        assert s.player.buffering && s.books[i].frame == end
+        assert s.stream_event(.Play, mut c)
+        assert s.net.progress.pending.is_none() && s.books[i].finished && s.books[i].frame == end
+        assert s.account_event(.Shelf, mut c)
+        if s.net.account is .Some(user) && user.progressActionsV1 {
+            s.inspect_book(i, ui.Id.none())
+            assert s.account_event(.MoreOptions, mut c)
+            exchange(mut s)
+            let id = s.books[i].audio.clone()
+            change_progress(mut s, id, "unfinished")
+            assert !s.books[i].finished && s.books[i].editions[0].saved().seconds == end.to_f64() / RATE.to_f64()
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.ListenBook, mut c)
+            assert s.stream.replay && s.stream.checkpoint == end
+            assert s.stream_event(.Play, mut c)
+            for _ in 0..400 {
+                s.stream_step(false)
+                if s.books[i].frame != end && s.books[i].frame > 0 { break }
+                std.time.sleep(std.time.millis(10))
+            }
+            assert s.player.playing && s.stream.track == 0 && s.books[i].frame > 0 && s.books[i].frame < 5 * RATE
+            assert s.stream_event(.Play, mut c)
+            exchange(mut s)
+            assert !s.books[i].finished && s.books[i].editions[0].saved().seconds < 5.0
+            assert s.account_event(.Shelf, mut c)
+        }
+    }
+    assert count == 2
+}
+
+test "long audio clocks retain hours" {
+    assert timestamp(3662 * RATE) == "1:01:02"
+    assert timestamp(59 * RATE) == "0:59"
+}

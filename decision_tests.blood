@@ -1,0 +1,180 @@
+namespace pagehound_desktop
+
+priv fn preview_action(mut s: State, item: str, verb: str) {
+    let c = ui.Cmds.new<Msg>()
+    assert s.panel == .Actions
+    let scope: Filter = if both_editions(verb) { .Both } else if item == s.books[s.current ?? 0].audio { .Audio } else { .Ebooks }
+    assert s.account_event(.ManageEdition { value: scope }, mut c)
+    assert s.account_event(.PreviewAction { item: item.clone(), verb: verb.clone() }, mut c)
+    if s.net.progress.pending is .Some(immediate) {
+        assert immediate.request.kind == "progress" && progress_action(verb) != "reset" && immediate.request.item == item
+        assert s.net.decisions.draft.is_none() && s.net.action_pending()
+        return
+    }
+    let .Some(p) = s.net.decisions.draft else { assert false; return }
+    assert p.request.item == item && p.request.id.is_empty() && s.net.progress.pending.is_none()
+    assert s.account_event(.ConfirmAction, mut c)
+    assert s.net.action_pending()
+}
+
+priv fn change_progress(mut s: State, item: str, verb: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    preview_action(mut s, item, verb)
+    exchange(mut s)
+    assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none()
+    assert !s.net.decisions.failed && s.net.decisions.checking.is_empty()
+    assert s.net.decisions.committed
+}
+
+fn connected_decisions(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    let audio = s.books[0].audio.clone()
+    let text = s.books[0].ebook.clone()
+    assert s.account_event(.MoreOptions, mut c)
+    exchange(mut s)
+    assert s.panel == .Actions && !s.net.decisions.failed
+    assert s.account_event(.ManageEdition { value: .Both }, mut c)
+    assert s.account_event(.PreviewAction { item: audio.clone(), verb: "resetBoth" }, mut c)
+    assert s.net.decisions.draft.is_some()
+    assert s.account_event(.CancelAction, mut c)
+    assert s.net.progress.pending.is_none() && s.net.decisions.draft.is_none()
+    // The last bookmark jump displaced a previously saved place.
+    let .Some(prior) = s.books[0].editions[0].previous else { assert false; return }
+    let wrong = prior.clone()
+    wrong.place.revision += 1
+    s.books[0].editions[0].previous = .Some(wrong)
+    preview_action(mut s, text, "restore")
+    exchange(mut s)
+    assert !s.net.decisions.committed && s.net.progress.pending.is_none()
+    change_progress(mut s, text, "restore")
+    assert s.books[0].editions[0].saved().paragraph == prior.place.paragraph
+    if prior.otherPlace is .Some(other) { assert s.books[0].editions[1].saved().seconds == other.seconds }
+    let paragraph = s.books[0].editions[0].saved().paragraph
+    let time = s.books[0].editions[1].saved().seconds
+    assert paragraph > 0 && time > 0.0
+    if s.net.account is .Some(account) && account.progressActionsV1 {
+        let marks = s.books[0].editions[0].bookmarks.len() + s.books[0].editions[1].bookmarks.len()
+        let old = s.books[0].editions[0].revision()
+        s.net.decisions.edition = .All
+        s.books[0].resume = .Listen
+        assert s.account_event(.PreviewAction { item: audio.clone(), verb: "finishBoth" }, mut c)
+        assert s.net.progress.pending.is_none() && s.net.decisions.draft.is_none()
+        assert s.account_event(.PreviewAction { item: audio.clone(), verb: "finish" }, mut c)
+        assert s.net.action_pending()
+        exchange(mut s)
+        assert s.net.decisions.committed && s.net.decisions.edition == .Audio
+        assert s.books[0].editions[1].saved().manual && s.books[0].editions[1].saved().seconds == time
+        assert s.books[0].editions[0].revision() == old && s.books[0].finished && !s.books[0].started
+        change_progress(mut s, audio, "unfinished")
+        assert !s.books[0].editions[1].saved().manual && s.books[0].editions[1].saved().seconds == time
+        assert !s.books[0].finished && s.books[0].started
+        change_progress(mut s, text, "finish")
+        assert s.books[0].editions[0].saved().manual && !s.books[0].editions[1].saved().finished
+        change_progress(mut s, audio, "finishBoth")
+        assert s.books[0].editions[0].revision() == old + 1
+        for ed in s.books[0].editions { assert ed.saved().finished && ed.saved().manual }
+        change_progress(mut s, audio, "unfinishedBoth")
+        for ed in s.books[0].editions { assert !ed.saved().finished && !ed.saved().manual }
+        assert s.books[0].editions[0].saved().paragraph == paragraph && s.books[0].editions[1].saved().seconds == time
+        change_progress(mut s, text, "reset")
+        assert s.books[0].editions[0].saved().paragraph == 0 && s.books[0].editions[1].saved().seconds == time
+        assert s.net.decisions.undo.is_none()
+        change_progress(mut s, audio, "resetBoth")
+        assert s.books[0].matches_status(.New) && s.books[0].editions[1].saved().seconds == 0.0
+        assert s.books[0].editions[0].bookmarks.len() + s.books[0].editions[1].bookmarks.len() == marks
+    } else {
+        for verb in ["finishBoth", "resetBoth"] {
+            change_progress(mut s, audio, verb)
+            assert s.net.decisions.undo.is_some()
+            for ed in s.books[0].editions {
+                assert ed.saved().finished == (verb == "finishBoth")
+                if verb == "resetBoth" { assert ed.saved().paragraph == 0 && ed.saved().seconds == 0.0 }
+            }
+            change_progress(mut s, audio, "undo")
+            assert s.net.decisions.undo.is_none()
+            assert !s.books[0].editions[0].saved().finished && !s.books[0].editions[1].saved().finished
+            assert s.books[0].editions[0].saved().paragraph == paragraph && s.books[0].editions[1].saved().seconds == time
+        }
+        change_progress(mut s, text, "finish")
+        assert s.books[0].editions[0].saved().finished && !s.books[0].editions[1].saved().finished
+        change_progress(mut s, text, "unfinished")
+        assert !s.books[0].editions[0].saved().finished && s.books[0].editions[0].saved().paragraph == paragraph
+        change_progress(mut s, audio, "reset")
+        assert s.books[0].editions[0].saved().paragraph == paragraph && s.books[0].editions[1].saved().seconds == 0.0
+        change_progress(mut s, audio, "undo")
+        assert s.books[0].editions[1].saved().seconds == time
+    }
+    // Drop a successful response and replay the exact mutation on a new session.
+    preview_action(mut s, audio, "finishBoth")
+    s.pump(false)
+    let .Some(sent) = s.request_for() else { assert false; return }
+    assert s.net.job == .SavePlace && !s.net.progress.stored.is_empty()
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == 200
+    HTTPS.drop(s.net.request)
+    s.net.request = 0
+    s.leave_account()
+    exchange(mut s)
+    s.net.username = "matched"
+    s.net.password = "sample-local-127"
+    s.net.usage.now = wall_ms()
+    s.begin_login()
+    exchange(mut s)
+    assert s.net.action_pending() && !s.net.progress.problem.is_empty()
+    assert s.account_event(.RetryPlace, mut c)
+    s.pump(false)
+    let .Some(retry) = s.request_for() else { assert false; return }
+    assert sent.body == retry.body && sent.token != retry.token
+    exchange(mut s)
+    assert s.net.decisions.committed && !s.net.decisions.failed && s.net.decisions.undo.is_none()
+    assert s.net.progress.stored.is_empty() && s.books[0].editions[1].saved().finished
+}
+
+fn held_decisions(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    let audio = s.books[0].audio.clone()
+    assert s.account_event(.MoreOptions, mut c)
+    exchange(mut s)
+    assert s.books[0].on_hold() && s.books[0].editions[1].held.len() == 2
+    assert s.action_draft(0, audio, "finishBoth").is_none()
+    s.books[0].editions[1].held[0].revision += 1
+    preview_action(mut s, audio, "accept")
+    exchange(mut s)
+    assert !s.net.decisions.committed && s.books[0].editions[1].held.len() == 2
+    change_progress(mut s, audio, "keep")
+    assert s.books[0].editions[1].held.len() == 1 && s.books[0].editions[1].revision() == 0
+    let time = s.books[0].editions[1].held[0].seconds
+    change_progress(mut s, audio, "accept")
+    assert !s.books[0].on_hold() && s.books[0].editions[1].saved().seconds == time
+    assert s.books[0].editions[0].revision() == 0 && !s.books[0].map_key().is_empty()
+}
+
+test "a failed progress refresh blocks only its own book" {
+    let s = edit_sample()
+    let c = ui.Cmds.new<Msg>()
+    let b = s.books[0].clone()
+    b.audio = "second"
+    b.editions[0].id = "second"
+    s.books.push(move b)
+    s.panel = .Details
+    assert s.account_event(.MoreOptions, mut c)
+    s.receive_decisions(503, "")
+    assert s.net.busy_book(s.books[0]) && !s.net.busy_book(s.books[1])
+    assert s.account_event(.Show { panel: .Details }, mut c)
+    assert s.account_event(.ListenBook, mut c)
+    assert s.panel == .Details && !s.net.opening()
+    assert s.account_event(.Shelf, mut c)
+    s.inspect_book(1, ui.Id.none())
+    assert s.account_event(.MoreOptions, mut c)
+    assert s.net.decisions.checking == "second"
+    s.receive_decisions(200, std.json.encode(s.books[1].editions[0]))
+    assert !s.net.decisions.failed && !s.net.busy_book(s.books[1]) && s.net.busy_book(s.books[0])
+}
+
+test "a stale listening time past the end can be dismissed without using it" {
+    let s = edit_sample()
+    s.books[0].editions[0].held = [Held { id: "old", revision: 9, seconds: 40.0, updated: 0 }]
+    assert s.action_draft(0, "a", "accept").is_none()
+    assert s.action_draft(0, "a", "keep").is_some()
+}

@@ -1,0 +1,144 @@
+namespace pagehound_desktop
+
+// The filename is specific to one server incarnation and user. Store only
+// typed position data. Rebuild the destination from the authenticated session.
+priv fn journal_path(c: Connection) -> str needs { HTTPS } {
+    let .Some(account) = c.account else { return "" }
+    let .Some(server) = c.server else { return "" }
+    let dir = Vec.filled<u8>(4096, 0)
+    let n = HTTPS.preferences(mut dir)
+    if n == 0 || n >= dir.len() { return "" }
+    let .Ok(root) = try dir[0..n].to_str() else { return "" }
+    let key: Vec<str> = [c.origin.clone(), server.instance.clone(), "${server.generation}", account.userId.clone()]
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(key))))
+    "${root}place-$digest.json"
+}
+
+fn read_journal(path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    let .Ok(exists) = try std.os.exists(path) else { return .None }
+    if !exists { return .Some("") }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 16384) else { return .None }
+    let .Ok(text) = try data.to_str() else { return .None }
+    .Some(move text)
+}
+
+fn ProgressSync.persist(mut sync: ProgressSync) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let path = sync.path.clone()
+    if path.is_empty() { return false }
+    let .Ok(lock) = try std.sys.Fs.try_lock_path("$path.lock") else { return false }
+    let .Some(held) = move lock else { return false }
+    defer held.release()
+    if read_journal(path) != .Some(sync.stored.clone()) {
+        sync.changed = true
+        sync.reject("Another Pagehound window changed the pending save. Reload to discard this window’s edit.")
+        return false
+    }
+    let text = ""
+    if sync.pending is .Some(current) {
+        let copy = current.clone()
+        if copy.request.id.is_empty() {
+            let .Ok(uuid) = try std.Uuid.v4() else { return false }
+            copy.request.id = uuid.text()
+            copy.direct = copy.request.direct_place()
+        }
+        text = std.json.encode(copy)
+        sync.pending = .Some(move copy)
+    }
+    let .Ok(_) = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) else { return false }
+    sync.stored = move text
+    sync.dirty = false
+    true
+}
+
+priv fn valid_anchor(op: PlaceChange) -> bool {
+    if op.mapId.is_empty() { return !op.consent && op.anchor.is_none() }
+    if !safe_item(op.mapId) { return false }
+    if op.anchor is .Some(a) { return a.version == 1 && a.generation == op.generation && a.word < 800000 }
+    true
+}
+
+priv fn valid_pending(books: Vec<Book>, pending: Pending) -> bool {
+    let op = pending.request
+    if (try std.Uuid.parse(op.id)) is .Err ||
+        !safe_item(op.item) || op.seconds < 0.0 || !std.f64.is_finite(op.seconds) { return false }
+    if pending.intent is .Some(intent) { return pending.replaySeconds.is_none() && valid_decision(books, pending, intent) }
+    if op.kind != "place" || !valid_anchor(op) { return false }
+    if pending.later is .Some(later) {
+        if later.item != op.item || later.generation != op.generation || later.base != op.base ||
+            later.kind != "place" || op.consent || later.consent || !valid_anchor(later) ||
+            !later.id.is_empty() ||
+            later.otherBase != op.otherBase || later.otherGeneration != op.otherGeneration ||
+            later.pairRevision != op.pairRevision || later.followRevision != op.followRevision { return false }
+    }
+    for b in books {
+        let .Some(i) = b.edition_index(op.item) else { continue }
+        let ed = b.editions[i]
+        if pending.replaySeconds is .Some(seconds) {
+            if ed.kind != "audio" || !std.f64.is_finite(seconds) || seconds < 0.0 ||
+                seconds > ed.length_seconds() + 0.001 || !(pending.later is .Some(end) && end.finished) { return false }
+        }
+        if pending.later is .Some(next) && next.mapId != op.mapId {
+            // Ask and Keep apart only carry a map on natural completion.
+            // Either the finish or the following rewind can be in flight.
+            if ed.kind != "audio" || (next.finished == op.finished) ||
+                (next.finished && !op.mapId.is_empty()) || (op.finished && !next.mapId.is_empty()) { return false }
+        }
+        if ed.generation != op.generation || ed.pairRevision != op.pairRevision || ed.followRevision != op.followRevision { return false }
+        if ed.pair is .Some(id) {
+            let .Some(j) = b.edition_index(id) else { return false }
+            if op.otherGeneration != b.editions[j].generation { return false }
+            if !op.mapId.is_empty() {
+                // A completed write may itself have changed eligibility.
+                // Retry the exact original UUID and let the server check the map.
+                if op.consent && ed.kind == "epub" && op.anchor.is_none() { return false }
+            }
+        } else {
+            if !op.otherGeneration.is_empty() || !op.mapId.is_empty() { return false }
+            if pending.later is .Some(next) && !next.mapId.is_empty() { return false }
+        }
+        return true
+    }
+    false
+}
+
+fn State.prepare_places(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !s.online() || !s.net.catalog_ready { return }
+    let failed = "Couldn’t store your place on this device. Check disk space and close other Pagehound windows."
+    if s.net.progress.path.is_empty() && s.net.progress.problem.is_empty() {
+        let path = journal_path(s.net)
+        if path.is_empty() { s.net.progress.problem = failed; return }
+        let .Some(text) = read_journal(path) else {
+            s.net.progress.problem = "Can’t read the pending place file. Check its size and permissions in the Pagehound data folder."
+            return
+        }
+        s.net.progress.path = move path
+        s.net.progress.stored = text.clone()
+        if !text.is_empty() {
+            if (try std.json.decode<Pending>(text)) is .Ok(pending) && valid_pending(s.books, pending) && s.permits_progress(pending) {
+                // An earlier request may have been denied just before shutdown,
+                // even when the disk could not record the response.
+                pending.recovered = true
+                if pending.intent.is_some() {
+                    s.net.progress.problem = "Your last progress change wasn’t confirmed. Retry to check the original request."
+                } else if pending.request.consent {
+                    s.net.progress.problem = "Your last switch wasn’t confirmed. Retry to check the same request with Pagehound."
+                } else { s.net.progress.problem = "Your last save wasn’t confirmed. Retry it or discard this local change." }
+                s.net.progress.pending = .Some(move pending)
+            } else { s.net.progress.reject("The unsaved place doesn’t match this library. Use the server’s place?") }
+        }
+    }
+    if s.net.progress.pending is .Some(p) && s.net.progress.problem.is_empty() && !s.permits_progress(p) {
+        s.net.progress.reject("This server can’t apply the pending change. Discard it and reload?")
+        return
+    }
+    if s.net.progress.dirty && !s.net.progress.changed {
+        if !s.net.progress.persist() {
+            if !s.net.progress.changed { s.net.progress.problem = failed }
+            return
+        }
+    }
+    if s.net.progress.reload {
+        s.net.progress.reload = false
+        s.net.reload = true
+    }
+}

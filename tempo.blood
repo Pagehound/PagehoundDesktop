@@ -1,0 +1,80 @@
+namespace pagehound_desktop
+
+// Quarter units keep seeks and queue lengths exact for all eight Pagehound rates.
+fn speeds() -> Vec<u64> { [3, 4, 5, 6, 7, 8, 10, 12] }
+
+fn speed_label(quarters: u64) -> str {
+    let whole = quarters / 4
+    match quarters % 4 {
+        1 => "$whole.25×"
+        2 => "$whole.5×"
+        3 => "$whole.75×"
+        _ => "${whole}×"
+    }
+}
+
+// The offline player prepares just one short mono recording at a time.
+// Even at 0.75× the rendered buffer stays under 3 MiB.
+const TEMPO_LIMIT: u64 = 60 * RATE
+const HOP: u64 = 320
+
+// Find a similar waveform within 6 ms of the nominal source time. The
+// search never moves the next nominal start, so timing errors don't add up.
+priv fn align_voice(pcm: [u8], previous: u64, nominal: u64) -> u64 {
+    let last = pcm.len / 2 - HOP
+    let center = std.num.min(nominal, last)
+    let best = center
+    let error = std.i64.MAX
+    // Sample the overlap every 8 frames, then refine at full offset resolution.
+    for step in [4u64, 1u64] {
+        let radius: u64 = if step == 4 { 96 } else { 3 }
+        let lo = best - std.num.min(best, radius)
+        let hi = std.num.min(last, best + radius)
+        let candidate = lo
+        while candidate <= hi {
+            let sum: i64 = 0
+            let i: u64 = 0
+            while i < HOP && sum < error {
+                let diff = std.bytes.load_i16_le(pcm, (previous + i) * 2).to_i64() -
+                    std.bytes.load_i16_le(pcm, (candidate + i) * 2).to_i64()
+                sum += diff * diff
+                i += 8
+            }
+            if sum < error {
+                best = candidate
+                error = sum
+            }
+            candidate += step
+        }
+    }
+    best
+}
+
+// Waveform-similarity overlap-add. Mix 20 ms of each adjacent pair of
+// speech windows at the original sample rate instead of pitching the voice.
+fn stretch(pcm: [u8], quarters: u64) -> Vec<u8> {
+    let frames = pcm.len / 2
+    if frames == 0 || frames > TEMPO_LIMIT || !speeds().contains(quarters) { return [] }
+    if quarters == 4 { return pcm.to_vec() }
+    let count = (frames * 4 + quarters - 1) / quarters
+    let out = Vec.filled<u8>(count * 2, 0)
+    let start: u64 = 0
+    let written: u64 = 0
+    while written < count {
+        let n = std.num.min(HOP, count - written)
+        let next = if written == 0 || frames < HOP * 2 { 0 }
+            else { align_voice(pcm, std.num.min(start, frames - HOP), written * quarters / 4) }
+        for j in 0..n {
+            let at = if frames < HOP * 2 { (written + j) * quarters / 4 } else { next + j }
+            let b = std.bytes.load_i16_le(pcm, at * 2).to_i32()
+            let a = if frames < HOP * 2 || start + j >= frames { b }
+                else { std.bytes.load_i16_le(pcm, (start + j) * 2).to_i32() }
+            let sample = a + (b - a) * j.to_i32() / HOP.to_i32()
+            out[(written + j) * 2] = (sample & 255).to_u8()
+            out[(written + j) * 2 + 1] = ((sample >> 8) & 255).to_u8()
+        }
+        start = next + HOP
+        written += n
+    }
+    move out
+}

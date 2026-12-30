@@ -1,0 +1,535 @@
+namespace pagehound_desktop
+
+priv fn reply(mut s: State, code: i32, data: str = "") {
+    s.receive(code, std.bytes.of_str(data))
+}
+
+priv fn fake_login(mut s: State) {
+    s.settings = .Account
+    s.net.origin = "https://books.example.org:8080/"
+    s.net.username = "reader"
+    s.net.password = "sample"
+    s.begin_login()
+    assert s.net.job == .Discover
+    let .Some(info) = s.request_for() else { assert false; return }
+    assert info.path == "/v1/info" && info.body == "" && info.token == ""
+    reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\"}")
+    assert s.net.job == .Login
+    s.net.clear_password()
+    reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"accessToken\":\"first\",\"refreshToken\":\"rotate\"}")
+    assert s.net.job == .Catalog
+}
+
+priv fn empty_page() -> str {
+    "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"collections\":[],\"cursor\":null,\"items\":[],\"snapshot\":\"edition\"}"
+}
+
+test "only a bare HTTPS origin and item paths can receive account data" {
+    assert server_origin("https://BookS.example.org:8080/") == .Some("https://books.example.org:8080")
+    assert server_origin("https://[::1]:8443").is_some()
+    for raw in ["http://localhost", "https://", "https://one:123456", "https://one@two", "https://one/?a",
+        "https://one/two", "https://x#two", "https://one\\two", "https://x\nanother", "https://one//"] {
+        assert server_origin(raw).is_none()
+    }
+    for raw in ["..", "id/2", "a\\b", "id?path", "a#b", "%2f", "x\nmore"] { assert !safe_item(raw) }
+    assert !valid_token("x\r\nheader") && !valid_token("") && valid_token("opaque.token")
+    let s = State { books: [], settings: .Account }
+    s.net.origin = "https://sample.org"
+    s.net.username = "test"
+    s.net.password = "local"
+    s.begin_login()
+    reply(mut s, 302)
+    assert s.net.job == .Idle && s.net.password == "" && s.net.server.is_none()
+    s.net.password = "local"
+    s.begin_login()
+    reply(mut s, 200, empty_page().replace("Pagehound", "Other"))
+    assert s.net.job == .Idle && s.net.password == ""
+}
+
+test "password field masks Unicode, replaces selections and clears on exit" {
+    let c = Connection {}
+    c.edit_password(ui.FieldChange { operation: .Paste, text: "éA3", selection: c.masked.selection })
+    assert c.masked.value == "***" && c.password == "éA3"
+    c.masked.select(1, 2)
+    c.edit_password(ui.FieldChange { operation: .Type, text: "β", selection: c.masked.selection })
+    assert c.masked.value == "***" && c.password == "éβ3"
+    c.edit_password(ui.FieldChange { operation: .Backspace, selection: c.masked.selection })
+    assert c.masked.value == "**" && c.password == "é3"
+    c.clear_password()
+    assert c.masked.value == "" && c.password == ""
+}
+
+test "stage pages, encode cursors, restart once and isolate accounts from samples" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        let sample = s.books[0].title.clone()
+        fake_login(mut s)
+        let first = empty_page().replace("null", "\"a&b+c\"").replace("\"items\":[]",
+            "\"items\":[{\"id\":\"mail\",\"kind\":\"epub\",\"title\":\"Online\",\"author\":\"A\",\"pair\":null}]")
+        reply(mut s, 200, first)
+        assert s.books.len() == 4 && !s.online()
+        let .Some(next) = s.request_for() else { assert false; return }
+        assert next.path == "/v1/catalog?cursor=a%26b%2Bc" && next.token == "first"
+        reply(mut s, 410)
+        assert s.net.pages.is_empty() && s.net.job == .Catalog && s.net.restarted
+        reply(mut s, 200, first)
+        reply(mut s, 200, empty_page().replace("\"collections\":[],", ""))
+        assert s.online() && s.books.len() == 1 && s.books[0].text.is_empty()
+        reply(mut s, 404)
+        assert !s.net.look_supported
+        s.schedule()
+        let .Some(activity) = s.request_for() else { assert false; return }
+        assert activity.body.is_empty() && activity.method == 1 && activity.path == "/v1/session/activity"
+        reply(mut s, 405)
+        assert s.net.usage.unsupported
+        assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut cmds)
+        assert s.account_event(.Rate { stars: 4 }, mut cmds) && s.books[0].rating == 0
+        assert s.account_event(.Edit { task: .Create }, mut cmds) && s.edit is .None
+        assert s.account_event(.Shelf, mut cmds)
+        assert s.account_event(.Reload, mut cmds)
+        reply(mut s, 200, first)
+        reply(mut s, 503)
+        assert s.online() && s.books.len() == 1 && s.net.pages.is_empty()
+        s.leave_account()
+        assert !s.online() && s.books.len() == 4 && s.books[0].title == sample
+        reply(mut s, -1)
+        assert s.net.tokens.accessToken.is_empty() && s.net.notice.contains("locally")
+        reply(mut s, 200, first)
+        assert !s.online() && s.books.len() == 4
+    }
+}
+
+test "scope drift, changing grants and repeated expiry never publish partial data" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page().replace("9007199254740993", "9007199254740992"))
+    assert !s.online() && s.net.account.is_none()
+    fake_login(mut s)
+    reply(mut s, 200, empty_page().replace("true", "false"))
+    assert s.net.restarted && s.net.job == .Catalog && !s.online()
+    reply(mut s, 410)
+    assert s.net.job == .Logout && !s.online()
+    reply(mut s, 200)
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    assert s.online() && s.books.is_empty()
+    s.net.job = .Catalog
+    reply(mut s, 200, empty_page().replace("\"userId\":\"a\"", "\"userId\":\"b\""))
+    assert !s.online() && s.net.tokens.refreshToken.is_empty()
+}
+
+test "a fresh catalog after 410 can adopt new grants without a second restart" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page().replace("null", "\"abc\""))
+    reply(mut s, 410)
+    reply(mut s, 200, empty_page().replace("true", "false"))
+    let .Some(a) = s.net.account else { assert false; return }
+    assert s.online() && s.net.catalog_ready && !a.download && !s.net.restarted
+    s.net.job = .Catalog
+    reply(mut s, 200, empty_page())
+    assert s.net.restarted && !s.net.catalog_ready
+    reply(mut s, 503)
+    assert s.online() && !s.net.catalog_ready && s.settings == .Appearance && !s.net.notice.is_empty()
+}
+
+test "returning to page one of 96 titles preserves all 24 visible covers" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    for i in 0..96 {
+        let cover = if i < 72 { ui.ImageId { raw: 1 } } else { ui.ImageId.none() }
+        s.books.push(Book { title: "Title ${i + 100}", author: "A", ebook: "item$i", audio: "", cover })
+    }
+    for offset in [72u64, 0] {
+        s.browser.offset = offset
+        s.queue_covers()
+        assert s.net.visible.len() == 24
+        for j in offset..offset + 24 {
+            assert s.net.visible.contains(j)
+            let .Some(i) = s.evict_candidate(s.books) else { assert false; return }
+            assert !s.net.visible.contains(i)
+            s.books[i].cover = ui.ImageId.none()
+            s.books[j].cover = ui.ImageId { raw: 1 }
+        }
+        for j in s.net.visible { assert !s.books[j].cover.is_none() }
+    }
+}
+
+test "401 rotates once and retries only the interrupted operation" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 401)
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.path == "/v1/refresh" && req.token.is_empty() && req.body.contains("rotate")
+    reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"accessToken\":\"second\",\"refreshToken\":\"rotated\"}")
+    assert s.net.job == .Catalog && s.net.tokens.accessToken == "second" && s.net.tokens.refreshToken == "rotated"
+    reply(mut s, 401)
+    assert s.net.job == .Idle && s.net.account.is_none()
+    fake_login(mut s)
+    reply(mut s, 401)
+    reply(mut s, -1)
+    assert s.net.job == .Idle && s.net.tokens.refreshToken.is_empty()
+}
+
+test "server and mobile block digest vector, EPUB bounds and proof of authorization" {
+    provide { std.sys.Host } {
+        let bytes: Vec<u8> = []
+        for i in 0..524307 { bytes.push((i % 251).to_u8()) }
+        assert track_digest(bytes) == "7b934e1e04e979d3d3835582dcb3569d41faf47647490c425aa9a767d01d2a2e"
+        let raw = std.sys.Fs.read("fixtures/mail.epub")?
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        let digest = track_digest(raw)
+        let gen = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(digest)))
+        let track = Track { path: "/v1/files/id/1", mime: "application/epub+zip", bytes: raw.len(), sha256: digest }
+        let ed = Edition { id: "id", author: "A", kind: "epub", title: "B", generation: gen, tracks: [track], pair: .None }
+        s.books.push(Book { author: "A", title: "B", audio: "", ebook: "id", editions: [ed] })
+        s.current = .Some(0)
+        assert s.epub_track().is_some()
+        s.net.job = .Ebook
+        let .Some(req) = s.request_for() else { assert false; return }
+        assert req.timeout_ms == 180000
+        s.open_epub(-1, [])
+        assert s.net.read_error.contains("download")
+        s.open_epub(200, bytes)
+        assert s.books[0].text.is_empty() && s.net.read_error.contains("verify")
+        s.open_epub(200, raw)
+        assert s.books[0].text.len() == 4 && s.net.read_error.is_empty()
+        s.books[0].editions[0].tracks[0].path = "//other"
+        assert s.epub_track().is_none()
+        assert epub_path("OPS/book.opf", "../../evil").is_none()
+        assert epub_path("OPS/book.opf", "https://elsewhere").is_none()
+    }
+}
+
+test "an oversized chapter is distinguishable from a valid page without paragraphs" {
+    let page = std.text.repeat("<p>x</p>", 50001)
+    assert paragraphs_in(std.bytes.of_str(page))?.is_none()
+    assert paragraphs_in(std.bytes.of_str("<h1>A</h1>"))?.is_some()
+}
+
+test "409 appearance review preserves the open passage and unrelated server choices" {
+    let s = State { books: [] }
+    let cmds = ui.Cmds.new<Msg>()
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    reply(mut s, 200, "{\"revision\":\"one\",\"mode\":\"light\",\"theme\":\"paper\",\"night\":\"same\"}")
+    s.books.push(Book { title: "B", author: "A", ebook: "id", audio: "", text: ["one", "two"], unmapped_paragraph: 1 })
+    s.current = .Some(0)
+    s.net.job = .SaveLook
+    s.net.edit_kind = .Style
+    s.net.save = .Some(LookChange { revision: "one", mode: "dark", theme: "paper", night: "same" })
+    reply(mut s, 409)
+    assert s.net.job == .Conflict && s.net.conflict
+    reply(mut s, 200, "{\"revision\":\"two\",\"mode\":\"light\",\"theme\":\"\",\"night\":\"paper\"}")
+    assert s.appearance.revision == "two" && s.net.job == .Idle && s.net.conflict
+    assert s.current == .Some(0) && s.books[0].unmapped_paragraph == 1 && s.settings == .Closed
+    assert s.account_event(.ReviewLook, mut cmds)
+    let .Some(p) = s.preview else { assert false; return }
+    assert p.mode == "dark" && p.theme == "" && p.night == "paper"
+    assert s.net.save.is_none()
+    assert !s.account_event(.FinishLook { apply: true }, mut cmds)
+    s.preview = .None
+    s.schedule()
+    assert s.net.job == .SaveLook
+    reply(mut s, 503)
+    assert !s.net.notice.is_empty() && s.current == .Some(0) && s.books[0].unmapped_paragraph == 1
+    assert s.account_event(.DismissNotice, mut cmds) && s.net.notice.is_empty()
+}
+
+priv fn wait_for_reply(request: u64) needs { HTTPS, std.sys.Clock } {
+    for _ in 0..1000 {
+        if HTTPS.status(request) != 0 { break }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+fn exchange(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.pump(false)
+    for _ in 0..1500 {
+        if s.net.request == 0 { break }
+        std.time.sleep(std.time.millis(10))
+        s.pump(true)
+        if !s.net.image.is_empty() { s.net.covers.clear() }
+    }
+    assert s.net.request == 0 && s.net.job == .Idle
+}
+
+priv fn connected_sections(mut s: State, i: u64) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    let id = s.books[i].ebook.clone()
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    assert s.reading_tab == .Contents
+    assert s.account_event(.Passage { paragraph: 7 }, mut c)
+    exchange(mut s)
+    assert s.books[i].editions[0].place is .Some(p) && p.spine == .Some(2) && p.paragraph == 0 && !p.finished
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    assert s.account_event(.ReaderTab { tab: .Find }, mut c)
+    s.find_passages("LANTERN")
+    assert s.hits == [8u64]
+    assert s.account_event(.Passage { paragraph: s.hits[0] }, mut c)
+    exchange(mut s)
+    assert s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+    s.current = .None
+    s.net.reload = true
+    exchange(mut s)
+    let j = first_ebook(s)
+    assert s.books[j].ebook == id
+    s.inspect_book(j, ui.Id.none())
+    assert s.account_event(.ReadBook, mut c)
+    exchange(mut s)
+    s.align_reader()
+    assert s.books[j].unmapped_paragraph == 8 && s.flow.rows.anchor.row == 1 && !s.flow.dirty
+    let scene = ui.Scene.new<Msg>(1080.0, 750.0)
+    layout_text(mut s, mut scene)
+    assert s.flow.at_end() && s.net.progress.pending.is_none()
+    assert s.account_event(.FinishText, mut c)
+    scene.close()
+    exchange(mut s)
+    assert s.panel == .Details && s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+    assert s.books[j].editions[0].place is .Some(end) && end.spine == .Some(2) && end.paragraph == 2 && end.finished
+    s.panel = .None
+}
+
+// tools/test-server supplies an isolated trust store and a one-use loopback
+// port. Normal test runs make no network requests.
+test "disposable Pagehound HTTPS server" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        assert server_origin("http://127.0.0.1:8080").is_none()
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535
+        let s = State { books: [], settings: .Account }
+        defer HTTPS.drop(s.net.request)
+        s.net.origin = "https://127.0.0.1:$n"
+        s.net.username = "reader"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert !s.online() && s.net.account.is_none()
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "reader"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        if std.sys.Env.var("PAGEHOUND_TEST_REJECT").is_some() {
+            assert !s.online() && s.net.account.is_none()
+            return
+        }
+        assert s.online() && s.books.len() == 56 && !s.net.image.is_empty()
+        check_range_recovery()
+        assert s.net.password == "" && s.net.look_supported && !s.appearance.revision.is_empty()
+        let old = s.net.tokens.accessToken.clone()
+        s.net.job = .Renew
+        s.net.retry = .NoResume
+        exchange(mut s)
+        assert s.online() && old != s.net.tokens.accessToken && s.net.usage.latest == 1 && s.net.usage.credited == 1
+        let index = first_ebook(s)
+        if s.net.account is .Some(a) && a.progressActionsV1 {
+            for i in 0..s.books.len() {
+                if i == index || s.books[i].ebook.is_empty() { continue }
+                connected_untouched(mut s, i, false)
+                break
+            }
+        }
+        s.current = .Some(index)
+        s.net.job = .Ebook
+        exchange(mut s)
+        assert s.books[index].text.len() == 10 && s.books[index].sections == 3 && s.net.progress.problem.is_empty()
+        let c = ui.Cmds.new<Msg>()
+        let item = s.books[index].ebook.clone()
+        assert s.net.progress.pending.is_none()
+        assert s.account_event(.ReadAt { paragraph: 2 }, mut c)
+        s.pump(false)
+        assert s.net.job == .SavePlace && s.net.request != 0 && !s.net.progress.stored.is_empty()
+        let .Some(first) = s.request_for() else { assert false; return }
+        assert first.path == "/v1/change" && first.method == 1
+        assert s.account_event(.ReadAt { paragraph: 1 }, mut c)
+        s.prepare_places()
+        let .Some(still) = s.request_for() else { assert false; return }
+        assert still.body == first.body && s.net.progress.stored.contains("later")
+        // Lose the accepted receipt, then sign back in. The exact first UUID
+        // must replay before sending the later rewind with its new base.
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 200
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "reader"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert !s.net.progress.problem.is_empty() && s.net.progress.pending.is_some()
+        assert s.account_event(.RetryPlace, mut c)
+        exchange(mut s)
+        assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none() && s.net.progress.stored.is_empty()
+        assert s.books[index].ebook == item && s.books[index].editions[0].revision() == 2
+        s.net.reload = true
+        exchange(mut s)
+        s.current = .Some(index)
+        s.net.job = .Ebook
+        exchange(mut s)
+        assert s.books[index].ebook == item && s.books[index].unmapped_paragraph == 1
+        assert s.books[index].started && s.books[index].editions[0].revision() == 2
+        connected_sections(mut s, index)
+        s.current = .None
+        server_audio(mut s, true)
+        s.net.edit_kind = .Style
+        s.net.save = .Some(LookChange { revision: s.appearance.revision.clone(), theme: "", night: "same", mode: "dark" })
+        exchange(mut s)
+        assert s.appearance.mode == "dark"
+        s.leave_account()
+        exchange(mut s)
+        assert s.net.notice == "" && !s.online() && s.books.is_empty()
+        s.net.username = "listener"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        server_audio(mut s, false)
+        s.leave_account()
+        exchange(mut s)
+        s.folds = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        s.net.username = "matched"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        connected_handoff(mut s)
+        connected_edits(mut s)
+        recover_book_edits(mut s)
+        connected_decisions(mut s)
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "decisions"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        held_decisions(mut s)
+        s.leave_account()
+        exchange(mut s)
+        // The mark-read test below requires a companion with revision zero.
+        // An explicit unfinished decision is a different prior reading history.
+        s.net.username = "freshmarks"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        if s.net.account is .Some(a) && a.progressActionsV1 { connected_untouched(mut s, 0, true) }
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "finisher"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        s.inspect_book(0, ui.Id.none())
+        assert s.books[0].editions[1].follow == "ask"
+        assert s.account_event(.ListenBook, mut c)
+        let duration = s.books[0].duration
+        assert s.books[0].timing.id.is_empty() && duration > RATE * 40
+        assert s.stream_event(.Seek { frame: duration - RATE }, mut c)
+        s.pump(false)
+        let .Some(direct) = s.net.progress.pending else { assert false; return }
+        assert direct.request.mapId.is_empty() && s.net.request != 0
+        assert s.stream_event(.Play, mut c)
+        // Let the decoder run while withholding the first save's reply.
+        for _ in 0..1000 {
+            s.stream_step(false)
+            if !s.player.playing { break }
+            yield_device()
+        }
+        assert !s.player.failed && s.books[0].frame == duration
+        s.prepare_places()
+        let .Some(queued) = s.net.progress.pending else { assert false; return }
+        let .Some(finish) = queued.later else { assert false; return }
+        assert finish.finished && !finish.mapId.is_empty()
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 200
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "finisher"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert !s.net.progress.problem.is_empty() && s.net.progress.pending.is_some()
+        assert s.account_event(.RetryPlace, mut c)
+        exchange(mut s)
+        assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none()
+        assert s.books[0].editions.len() == 2
+        for ed in s.books[0].editions {
+            let .Some(place) = ed.place else { assert false; return }
+            assert place.finished
+        }
+        if s.net.account is .Some(user) && user.progressActionsV1 {
+            s.inspect_book(0, ui.Id.none())
+            let id = s.books[0].audio.clone()
+            assert s.account_event(.MoreOptions, mut c)
+            exchange(mut s)
+            change_progress(mut s, id, "unfinishedBoth")
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.ListenBook, mut c)
+            let near = s.books[0].duration - 4 * RATE
+            assert s.stream_event(.Seek { frame: near }, mut c)
+            exchange(mut s)
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.MoreOptions, mut c)
+            exchange(mut s)
+            change_progress(mut s, id, "finish")
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.ListenBook, mut c)
+            exchange(mut s)
+            assert s.stream.replay && s.books[0].frame == near && s.stream.checkpoint == near
+            assert s.net.progress.pending.is_none()
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.MoreOptions, mut c)
+            exchange(mut s)
+            change_progress(mut s, id, "unfinished")
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.Follow { mode: "together" }, mut c)
+            exchange(mut s)
+            assert !s.books[0].map_key().is_empty() && s.books[0].text.is_empty()
+            assert s.account_event(.ListenBook, mut c)
+            exchange(mut s)
+            assert !s.books[0].text.is_empty() && s.mode == .Listen && !s.inspecting
+            assert s.stream.replay && s.books[0].frame == near && s.stream.checkpoint == near
+        }
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "variable"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert s.online() && s.books.len() == 1 && s.books[0].editions[0].tracks.len() == 2
+        s.inspect_book(0, ui.Id.none())
+        assert s.account_event(.ListenBook, mut c)
+        assert s.books[0].duration > 3 * RATE
+        assert s.stream_event(.Play, mut c)
+        advance_stream(mut s, s.books[0].duration)
+        exchange(mut s)
+        assert s.books[0].finished && !s.player.failed
+        s.leave_account()
+        exchange(mut s)
+        s.net.username = "guest"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert s.online() && s.books.is_empty() && s.appearance.mode == "system"
+        s.leave_account()
+        exchange(mut s)
+        assert s.net.tokens.accessToken.is_empty() && s.net.tokens.refreshToken.is_empty()
+    }
+}

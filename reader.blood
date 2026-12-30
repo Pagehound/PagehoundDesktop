@@ -4,31 +4,12 @@ fn timestamp(frame: u64) -> str {
     let secs = frame / RATE
     let min = secs / 60
     let rem = secs % 60
-    if rem < 10 { "${min}:0${rem}" } else { "${min}:${rem}" }
-}
-
-fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32) {
-    let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
-    v.key(.Space, ui.Mods {}, .Play)
-    v.key(.Char { ch: 'p' }, ui.Mods {}, .Play)
-    v.col("player", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
-        if p.failed {
-            v.text("error", "Audio unavailable. Check your output and press Play to retry.", times)
-        }
-        v.row("time", ui.Box { align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            v.text("elapsed", timestamp(b.frame), times)
-            waveform(mut v, b, t, std.num.max<f32>(60.0, width - 128.0))
-            v.text("total", timestamp(b.frames()), times)
-        }
-        v.row("transport", ui.Box { justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
-            let jump = 5 * RATE
-            action(mut v, t, "−5 s", .Seek { frame: b.frame - std.num.min(jump, b.frame) })
-            v.describe_label("Back five seconds")
-            action(mut v, t, if p.playing { "Pause" } else { "Play" }, .Play, true)
-            action(mut v, t, "+5 s", .Seek { frame: b.frame + jump })
-            v.describe_label("Forward five seconds")
-        }
-    }
+    let seconds = if rem < 10 { "0$rem" } else { "$rem" }
+    if min < 60 { return "$min:$seconds" }
+    let minutes = min % 60
+    let middle = if minutes < 10 { "0$minutes" } else { "$minutes" }
+    let hours = min / 60
+    "$hours:$middle:$seconds"
 }
 
 fn mode_name(mode: Mode) -> str {
@@ -39,18 +20,23 @@ fn mode_name(mode: Mode) -> str {
     }
 }
 
+fn Book.selectable(b: Book, mode: Mode) -> bool {
+    if mode == .Along && b.switchable { return !b.map_key().is_empty() }
+    b.supports(mode) || (b.switchable && mode != .Along)
+}
+
 fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode, width: f32) {
     let choices = [Mode.Read, .Listen, .Along]
     // Include the segmented control inset, each button's padding and its icon gap.
     let needed: f32 = 8.0
     for item in choices {
-        if b.supports(item) {
+        if b.selectable(item) {
             needed += action_width(mut v, mode_name(item), .Select { mode: item })
         }
     }
     v.row("modes", segments(mut v, t)) { mut v =>
         for item in choices {
-            if b.supports(item) {
+            if b.selectable(item) {
                 choice(mut v, t, mode_name(item), .Select { mode: item }, mode == item, width >= needed)
             }
         }
@@ -59,7 +45,7 @@ fn modes(mut v: ui.View<Msg>, t: Palette, b: Book, mode: Mode, width: f32) {
 
 // During silence keep the last page in view. Only an active cue gets a marker.
 fn reading_paragraph(b: Book) -> u64 {
-    if !b.supports(.Along) { return b.unmapped_paragraph }
+    if !b.timing.id.is_empty() || !b.supports(.Along) { return b.unmapped_paragraph }
     let result: u64 = 0
     for i in 0..b.cues.len() {
         if b.frame < b.cues[i].start { break }
@@ -71,30 +57,34 @@ fn reading_paragraph(b: Book) -> u64 {
 fn page_start(b: Book) -> u64 { reading_paragraph(b) / 2 * 2 }
 
 fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading) {
-    let first = page_start(b)
+    let synced = mode == .Along && !b.timing.id.is_empty()
+    let top = if synced { b.detached ?? b.narrated }
+        else if !b.positions.is_empty() { b.unmapped_paragraph } else { page_start(b) }
+    let first = top / 2 * 2
+    let following = synced && b.detached.is_none()
     let matched = b.supports(.Along)
     let marked: Option<u64> = if !options.marker { .None }
-        else if matched { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
+        else if synced { b.timing.at(b.frame) }
+        else if matched && b.timing.id.is_empty() { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
     let selectable = mode == .Read
     let row = if selectable {
         v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
     } else { ui.StyleId.none() }
-    let size = options.size.to_f32()
-    let body = v.style(ui.Style { color: .Some(t.ink), font: ui.Font {
-        face: if options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR }, size_pt: size,
-        line_height: size * 1.65, explicit_face: true
-    } })
-    v.scroll("page-$first", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+    let body = v.style(reader_type(t, options))
+    let body_group = v.open_col("passages", ui.Box { h: .Fill })
+    let key = if following { "following-$top" } else { "page-$top" }
+    v.scroll(key, ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
         v.col("title", ui.Box { gap: 4.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             v.text("title", b.title, v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
             v.describe_heading()
             v.text("author", b.author, v.style(type_style(t.tint(0.72), 16.0)))
         }
-        for i in first..std.num.min(first + 2, b.text.len()) {
+        for i in top..std.num.min(first + 2, b.text.len()) {
             v.row_ix(i, ui.Box { gap: 13.0, style: row }) { mut v =>
                 if selectable {
                     v.on_click(.ReadAt { paragraph: i })
                     v.on_key(.Space, ui.Mods {}, .ReadAt { paragraph: i })
+                    v.on_key(.Enter, ui.Mods {}, .ReadAt { paragraph: i })
                     v.describe_click_label("Set reading position to paragraph ${i + 1}")
                 }
                 let ink = if marked == .Some(i) { t.accent } else { ui.Color.clear() }
@@ -104,11 +94,29 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading)
             }
         }
     }
+    v.end(move body_group)
+    if following {
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => if dy != 0.0 { .Send(.BrowseText { row: top }) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+    if synced {
+        v.row("follow", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            if first >= 2 { action(mut v, t, "Previous", .BrowseText { row: first - 2 }) }
+            if b.detached.is_some() { action(mut v, t, "Rejoin audio", .Rejoin, true) }
+            else { v.text("number", "Page ${first / 2 + 1} of ${(b.text.len() + 1) / 2}", v.style(type_style(t.tint(0.72), 15.0))) }
+            if first + 2 < b.text.len() { action(mut v, t, "Next", .BrowseText { row: first + 2 }) }
+        }
+    }
     if mode == .Read {
         v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
-            if first >= 2 {
-                v.key(.Left, ui.Mods {}, .ReadAt { paragraph: first - 2 })
-                action(mut v, t, "Previous", .ReadAt { paragraph: first - 2 })
+            if top > 0 {
+                let previous = if first < top { first } else { first - 2 }
+                v.key(.Left, ui.Mods {}, .ReadAt { paragraph: previous })
+                action(mut v, t, "Previous", .ReadAt { paragraph: previous })
             }
             v.text("number", "Page ${first / 2 + 1} of ${(b.text.len() + 1) / 2}", v.style(type_style(t.tint(0.72), 15.0)))
             if first + 2 < b.text.len() {
@@ -119,26 +127,25 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading)
     }
 }
 
-fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading) {
-    let measure = std.num.min<f32>(width, 712.0)
-    let both = b.supports(.Read) && b.supports(.Listen)
+fn Book.show_modes(b: Book) -> bool {
+    b.switchable || (b.supports(.Read) && b.supports(.Listen))
+}
+
+priv fn opened(mut v: ui.View<Msg>, b: Book, mode: Mode, p: Player, t: Palette, width: f32, options: Reading, refresh: bool, flow: ReadingFlow, can_finish: bool) {
+    let measure = std.num.min<f32>(width, if mode == .Listen { 1040.0 } else { 712.0 })
     v.col("work", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-        if both { modes(mut v, t, b, mode, width) }
+        if b.show_modes() { modes(mut v, t, b, mode, width) }
         v.col("body", ui.Box { w: .Fixed { pt: measure }, h: .Fill, gap: 8.0 }) { mut v =>
             if !b.supports(mode) {
                 v.text("missing", "Book unavailable. Restore the sample files and reopen Pagehound.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {
-                v.scroll("listening", ui.Box { h: .Fill }) { mut v =>
-                    v.col("recording", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
-                        art(mut v, b.cover, 160.0, 240.0, 6.0)
-                        v.text("title", b.title, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
-                        v.text("author", b.author, v.style(type_style(t.tint(0.72), 16.0)))
-                    }
-                }
+                listen(mut v, b, p, t, measure, refresh)
+            } else if mode == .Read && !b.positions.is_empty() {
+                connected_text(mut v, b, t, options, flow, can_finish)
             } else {
                 prose(mut v, b, mode, t, options)
+                if mode == .Along { transport(mut v, b, p, t, measure, mode, refresh) }
             }
-            if b.supports(mode) && mode != .Read { transport(mut v, b, p, t, measure) }
         }
     }
 }

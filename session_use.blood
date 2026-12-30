@@ -1,0 +1,109 @@
+namespace pagehound_desktop
+
+// Per login, in memory. Only the server's empty-body activity endpoint
+// receives a report. Never attach the gesture, book or clock to the request.
+@derive(Copy)
+struct SessionUse {
+    now: i64 = 0
+    last: i64 = 0
+    next: i64 = 0
+    latest: u64 = 0
+    credited: u64 = 0
+    sent: u64 = 0
+    pending: bool = false
+    urgent: bool = false
+    unsupported: bool = false
+}
+
+@derive(Copy, std.Json)
+struct UseReply { ok: bool }
+
+fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn SessionUse.fresh(u: SessionUse) -> bool {
+    !u.unsupported && u.latest > u.credited && u.now >= u.last && u.now - u.last < 600000
+}
+
+fn SessionUse.input(mut u: SessionUse, now: i64, immediate: bool) {
+    if u.unsupported { return }
+    if now < u.last { u.next = now }
+    u.now = now
+    u.last = now
+    u.latest += 1
+    if immediate { u.urgent = true }
+    if immediate || now >= u.next { u.pending = true }
+}
+
+fn SessionUse.flush(mut u: SessionUse, now: i64) {
+    u.now = now
+    u.urgent = u.fresh()
+    u.pending = u.urgent
+}
+
+// Re-evaluate freshness when the single HTTP lane actually becomes free,
+// including after token rotation, long transfers or sleep.
+fn SessionUse.begin(mut u: SessionUse, now: i64) -> bool {
+    u.now = now
+    u.pending = false
+    u.urgent = false
+    if !u.fresh() { return false }
+    u.sent = u.latest
+    u.next = now + 30000
+    true
+}
+
+fn SessionUse.credit(mut u: SessionUse, through: u64) {
+    if through <= u.credited || through > u.latest { return }
+    u.credited = through
+    u.next = u.now + 600000
+    u.urgent = u.urgent && u.fresh()
+    u.pending = u.urgent
+}
+
+fn SessionUse.result(mut u: SessionUse, code: i32, data: str) {
+    if code == 404 || code == 405 {
+        u.unsupported = true
+        u.pending = false
+        u.urgent = false
+    } else if code == 200 && (try std.json.decode<UseReply>(data)) is .Ok(r) && r.ok {
+        u.credit(u.sent)
+    }
+}
+
+fn State.focus_changed(mut s: State, focused: bool, now: i64) {
+    if !s.online() || s.net.foreground == focused { return }
+    s.net.foreground = focused
+    if focused {
+        s.net.usage.input(now, true)
+        s.net.update_look = true
+        s.net.get_reading = true
+    } else { s.flush_text_place(); s.net.usage.flush(now) }
+}
+
+// Keep this exhaustive so new timers require an explicit decision.
+fn deliberate(msg: Msg) -> bool {
+    match msg {
+        .Address { .. } | .Username { .. } | .Password { .. } | .PollWork | .SignIn | .SignOut | .Poll |
+            .RefreshAccount | .SearchFocus { .. } | .RefreshLook | .ClearNotice { .. } | .Tick | .Quit => false
+        .SwitchDefault { .. } | .HighlightDefault | .FinishDefault | .SaveDefaults | .ReviewDefaults { .. } |
+            .RecheckSettings | .LeaveDefaults { .. } | .AskRevoke | .CancelRevoke | .RevokeOthers { .. } |
+            .Upload | .PickFiles | .ChangeDestination | .ExpandTracks | .Destination { .. } | .UploadTitle { .. } |
+            .UploadAuthor { .. } | .SendFiles | .ReviewFiles | .ConfirmUpload { .. } | .RetryTransfer |
+            .BackTransfer | .CancelTransfer | .Existing { .. } | .ManageAccess { .. } | .ShareSeries { .. } |
+            .ShareAction { .. } | .ConfirmShare | .ReadBook | .ListenBook | .AlongBook | .StartAt { .. } |
+            .KeepPlace | .BrowseText { .. } | .Rejoin | .Follow { .. } | .RefreshJobs | .OpenJob { .. } |
+            .ManageJob { .. } | .ConfirmJob | .CancelJob | .RetryJob | .DiscardJob | .RetryCollection |
+            .DiscardCollection | .RetryEdit | .CheckEdit | .DiscardEdit | .UndoMark { .. } | .RetryPlace |
+            .UseServer | .MoreOptions | .ManageEdition { .. } | .PreviewAction { .. } | .ConfirmAction | .CancelAction | .Reload |
+            .ReviewLook | .DiscardLook | .DismissNotice | .Scope { .. } | .BrowsePage { .. } | .Inspect { .. } |
+            .ByAuthor { .. } | .Synopsis | .Shelf | .Select { .. } | .FilterBy { .. } | .ReadAt { .. } |
+            .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } |
+            .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } |
+            .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |
+            .ReaderTab { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
+            .FindPage { .. } | .Passage { .. } | .Resize { .. } | .Typeface { .. } | .Marker | .Settings { .. } |
+            .OpenPolicy | .Pick { .. } | .Split | .ChooseTheme { .. } | .ChooseStyle { .. } | .FinishLook { .. } |
+            .Play | .Skip { .. } | .SpeedMenu { .. } | .Speed { .. } | .BookmarkTime | .AddNote { .. } |
+            .Seek { .. } | .Scrub { .. } => true
+    }
+}

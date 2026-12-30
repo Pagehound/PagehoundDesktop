@@ -1,0 +1,235 @@
+namespace pagehound_desktop
+
+// The feature flag is advertised by /info. The grant is scoped to the login.
+// Neither the advertisement nor changing quota usage identifies a server.
+@derive(std.Json, Copy)
+struct Features { privateLibrariesV1: bool = false }
+
+@derive(std.Json)
+struct CapableLogin { username: str, password: str, capabilities: Vec<str> }
+
+@derive(std.Json, Eq)
+struct Destination { id: str, name: str, visibility: str }
+
+@derive(std.Json)
+struct UploadOptions {
+    enabled: bool
+    defaultPrivate: bool
+    destinations: Vec<Destination>
+    usedBytes: u64
+    quotaBytes: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct Choices { uploadOptions: Option<UploadOptions> = .None }
+
+fn Connection.login_body(c: Connection) -> str {
+    if c.advertised {
+        return std.json.encode(CapableLogin { username: c.username.clone(), password: c.password.clone(), capabilities: ["privateLibrariesV1"] })
+    }
+    std.json.encode(Credentials { username: c.username.clone(), password: c.password.clone() })
+}
+
+fn Person.library_label(lib: Person) -> str {
+    if lib.visibility == "private" { return "Private" }
+    if std.text.lower(lib.name.trim()) == "private" { return "Private (Shared)" }
+    lib.name.clone()
+}
+
+fn Account.library_name(a: Account, id: str) -> str {
+    for lib in a.libraries { if lib.id == id { return lib.library_label() } }
+    ""
+}
+
+fn Connection.grants(mut c: Connection, a: Account, data: str) -> bool {
+    if c.advertised != a.privateLibrariesV1 { return false }
+    if !a.privateLibrariesV1 { c.options = .None; return true }
+    let .Ok(info) = try std.json.decode<Choices>(data) else { return false }
+    let .Some(options) = info.uploadOptions else { return false }
+    let seen = std.Set.new<str>()
+    let personal = false
+    for lib in a.libraries {
+        if !safe_item(lib.id) || lib.name.trim().is_empty() || !seen.insert(lib.id.clone()) { return false }
+        if lib.visibility == "private" {
+            if personal { return false }
+            personal = true
+        } else if lib.visibility != "shared" { return false }
+    }
+    seen = std.Set.new<str>()
+    personal = false
+    for dest in options.destinations {
+        if !safe_item(dest.id) || dest.name.trim().is_empty() || seen.contains(dest.id) ||
+            a.library_name(dest.id).is_empty() { return false }
+        for lib in a.libraries { if lib.id == dest.id && (lib.visibility != dest.visibility || (lib.visibility == "shared" && lib.name != dest.name)) { return false } }
+        seen.insert(dest.id.clone())
+        if dest.visibility == "private" {
+            if personal || !options.enabled { return false }
+            personal = true
+        } else if dest.visibility != "shared" { return false }
+    }
+    c.options = .Some(move options)
+    true
+}
+
+fn Edition.library_id(ed: Edition) -> str {
+    if ed.libraryId.is_empty() { ed.library.clone() } else { ed.libraryId.clone() }
+}
+
+fn Connection.permitted(c: Connection, a: Account, ed: Edition) -> bool {
+    if !a.privateLibrariesV1 { return ed.visibility.is_empty() || ed.visibility == "shared" }
+    let .Some(options) = c.options else { return false }
+    if ed.audienceRevision.is_none() || !safe_item(ed.libraryId) || a.library_name(ed.libraryId).trim().is_empty() ||
+        (ed.visibility != "private" && ed.visibility != "shared") { return false }
+    for lib in a.libraries { if lib.id == ed.libraryId && lib.visibility != ed.visibility { return false } }
+    for dest in options.destinations {
+        if ed.libraryId == dest.id && ed.visibility != dest.visibility { return false }
+    }
+    true
+}
+
+fn State.same_audience(s: State, data: str) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let .Ok(ed) = try std.json.decode<Edition>(data) else { return false }
+    if !s.net.permitted(a, ed) { return false }
+    for b in s.books {
+        let .Some(j) = b.edition_index(ed.id) else { continue }
+        let old = b.editions[j]
+        return old.generation == ed.generation && old.library_id() == ed.library_id() && old.visibility == ed.visibility && old.audienceRevision == ed.audienceRevision
+    }
+    false
+}
+
+fn Connection.private_enabled(c: Connection) -> bool {
+    if c.account is .Some(a) && a.privateLibrariesV1 {
+        for lib in a.libraries { if lib.visibility == "private" { return true } }
+    }
+    false
+}
+
+fn Book.private_count(b: Book) -> u64 {
+    let count: u64 = 0
+    for ed in b.editions { if ed.visibility == "private" { count += 1 } }
+    count
+}
+
+// The filtered shelf has the same indices as the canonical works. Empty
+// entries never enter directories. Keep the complete works for sync, opening
+// a book and the two edition bases on mutations.
+fn Book.project(b: Book, scope: str) -> Book {
+    let row = Book { title: "", author: "", ebook: "", audio: "" }
+    for ed in b.editions {
+        if scope == "private" && ed.visibility != "private" { continue }
+        if scope == "shared" && ed.visibility != "shared" { continue }
+        if scope.starts_with("id:") && scope != "id:${ed.library_id()}" { continue }
+        if row.editions.is_empty() {
+            row.title = ed.title.clone()
+            row.author = ed.author.clone()
+            row.rating = ed.rating
+        }
+        if ed.kind == "epub" { row.ebook = ed.id.clone() } else { row.audio = ed.id.clone() }
+        row.editions.push(ed.clone())
+    }
+    row.index_metadata()
+    move row
+}
+
+fn State.projecting(s: State) -> bool {
+    !s.browser.scope.is_empty() && s.net.shelf.len() == s.books.len() && s.current.is_none()
+}
+
+fn State.drop_shelf(mut s: State) {
+    for b in s.net.shelf { if !b.cover.is_none() { s.net.release.push(b.cover) } }
+    s.net.shelf.clear()
+}
+
+fn State.invalidate_cover(mut s: State) {
+    if s.net.job == .Cover {
+        s.net.request = 0
+        s.net.job = .Idle
+        s.net.retry = .Idle
+    }
+    if s.net.retry == .Cover { s.net.retry = .NoResume }
+    s.net.image.clear()
+    s.net.covers.clear()
+    s.net.visible.clear()
+}
+
+fn State.set_scope(mut s: State, scope: str) {
+    if !s.online() || s.current.is_some() { return }
+    let .Some(a) = s.net.account else { return }
+    if !scope.is_empty() {
+        if scope == "private" || scope == "shared" {
+            if !s.net.private_enabled() { return }
+        } else if !scope.starts_with("id:") || a.library_name(scope[3..scope.len()]).is_empty() { return }
+    }
+    s.invalidate_cover()
+    s.drop_shelf()
+    s.browser.scope = scope.clone()
+    s.browser.offset = 0
+    s.browser.group = ""
+    if !scope.is_empty() {
+        for b in s.books { s.net.shelf.push(b.project(scope)) }
+    }
+    s.queue_covers()
+}
+
+fn State.shelf_path(s: State, index: u64) -> str {
+    if s.projecting() { cover_path(s.net.shelf[index]) } else { cover_path(s.books[index]) }
+}
+
+fn State.refresh_projection(mut s: State, index: u64) {
+    if s.browser.scope.is_empty() || index >= s.net.shelf.len() { return }
+    let next = s.books[index].project(s.browser.scope)
+    let old = s.net.shelf[index]
+    if cover_path(old) == cover_path(next) {
+        next.cover = old.cover
+        next.cover_ratio = old.cover_ratio
+    } else if !old.cover.is_none() { s.net.release.push(old.cover) }
+    s.net.shelf[index] = move next
+}
+
+fn scope_label(a: Account, scope: str) -> str {
+    if scope == "shared" { return "Shared" }
+    if scope == "private" { return "Private" }
+    if scope.starts_with("id:") { return a.library_name(scope[3..scope.len()]) }
+    "All books"
+}
+
+// Coalesce exact references only within the current result, after testing the
+// query. A filter or a collection can still address either stored edition.
+// A linked work wins over a standalone copy so its other format stays visible.
+fn Group.collapse_copies(mut g: Group, books: Vec<Book>) {
+    let owners = Map.new<str, u64>()
+    for i in g.members {
+        for ed in books[i].editions {
+            if ed.generation.len() != 64 { continue }
+            let key = "${ed.kind}:${ed.generation}"
+            if owners.lookup(key) is .Some(j) {
+                let prior = books[j]
+                if prior.editions.len() > books[i].editions.len() ||
+                    (prior.editions.len() == books[i].editions.len() && prior.private_count() >= books[i].private_count()) { continue }
+            }
+            owners.insert(key, i)
+        }
+    }
+    let keep: Vec<u64> = []
+    for i in g.members {
+        for ed in books[i].editions {
+            let key = "${ed.kind}:${ed.generation}"
+            if (owners.lookup(key) ?? i) == i { keep.push(i); break }
+        }
+    }
+    if keep.len() < g.members.len() { g.originals = std.mem.take(mut g.members) }
+    g.members = move keep
+}
+
+fn State.check_missing(mut s: State, move item: str) {
+    let .Some(i) = s.current else { return }
+    s.net.check_media = move item
+    s.net.handoff = Handoff {}
+    s.net.after_save = .None
+    s.net.jump = .None
+    s.net.read_error = "Checking access to this book…"
+    s.panel = .Details
+    s.books[i].forget_position()
+}

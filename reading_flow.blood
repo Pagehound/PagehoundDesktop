@@ -1,0 +1,178 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum ReadingTab { Contents, Find, Text }
+
+@derive(Copy, Eq)
+struct TextSection { start: u64, end: u64 }
+
+fn Book.section_at(b: Book, row: u64) -> TextSection {
+    if row >= b.positions.len() { return TextSection { start: 0, end: 0 } }
+    let start = row - std.num.min(row, b.positions[row].paragraph)
+    let low = row + 1
+    let high = b.positions.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if b.positions[mid].spine == b.positions[row].spine { low = mid + 1 } else { high = mid }
+    }
+    TextSection { start, end: low }
+}
+
+// The native list stores a paragraph and an offset inside it. Only a deliberate
+// scroll or jump can change the durable place. Layout feedback is local.
+struct ReadingFlow {
+    item: str = ""
+    generation: str = ""
+    section: TextSection = TextSection { start: 0, end: 0 }
+    rows: ui.VList = ui.VList.from(0, 0, [], [], 0.0, 0.0)
+    width: f32 = 0.0
+    height: f32 = 0.0
+    size: u64 = 0
+    serif: bool = false
+    dirty: bool = false
+    moved: u64 = 0
+}
+
+fn State.reading_index(s: State) -> Option<u64> {
+    let .Some(i) = s.current else { return .None }
+    if !s.online() || s.mode != .Read || s.panel != .None || i >= s.books.len() { return .None }
+    let b = s.books[i]
+    if b.unmapped_paragraph >= b.positions.len() || b.positions.len() != b.text.len() { return .None }
+    .Some(i)
+}
+
+fn ReadingFlow.owns(f: ReadingFlow, b: Book) -> bool {
+    if f.item.is_empty() || f.item != b.ebook || f.section.end > b.positions.len() ||
+        f.section.start + f.rows.anchor.row != b.unmapped_paragraph { return false }
+    let .Some(j) = b.edition_index(b.ebook) else { return false }
+    f.generation == b.editions[j].generation
+}
+
+priv fn estimated_rows(count: u64, size: u64, anchor: u64, height: f32) -> ui.VList {
+    let estimate = (size * 3 + 16).to_i64() * 64
+    let rows = ui.VList.from(count, 0, Vec.filled<i64>(count, estimate), Vec.filled<bool>(count, false), height, height + 96.0)
+    rows.anchor = ui.Anchor { row: anchor, within: 0 }
+    move rows
+}
+
+fn State.align_reader(mut s: State) {
+    let .Some(i) = s.reading_index() else {
+        if !s.flow.item.is_empty() { s.flow = ReadingFlow {} }
+        return
+    }
+    let b = s.books[i]
+    if s.flow.owns(b) && s.flow.size == s.options.size && s.flow.serif == s.options.serif { return }
+    let .Some(j) = b.edition_index(b.ebook) else { return }
+    let section = b.section_at(b.unmapped_paragraph)
+    let count = section.end - section.start
+    let rows = estimated_rows(count, s.options.size, b.unmapped_paragraph - section.start, 840.0)
+    s.flow = ReadingFlow { item: b.ebook.clone(), generation: b.editions[j].generation.clone(),
+        section, rows: move rows, size: s.options.size, serif: s.options.serif, dirty: b.text_waiting }
+}
+
+fn ReadingFlow.key(f: ReadingFlow) -> str { "text-${f.item}-${f.generation}-${f.section.start}" }
+
+fn ReadingFlow.list_id(f: ReadingFlow) -> ui.Id {
+    ui.key("window").child("page").child("work").child("body").child(f.key())
+}
+
+fn ReadingFlow.measure(mut f: ReadingFlow, scene: ui.Scene<Msg>) -> bool {
+    if f.rows.len() == 0 { return false }
+    let id = f.list_id()
+    let .Some(view) = scene.rect_of(id) else { return false }
+    let shown = f.rows.shown()
+    let changed = view.w != f.width || view.h != f.height
+    if changed {
+        let height = std.num.max<f32>(1.0, view.h)
+        if f.width > 0.0 && f.width != view.w {
+            // No wrapped heights from the previous column width remain.
+            f.rows = estimated_rows(f.rows.len(), f.size, f.rows.anchor.row, height)
+        }
+        f.width = view.w
+        f.height = view.h
+        f.rows.view = (height * 64.0).to_i64()
+        f.rows.over = ((height + 96.0) * 64.0).to_i64()
+    }
+    // VList.resize clamps near the end, which can move a restored paragraph
+    // just because the window became taller. Retain the explicit anchor.
+    let anchor = f.rows.anchor
+    for row in shown.first..shown.end {
+        if scene.rect_of(id.index(f.section.start + row)) is .Some(rect) && rect.h > 0.0 {
+            if f.rows.resize(row, rect.h) { changed = true }
+        }
+    }
+    f.rows.anchor = anchor
+    if anchor.within >= f.rows.rows.height(anchor.row) { f.rows.anchor.within = 0; changed = true }
+    changed
+}
+
+fn State.measure_reader(mut s: State, mut app: ui.app.Runner<u8, Msg>) {
+    if s.flow.item.is_empty() { return }
+    let .Some(ix) = app.find_slot(1) else { return }
+    let .Some(slot) = app.take_slot(ix) else { return }
+    defer app.restore_slot(ix, move slot)
+    if s.flow.measure(slot.session.scene) { slot.session.invalidate() }
+}
+
+fn ReadingFlow.at_end(f: ReadingFlow) -> bool {
+    f.height > 0.0 && f.rows.offset() + f.rows.view + 32 >= f.rows.rows.total()
+}
+
+fn State.can_queue_text(s: State, b: Book) -> bool {
+    let p = s.net.progress
+    if p.changed || p.conflict || s.net.busy_book(b) || s.net.opening() { return false }
+    if p.pending is .Some(op) {
+        if op.recovered || op.intent.is_some() || op.request.consent || op.request.item != b.ebook ||
+            op.request.finished || (op.later is .Some(later) && later.finished) { return false }
+    }
+    true
+}
+
+fn State.scroll_text(mut s: State, points: f32, now: u64) {
+    let .Some(i) = s.reading_index() else { return }
+    if !s.flow.owns(s.books[i]) || !std.f32.is_finite(points) { return }
+    let old = s.flow.rows.offset()
+    // Near the last paragraph, an explicit jump can be below the usual
+    // bottom clamp. Wheel up smoothly from there instead of snapping back.
+    let limit = std.num.max<i64>(old, s.flow.rows.rows.total() - s.flow.rows.view)
+    let target = std.num.clamp<i64>(old.saturating_add((points * 64.0).to_i64()), 0, limit)
+    if target == old { return }
+    let hit = s.flow.rows.rows.seek(target)
+    s.flow.rows.anchor = ui.Anchor { row: hit.row, within: target - hit.top }
+    let row = s.flow.section.start + hit.row
+    if row != s.books[i].unmapped_paragraph {
+        s.books[i].unmapped_paragraph = row
+        s.flow.dirty = true
+        s.books[i].text_waiting = true
+    }
+    s.flow.moved = now
+}
+
+fn State.flush_text_place(mut s: State) {
+    if !s.flow.dirty { return }
+    let .Some(i) = s.reading_index() else { return }
+    if s.flow.owns(s.books[i]) { s.queue_text(i) }
+}
+
+// Retrying preserves the in-flight UUID byte for byte. A newer paragraph can
+// replace only its unsent successor. Never append to a conflict or replay.
+fn State.queue_text(mut s: State, i: u64) {
+    let queued = s.can_queue_text(s.books[i]) && s.queue_observation(false)
+    s.books[i].text_waiting = !queued
+    s.flow.dirty = !queued
+}
+
+fn State.finish_text(mut s: State) {
+    let .Some(i) = s.reading_index() else { return }
+    let b = s.books[i]
+    if !s.flow.owns(b) || !s.flow.at_end() || s.flow.section.end != b.positions.len() || !s.can_queue_text(b) || !s.net.progress.problem.is_empty() { return }
+    let .Some(j) = b.edition_index(b.ebook) else { return }
+    if b.editions[j].place is .Some(p) && p.finished && s.net.progress.pending.is_none() && !s.flow.dirty { return }
+    let previous = b.unmapped_paragraph
+    s.books[i].unmapped_paragraph = s.flow.section.end - 1
+    if !s.queue_observation(true) { s.books[i].unmapped_paragraph = previous; return }
+    s.books[i].text_waiting = false
+    s.flow = ReadingFlow {}
+    s.panel = .Details
+    s.inspecting = true
+}

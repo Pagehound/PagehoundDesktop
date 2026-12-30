@@ -1,13 +1,71 @@
 namespace pagehound_desktop
 
 @derive(std.Json, Eq)
-struct Person { id: str, name: str }
+struct Person { id: str, name: str, visibility: str = "" }
 
 @derive(std.Json)
 struct Series { id: str, name: str, number: str }
 
-@derive(std.Json, Copy)
+// Only supported coordinates enter the journal. Locator context stays
+// on the server. A returned anchor can also be a reset or track marker.
+@derive(Copy)
+struct KnownAnchor {
+    fraction: Option<f64> = .None
+    total: Option<f64> = .None
+    word: Option<u64> = .None
+    version: u64 = 0
+    reset: bool = false
+}
+
+// Other clients can store different locator shapes. Read only the known
+// scalar fields, discarding the rest before a Place can enter the journal.
+@derive(std.Json)
+struct AnchorFields {
+    @std.Json(raw) fraction: str = "null"
+    @std.Json(raw) total: str = "null"
+    @std.Json(raw) word: str = "null"
+    @std.Json(raw) version: str = "null"
+    @std.Json(raw) reset: str = "null"
+}
+
+priv fn read_anchor(bytes: [u8], mut at: u64, depth: u64) -> KnownAnchor from {} fails { std.json.Bad } {
+    let wire = std.json.raw_value_at(bytes, mut at, depth)?
+    let .Ok(fields) = try std.json.decode<AnchorFields>(wire) else { return KnownAnchor {} }
+    let a = KnownAnchor {}
+    if (try std.json.decode<f64>(fields.fraction)) is .Ok(n) { a.fraction = .Some(n) }
+    if (try std.json.decode<f64>(fields.total)) is .Ok(n) { a.total = .Some(n) }
+    if (try std.json.decode<u64>(fields.word)) is .Ok(n) { a.word = .Some(n) }
+    if (try std.json.decode<u64>(fields.version)) is .Ok(n) { a.version = n }
+    a.reset = fields.reset == "true"
+    a
+}
+
+impl std.Json for KnownAnchor {
+    fn to_json(a: KnownAnchor, mut out: [u8], mut at: u64) {
+        let fields = AnchorFields { fraction: std.json.encode(a.fraction), total: std.json.encode(a.total),
+            word: std.json.encode(a.word), version: std.json.encode(a.version), reset: std.json.encode(a.reset) }
+        std.json.put(mut out, mut at, std.json.encode(fields))
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> KnownAnchor fails { std.json.Bad } {
+        read_anchor(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KnownAnchor fails { std.json.Bad } {
+        read_anchor(bytes, mut at, depth)?
+    }
+    fn absent() -> KnownAnchor fails { std.json.Bad } { KnownAnchor {} }
+}
+
+@derive(std.Json)
+struct PriorPlace {
+    place: Place
+    otherPlace: Option<Place> = .None
+    tied: bool = false
+}
+
+@derive(std.Json)
 struct Place {
+    manual: bool = false
+    anchor: Option<KnownAnchor> = .None
     updated: u64 = 0
     spine: Option<u64> = .None
     paragraph: u64 = 0
@@ -16,9 +74,35 @@ struct Place {
     revision: u64 = 0
 }
 
-// Read only the catalog fields needed to browse. A work retains both originals.
+// Absolute seconds on the audio edition, across all tracks.
+@derive(std.Json)
+struct AudioSection { start: f64, title: str }
+
+// A work retains both original editions.
 @derive(std.Json)
 struct Edition {
+    progressActionsV1: bool = false
+    library: str = ""
+    libraryId: str = ""
+    visibility: str = ""
+    audienceRevision: Option<u64> = .None
+    sharingActions: Option<Vec<str>> = .None
+    generation: str = ""
+    pairRevision: u64 = 0
+    followRevision: u64 = 0
+    tied: bool = false
+    migrationHeld: bool = false
+    listeningHeld: bool = false
+    held: Vec<Held> = []
+    textProfile: Option<TextProfile> = .None
+    analysis: Option<Analysis> = .None
+    mapId: Option<str> = .None
+    follow: str = "ask"
+    tracks: Vec<Track> = []
+    bookmarksRevision: u64 = 0
+    bookmarks: Vec<SavedMark> = []
+    cover: str = ""
+    description: str = ""
     id: str
     kind: str
     title: str
@@ -30,15 +114,19 @@ struct Edition {
     number: str = ""
     genres: Vec<str> = []
     narrators: Vec<str> = []
+    chapters: Vec<AudioSection> = []
     tags: Vec<str> = []
     subtitle: str = ""
     publisher: str = ""
+    publishedYear: str = ""
+    language: str = ""
     isbn: str = ""
     asin: str = ""
     rating: u64 = 0
     ratingRevision: u64 = 0
     added: u64 = 0
     place: Option<Place> = .None
+    previous: Option<PriorPlace> = .None
 }
 
 @derive(std.Json)
@@ -68,6 +156,7 @@ struct Catalog {
     install: bool = false
     convert: bool = false
     nativeManage: bool = false
+    bookmarkNotes: bool = false
     removed: Vec<str> = []
     snapshot: str = ""
     cursor: Option<str> = .None
@@ -102,6 +191,7 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
             page.manage != first.manage || page.metadata != first.metadata ||
             page.upload != first.upload || page.invite != first.invite ||
             page.install != first.install || page.convert != first.convert ||
+            page.bookmarkNotes != first.bookmarkNotes ||
             page.nativeManage != first.nativeManage || !page.removed.is_empty() ||
             page.download != first.download || page.libraries != first.libraries ||
             (i > 0 && page.collections.is_some()) ||

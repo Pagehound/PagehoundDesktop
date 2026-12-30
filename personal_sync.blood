@@ -1,0 +1,175 @@
+namespace pagehound_desktop
+
+fn Connection.personal_busy(c: Connection) -> bool {
+    c.marker_save.is_some() || (c.personal.task != .Idle && c.personal.task != .Load)
+}
+
+fn Connection.managed_settings(c: Connection) -> bool {
+    c.account is .Some(a) && a.nativeManage
+}
+
+// Every edition's follow revision includes the account switching revision.
+// Don't reload while listening, editing a book or draining its place queue.
+fn State.observe_defaults(mut s: State, follow: str, highlight: bool) {
+    if !s.net.known_follow.is_empty() && follow != s.net.known_follow { s.net.update_pairs = true; s.net.follow_refresh = FollowRefresh {} }
+    s.net.known_follow = follow.clone()
+    s.options.marker = highlight
+}
+
+fn State.reading_reply(mut s: State, job: Job, code: i32, data: str) {
+    if job == .SaveMarker { s.net.marker_save = .None }
+    if code == 404 || code == 405 {
+        s.net.no_reading = true
+        s.net.reading = .None
+        return
+    }
+    if code == 200 && read_defaults(data) is .Some(p) {
+        if job == .SaveMarker { s.net.usage.credit(s.net.usage.sent) }
+        s.observe_defaults(p.follow, p.highlight)
+        s.net.no_reading = false
+        s.net.reading = .Some(move p)
+    } else if job == .SaveMarker {
+        s.net.reading = .None
+        s.net.get_reading = true
+        s.net.notice = if code == 409 { "Reading settings changed on another device." }
+            else { "Couldn’t confirm the paragraph marker change." }
+    }
+}
+
+fn State.personal_reply(mut s: State, code: i32, data: str) {
+    let task = std.mem.replace(mut s.net.personal.task, .Idle)
+    if task == .Idle { return }
+    let managed = s.net.managed_settings()
+    s.net.personal.confirming = false
+    if task == .Save || task == .Revoke {
+        let confirmed = code == 200 && (if managed {
+            (try std.json.decode<SettingResponse>(data)) is .Ok(r) && r.changed
+        } else { read_defaults(data).is_some() })
+        if confirmed { s.net.usage.credit(s.net.usage.sent) }
+        // An unacknowledged command can have committed. Resolve it with
+        // a fresh read, never another mutation. A 409 also invalidates consent.
+        s.net.personal.conflict = code == 409
+        s.net.personal.task = if task == .Save { .CheckSave } else { .CheckRevoke }
+        return
+    }
+    let page: Option<PersonalPage> = if code == 200 { personal_page(data, managed) } else { .None }
+    let .Some(p) = page else {
+        if !managed && (code == 404 || code == 405) {
+            s.net.no_reading = true
+            s.net.reading = .None
+            s.net.personal = PersonalSettings {}
+            if s.settings == .Defaults { s.settings = .Appearance }
+            return
+        }
+        s.net.personal.retry = task
+        s.net.personal.problem = if task == .CheckSave { "Couldn’t check whether your changes were saved." }
+            else if task == .CheckRevoke { "Couldn’t check the other sessions." }
+            else { "Couldn’t load your account settings." }
+        return
+    }
+    s.net.personal.problem = ""
+    s.net.personal.retry = .Idle
+    s.observe_defaults(p.saved.follow, p.saved.highlight)
+    if managed {
+        s.net.reading = .None
+        s.net.get_reading = true
+    } else {
+        s.net.reading = read_defaults(data)
+    }
+    if task == .CheckSave && p.saved != s.net.personal.draft {
+        s.net.personal.compare = true
+    } else {
+        s.net.personal.draft = p.saved.clone()
+        s.net.personal.compare = false
+    }
+    if task == .CheckRevoke && !p.sessions.is_empty() {
+        s.net.personal.sessions_notice = if s.net.personal.conflict { "Your sessions changed. Try again." }
+            else { "Other sessions are still signed in." }
+    }
+    s.net.personal.page = .Some(move p)
+}
+
+fn State.personal_event(mut s: State, msg: Msg) -> bool {
+    if msg is .Marker {
+        if s.net.no_reading && s.panel == .Reading && s.current.is_some() { s.options.marker = !s.options.marker; return true }
+        if s.panel == .Reading && s.current.is_some() && s.net.marker_save.is_none() &&
+            s.net.reading.clone() is .Some(p) {
+            p.highlight = !s.options.marker
+            s.net.marker_save = .Some(move p)
+        }
+        return true
+    }
+    let on_page = s.settings == .Defaults || s.settings == .Profile
+    if msg is .Settings { screen } {
+        if on_page && s.net.personal.task != .Idle && s.net.personal.task != .Load { return true }
+        if s.settings == .Defaults && screen != .Defaults && s.net.personal.changed() {
+            s.net.personal.leaving = .Some(if !s.net.catalog_ready { .Appearance } else { screen })
+            return true
+        }
+        if screen == .Closed && !s.net.catalog_ready && s.net.keep_settings {
+            s.settings = .Appearance
+            return true
+        }
+        if screen == .Defaults || screen == .Profile {
+            if s.current.is_some() || !s.net.catalog_ready || s.net.transfer.stage != .Closed ||
+                (screen == .Profile && !s.net.managed_settings()) { return true }
+            if s.net.personal.task == .Idle { s.net.personal = PersonalSettings { task: .Load } }
+            s.cancel_edit()
+            s.invalidate_cover()
+            s.settings = screen
+            return true
+        }
+        if on_page { s.net.personal.confirming = false }
+        return false
+    }
+    if !on_page || s.net.personal.task != .Idle { return false }
+    if s.net.personal.leaving is .Some(target) {
+        if msg is .LeaveDefaults { discard } {
+            if discard {
+                s.net.personal = PersonalSettings {}
+                s.settings = target
+                s.queue_covers()
+            } else { s.net.personal.leaving = .None }
+            return true
+        }
+        return false
+    }
+    if msg is .RecheckSettings && s.net.personal.retry != .Idle {
+        s.net.personal.task = s.net.personal.retry
+        s.net.personal.problem = ""
+        return true
+    }
+    let .Some(p) = s.net.personal.page else { return false }
+    if !s.net.personal.problem.is_empty() { return false }
+    if s.settings == .Profile {
+        if msg is .CancelRevoke { s.net.personal.confirming = false; return true }
+        if !p.managed || p.sessions.is_empty() { return false }
+        if msg is .AskRevoke {
+            s.net.personal.sessions_notice = ""
+            s.net.personal.confirming = true
+            return true
+        }
+        if msg is .RevokeOthers { revision, sessions } && s.net.personal.confirming &&
+            p.revision == revision && p.sessions == sessions {
+            s.net.personal.task = .Revoke
+            return true
+        }
+        return false
+    }
+    if s.net.personal.compare {
+        if msg is .ReviewDefaults { keep } {
+            if !keep { s.net.personal.draft = p.saved.clone() }
+            s.net.personal.compare = false
+            return true
+        }
+        return false
+    }
+    if msg is .HighlightDefault { s.net.personal.draft.highlight = !s.net.personal.draft.highlight }
+    else if msg is .FinishDefault && p.managed { s.net.personal.draft.mark_read = !s.net.personal.draft.mark_read }
+    else if msg is .SwitchDefault { mode } && valid_switch(mode) { s.net.personal.draft.follow = mode.clone() }
+    else if msg is .SaveDefaults && s.net.personal.changed() {
+        if !s.transfer_ready() { return true }
+        s.net.personal.task = .Save
+    } else { return false }
+    true
+}

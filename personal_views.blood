@@ -1,0 +1,200 @@
+namespace pagehound_desktop
+
+fn settings_link(mut v: ui.View<Msg>, t: Palette, key: str, label: str, icon: Glyph, screen: Settings, caption: str = "") {
+    let hit = row_target(mut v, t)
+    hit.min_h = 48.0
+    hit.gap = 12.0
+    v.row(key, hit) { mut v =>
+        activate(mut v, .Settings { screen }, if caption.is_empty() { label.clone() } else { "Account, $label, $caption" })
+        glyph(mut v, "icon", icon, 23.0, t.accent)
+        v.decorative()
+        v.col("name", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, v.style(if caption.is_empty() { type_style(t.ink, 17.0, ui.FACE_SEMIBOLD) }
+                else { type_style(t.ink, 22.0, ui.FACE_USER) }))
+            v.decorative()
+            if !caption.is_empty() { account_text(mut v, t, "caption", caption); v.decorative() }
+        }
+        v.text("open", "›", v.style(type_style(t.accent, 23.0)))
+        v.decorative()
+    }
+}
+
+fn setting_toggle(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: Msg, checked: bool) {
+    let target = row_target(mut v, t)
+    target.min_h = 48.0
+    target.gap = 12.0
+    v.row(key, target) { mut v =>
+        activate(mut v, msg, label)
+        v.describe_switch(checked)
+        v.row("box", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 23.0 }, pad: ui.Insets.all(3.0),
+            justify: if checked { .End } else { .Start }, style: v.style(ui.Style {
+            radius: 12.0, bg: .Some(if checked { t.accent } else { t.tint(0.55) }) }) }) { mut v =>
+            v.rect("knob", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 17.0 },
+                style: v.style(ui.Style { radius: 9.0, bg: .Some(t.paper) }) })
+            v.decorative()
+        }
+        v.text_box("name", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+        v.decorative()
+    }
+}
+
+priv fn preference_difference(mut v: ui.View<Msg>, t: Palette, label: str, saved: str, proposed: str) {
+    if proposed == saved { return }
+    v.col(label, ui.Box { gap: 6.0 }) { mut v =>
+        v.text_box("field", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+        v.row("values", ui.Box { gap: 16.0 }) { mut v =>
+            account_text(mut v, t, "saved", "Saved · $saved")
+            v.text_box("mine", "Yours · $proposed", .Fill, .Hug, v.style(type_style(t.accent, 16.0)))
+        }
+    }
+}
+
+priv fn enabled_label(value: bool) -> str { if value { "On" } else { "Off" } }
+
+priv fn defaults_form(mut v: ui.View<Msg>, s: State, p: PersonalPage, t: Palette, width: f32) {
+    let q = s.net.personal
+    let d = q.draft
+    if q.leaving.is_some() {
+        account_text(mut v, t, "prompt", "Discard your changes?")
+        v.row("leave", ui.Box { gap: 6.0 }) { mut v =>
+            action(mut v, t, "Keep editing", .LeaveDefaults { discard: false }, true)
+            action(mut v, t, "Discard", .LeaveDefaults { discard: true })
+        }
+        return
+    }
+    if q.compare {
+        account_text(mut v, t, "reason", if q.conflict { "Settings changed on another device." } else { "Your changes weren’t confirmed." })
+        preference_difference(mut v, t, "When switching formats", follow_label(p.saved.follow), follow_label(d.follow))
+        preference_difference(mut v, t, "Mark the narrated paragraph", enabled_label(p.saved.highlight), enabled_label(d.highlight))
+        preference_difference(mut v, t, "Mark the ebook as read when I finish listening", enabled_label(p.saved.mark_read), enabled_label(d.mark_read))
+        action(mut v, t, "Edit my changes", .ReviewDefaults { keep: true }, true)
+        action(mut v, t, "Keep saved settings", .ReviewDefaults { keep: false })
+        return
+    }
+    v.text("switching", "When switching formats", v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+    let modes = ["ask", "together", "apart"]
+    let required: f32 = 10.0
+    for mode in modes { required += action_width(mut v, follow_label(mode), .SwitchDefault { mode: mode.clone() }) }
+    if width >= required {
+        v.row("switch", segments(mut v, t)) { mut v =>
+            v.describe_label("When switching formats")
+            for mode in modes { choice(mut v, t, follow_label(mode), .SwitchDefault { mode: mode.clone() }, d.follow == mode) }
+        }
+    } else {
+        v.col("switch", ui.Box { gap: 4.0 }) { mut v =>
+            v.describe_label("When switching formats")
+            for mode in modes {
+                let selected = d.follow == mode
+                v.row(mode, option_row(mut v, t, selected, 12.0)) { mut v =>
+                    activate(mut v, .SwitchDefault { mode: mode.clone() }, follow_label(mode))
+                    v.describe_radio(selected)
+                    v.text_box("mode", follow_label(mode), .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                    v.decorative()
+                    selected_mark(mut v, t, selected)
+                }
+            }
+        }
+    }
+    v.col("toggles", ui.Box { gap: 4.0 }) { mut v =>
+        setting_toggle(mut v, t, "marker", "Mark the narrated paragraph", .HighlightDefault, d.highlight)
+        if p.managed {
+            setting_toggle(mut v, t, "finish", "Mark the ebook as read when I finish listening", .FinishDefault, d.mark_read)
+        }
+    }
+    if q.changed() {
+        if q.task != .Idle || s.net.keep_settings {
+            account_text(mut v, t, "saving", if q.task == .Save { "Saving…" } else { "Checking changes…" })
+            v.describe_live_polite()
+        } else if s.transfer_ready() { action(mut v, t, "Save changes", .SaveDefaults, true) }
+        else {
+            let reason = if s.net.loading() || s.net.reload || !s.net.catalog_ready { "Refreshing your library…" }
+                else if !s.net.work.free() { "Waiting for the analysis request." }
+                else if !s.net.collections.free() { "Waiting for the collection change." }
+                else if s.net.save.is_some() { "Waiting for appearance settings." }
+                else if !s.net.edits.free() { "Waiting for the book edit." }
+                else { "Waiting for your place to sync." }
+            account_text(mut v, t, "busy", reason)
+        }
+    }
+}
+
+priv fn profile_info(mut v: ui.View<Msg>, s: State, p: PersonalPage, t: Palette, width: f32) {
+    if s.net.personal.confirming {
+        account_text(mut v, t, "prompt", p.prompt)
+        let row = if width >= 344.0 { v.open_row("sign-out", ui.Box { gap: 8.0 }) } else { v.open_col("sign-out", ui.Box { gap: 6.0 }) }
+        action(mut v, t.for_action("revoke"), "Sign out other sessions", .RevokeOthers { revision: p.revision.clone(), sessions: p.sessions.clone() }, true)
+        action(mut v, t, "Cancel", .CancelRevoke)
+        v.end(move row)
+        return
+    }
+    account_text(mut v, t, "origin", s.net.origin)
+    if !p.sessions.is_empty() {
+        v.col("sessions", ui.Box { gap: 4.0 }) { mut v =>
+            account_text(mut v, t, "changed", s.net.personal.sessions_notice)
+            if !s.net.personal.sessions_notice.is_empty() { v.describe_live_polite() }
+            v.row("others", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("count", p.others, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+                action(mut v, t, "Sign out", .AskRevoke)
+                v.describe_label("Sign out other sessions")
+            }
+        }
+    }
+    for i in 0..p.totals.len() {
+        let detail = p.totals[i]
+        v.col_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+            let row = if width < 520.0 { v.open_col("info", ui.Box { gap: 4.0 }) }
+                else { v.open_row("info", ui.Box { gap: 12.0, align: .Center }) }
+            v.row("library", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                glyph(mut v, "type", if detail.title == "Private storage" && detail.detail.contains(" used") { .Lock } else { .Library }, 21.0, t.accent)
+                v.decorative()
+                v.text_box("name", detail.title, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+            }
+            let value = type_style(t.tint(0.8), 16.0)
+            if width >= 520.0 { value.text_align = .Some(.Right) }
+            let amounts = if detail.detail == "0 ebooks, 0 audiobooks" { "Empty" }
+                else { if detail.detail.starts_with("0 ebooks, ") { detail.detail.replace("0 ebooks, ", "") }
+                else { detail.detail.replace(", 0 audiobooks", "") } }
+            v.text_box("quantity", amounts, .Fill, .Hug, v.style(value))
+            v.end(move row)
+        }
+    }
+}
+
+fn personal_screen(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let q = s.net.personal
+    let profile = s.settings == .Profile
+    v.col("personal", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll(if profile { "account" } else { "defaults" }, ui.Box { h: .Fill, w: .Fixed { pt: std.num.min<f32>(width, 640.0) },
+            gap: 20.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            let back = v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: 16.0 },
+                bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 11.0), color: .Some(t.accent), hover_bg: .Some(t.tint(0.07)), radius: 8.0 })
+            v.button_box("back", "‹ Settings", .Hug, .Fixed { pt: 44.0 }, back, .Settings { screen: .Appearance })
+            v.on_key(.Space, ui.Mods {}, .Settings { screen: .Appearance })
+            v.describe_label("Back to Settings")
+            if profile && s.net.account is .Some(a) { heading(mut v, t, a.username) }
+            else { heading(mut v, t, "Reading and listening") }
+            if !s.net.catalog_ready && s.net.keep_settings && q.leaving.is_none() {
+                if s.net.loading() || s.net.reload { account_text(mut v, t, "reload", "Refreshing your library…") }
+                else { action(mut v, t, "Refresh library", .Reload, true) }
+            } else if (q.task == .Save || q.task == .CheckSave || q.leaving.is_some()) && q.page is .Some(p) {
+                defaults_form(mut v, s, p, t, width)
+            } else if q.task != .Idle {
+                let status = match q.task {
+                    .Save => "Saving…"
+                    .Revoke => "Signing out other sessions…"
+                    .CheckSave | .CheckRevoke => "Checking changes…"
+                    _ => "Loading…"
+                }
+                account_text(mut v, t, "status", status)
+                v.describe_live_polite()
+            } else if !q.problem.is_empty() {
+                account_text(mut v, t, "error", q.problem)
+                action(mut v, t, "Check again", .RecheckSettings)
+            } else if q.page is .Some(p) {
+                if profile { profile_info(mut v, s, p, t, width) }
+                else { defaults_form(mut v, s, p, t, width) }
+            }
+        }
+    }
+}

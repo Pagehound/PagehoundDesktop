@@ -1,0 +1,349 @@
+namespace pagehound_desktop
+
+// A book edit and a position checkpoint have independent revisions. Never
+// replace the body of an operation after assigning it a request ID.
+@derive(std.Json)
+struct BookChange {
+    id: str = ""
+    kind: str
+    item: str
+    generation: str
+    base: u64
+    pairRevision: u64
+    otherGeneration: str = ""
+    otherBase: u64 = 0
+    mode: str = ""
+    stars: u64 = 0
+    label: str = ""
+    bookmark: str = ""
+    seconds: f64 = 0.0
+    spine: u64 = 0
+    paragraph: u64 = 0
+    anchor: Option<WordAnchor> = .None
+}
+
+@derive(std.Json)
+struct BookReceipt {
+    revision: u64
+    otherRevision: Option<u64> = .None
+    bookmark: str = ""
+    undoUntil: u64 = 0
+}
+
+struct RemovedMark { item: str, id: str, revision: u64, until: u64, server_until: u64 = 0 }
+struct RemoteJump { item: str, generation: str, mark: SavedMark }
+struct BookEdits {
+    direct: bool = false
+    pending: Option<BookChange> = .None
+    later: Option<u64> = .None
+    removed: Vec<RemovedMark> = []
+    path: str = ""
+    stored: str = ""
+    dirty: bool = false
+    changed: bool = false
+    problem: str = ""
+    reviewing: bool = false
+    first: Option<Edition> = .None
+    receipt: Option<BookReceipt> = .None
+    conflict: bool = false
+    retry_create: bool = false
+    rebased: bool = false
+    preflight: bool = false
+    reviewed: bool = false
+    now: u64 = 0
+    requested: Option<u64> = .None
+    server_ms: u64 = 0
+    deadline: u64 = 0
+    flash: Option<u64> = .None
+}
+
+fn Connection.notes(c: Connection) -> bool {
+    if c.account is .Some(a) { return a.bookmarkNotes }
+    false
+}
+
+fn BookEdits.free(e: BookEdits) -> bool {
+    e.pending.is_none() && e.problem.is_empty() && !e.dirty
+}
+
+fn BookEdits.changing_follow(e: BookEdits, b: Book) -> bool {
+    if e.pending is .Some(op) { return op.kind == "follow" && b.edition_index(op.item).is_some() }
+    false
+}
+
+fn BookEdits.queue(mut e: BookEdits, move op: BookChange) {
+    if op.kind == "removeBookmark" || op.kind == "bookmarkNote" {
+        for r in e.removed {
+            if r.item == op.item && e.now >= r.until {
+                e.preflight = true
+                e.review()
+            }
+        }
+    }
+    e.direct = false
+    e.pending = .Some(move op)
+    e.dirty = true
+}
+
+fn BookEdits.done(mut e: BookEdits) {
+    e.dirty = !e.changed
+    e.pending = .None
+    e.first = .None
+    e.later = .None
+    e.receipt = .None
+    e.requested = .None
+    e.server_ms = 0
+    e.deadline = 0
+    e.reviewing = false
+    e.conflict = false
+    e.retry_create = false
+    e.rebased = false
+    e.preflight = false
+    e.reviewed = false
+    e.problem = ""
+}
+
+fn BookEdits.review(mut e: BookEdits) {
+    e.first = .None
+    e.reviewing = true
+    e.problem = ""
+}
+
+fn BookChange.whole(op: BookChange) -> bool { op.kind == "rating" || op.kind == "follow" }
+
+fn Book.change(b: Book, kind: str, j: u64) -> Option<BookChange> {
+    if j >= b.editions.len() { return .None }
+    let ed = b.editions[j]
+    if !safe_item(ed.id) || ed.generation.len() != 64 { return .None }
+    let base = if kind == "rating" { ed.ratingRevision }
+        else if kind == "follow" { ed.followRevision } else { ed.bookmarksRevision }
+    let op = BookChange { kind: kind.clone(), item: ed.id.clone(), generation: ed.generation.clone(),
+        pairRevision: ed.pairRevision, base }
+    if op.whole() && ed.pair is .Some(id) {
+        let .Some(k) = b.edition_index(id) else { return .None }
+        let mate = b.editions[k]
+        if k == j || !safe_item(id) || mate.pair != .Some(ed.id.clone()) || mate.generation.len() != 64 { return .None }
+        op.otherGeneration = mate.generation.clone()
+        op.otherBase = if kind == "rating" { mate.ratingRevision } else { mate.followRevision }
+    }
+    .Some(move op)
+}
+
+fn State.affected(s: State, op: BookChange) -> Option<(u64, u64)> {
+    for i in 0..s.books.len() {
+        let .Some(j) = s.books[i].edition_index(op.item) else { continue }
+        let .Some(current) = s.books[i].change(op.kind, j) else { return .None }
+        if current.generation != op.generation || current.pairRevision != op.pairRevision ||
+            current.otherGeneration != op.otherGeneration { return .None }
+        return .Some((i, j))
+    }
+    .None
+}
+
+fn BookChange.accepts(op: BookChange, r: BookReceipt) -> bool {
+    if r.revision < op.base { return false }
+    if op.whole() {
+        if !r.bookmark.is_empty() || r.undoUntil != 0 { return false }
+        if op.kind == "follow" { return r.revision > op.base && r.otherRevision == .Some(r.revision) }
+        if op.otherGeneration.is_empty() { return r.otherRevision.is_none() }
+        let .Some(other) = r.otherRevision else { return false }
+        return other >= op.otherBase
+    }
+    let id = if op.kind == "bookmark" { op.id.clone() } else { op.bookmark.clone() }
+    r.revision > op.base && r.otherRevision.is_none() && !id.is_empty() &&
+        r.bookmark == id && (r.undoUntil > 0) == (op.kind == "removeBookmark")
+}
+
+fn State.edit_request(s: State) -> Option<Request> {
+    let e = s.net.edits
+    let .Some(op) = e.pending else { return .None }
+    if op.id.is_empty() || e.dirty || !e.problem.is_empty() { return .None }
+    if s.net.job == .SaveEdit {
+        if e.reviewing || e.conflict || e.receipt.is_some() { return .None }
+        return .Some(Request { method: 1, path: "/v1/change", token: s.net.tokens.accessToken.clone(), body: op.edit_json(e.direct) })
+    }
+    let id = op.item.clone()
+    if e.first is .Some(first) { id = (first.pair ?? "").clone() }
+    if !safe_item(id) { return .None }
+    .Some(Request { path: "/v1/items/$id", token: s.net.tokens.accessToken.clone(), limit: 8388608 })
+}
+
+fn edit_job(job: Job) -> bool { job == .SaveEdit || job == .RefreshEdit }
+
+fn State.edit_result(mut s: State, job: Job, code: i32, data: str) {
+    // A newer window owns the recovery file. Never clear its warning on
+    // a late response, including one for the first of several quick taps.
+    if s.net.edits.changed { return }
+    let .Some(op) = s.net.edits.pending.clone() else { return }
+    if job == .RefreshEdit {
+        if code == 200 && (try std.json.decode<Edition>(data)) is .Ok(ed) && s.merge_edit(op, ed) { return }
+        s.net.edits.first = .None
+        s.net.edits.problem = if s.net.edits.receipt.is_some() {
+            "Your edit was saved. Check again or dismiss and refresh your library to see the latest changes."
+        } else { "Couldn’t check this book. Try again or refresh your library." }
+        return
+    }
+    if code == 409 || code == 400 || code == 404 {
+        s.net.edits.retry_create = code == 409 && op.kind == "bookmark" && !s.net.edits.rebased
+        s.net.edits.conflict = true
+        s.net.edits.review()
+        return
+    }
+    if code == 200 && (try std.json.decode<BookReceipt>(data)) is .Ok(r) && op.accepts(r) {
+        if op.kind == "removeBookmark" { s.net.edits.deadline = s.net.edits.undo_deadline(r.undoUntil) }
+        s.net.edits.receipt = .Some(move r)
+        s.net.edits.review()
+        return
+    }
+    s.net.edits.problem = "Pagehound couldn’t confirm this edit. Retry the same change or check the server."
+}
+
+// Refresh only the edited fields. A place or a live decoder can have moved
+// during the request. Publish a two-edition update only after both reads.
+priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
+    let .Some((i, j)) = s.affected(op) else { return false }
+    let second = s.net.edits.first.is_some()
+    let pair = op.whole() && !op.otherGeneration.is_empty()
+    let k = if second { s.books[i].edition_index(s.books[i].editions[j].pair ?? "") ?? j } else { j }
+    let old = s.books[i].editions[k]
+    if ed.id != old.id || ed.kind != old.kind || ed.generation != old.generation ||
+        ed.pair != old.pair || ed.pairRevision != old.pairRevision { return false }
+    let min = if s.net.edits.receipt is .Some(r) { if second { r.otherRevision ?? 0 } else { r.revision } } else { 0 }
+    if op.kind == "rating" {
+        if ed.rating > 5 || ed.ratingRevision < old.ratingRevision || ed.ratingRevision < min { return false }
+    } else if op.kind == "follow" {
+        if ed.followRevision < old.followRevision || ed.followRevision < min || ed.revision() < old.revision() ||
+            !(ed.follow == "ask" || ed.follow == "together" || ed.follow == "apart") { return false }
+    } else if ed.bookmarksRevision < old.bookmarksRevision || ed.bookmarksRevision < min { return false }
+    let same_mark = s.net.edits.preflight && unchanged_mark(old, ed, op.bookmark)
+    if pair && !second { s.net.edits.first = .Some(ed.clone()); return true }
+    if s.net.edits.first is .Some(first) {
+        if op.kind == "rating" && first.rating != ed.rating { return false }
+        if op.kind == "follow" && (first.follow != ed.follow || first.followRevision != ed.followRevision) { return false }
+        s.books[i].editions[j].merge_fields(first, op.kind)
+    }
+    s.books[i].editions[k].merge_fields(ed, op.kind)
+    if op.kind == "rating" { s.books[i].rating = ed.rating; s.refresh_projection(i) }
+    if op.kind == "follow" {
+        // Follow locks opening this work until both records arrive. The
+        // server can have moved either place or finished matching meanwhile.
+        s.books[i].timing = Timing {}
+        s.books[i].detached = .None
+        s.books[i].positions.clear()
+        s.books[i].toc.clear()
+        s.books[i].text_waiting = false
+        s.books[i].text.clear()
+        s.books[i].sections = 0
+        s.books[i].index_metadata()
+        s.refresh_projection(i)
+        if s.current == .Some(i) { s.net.handoff = Handoff {} }
+    }
+    s.net.edits.first = .None
+    if same_mark || (s.net.edits.retry_create && ed.bookmarksRevision > op.base && !has_bookmark(ed, op.id)) {
+        // Cleanup after an expired undo can advance the revision even on
+        // one device. A rejected create can retry once. Never rebase after
+        // a transport failure or change an existing note behind the user.
+        let next = op.clone()
+        next.base = ed.bookmarksRevision
+        next.id = ""
+        s.net.edits.done()
+        s.net.edits.pending = .Some(move next)
+        s.net.edits.rebased = true
+        return true
+    }
+    if s.net.edits.receipt.is_none() {
+        s.net.edits.reviewing = false
+        s.net.edits.reviewed = true
+        s.net.edits.problem = review_message(ed, op)
+        return true
+    }
+    if !op.whole() { s.confirm_bookmark(i, op, ed) }
+    let later = s.net.edits.later
+    let own = if s.net.edits.receipt is .Some(r) {
+        s.books[i].editions[j].ratingRevision == r.revision && (!second || r.otherRevision == .Some(ed.ratingRevision))
+    } else { false }
+    s.net.edits.done()
+    if op.kind == "rating" && later is .Some(stars) && stars != ed.rating {
+        // Replace the old journal entry directly so a crash cannot lose the
+        // last click between clearing one request and recording the next.
+        if own && ed.rating == op.stars && s.books[i].change("rating", j) is .Some(next) {
+            next.stars = stars
+            s.net.edits.queue(move next)
+        }
+        else { s.net.notice = "Your rating changed on another device. Check the stars before rating again." }
+    }
+    true
+}
+
+priv fn Edition.merge_fields(mut ed: Edition, fresh: Edition, kind: str) {
+    if kind == "rating" {
+        ed.ratingRevision = fresh.ratingRevision
+        ed.rating = fresh.rating
+    } else if kind == "follow" {
+        ed.followRevision = fresh.followRevision
+        ed.follow = fresh.follow.clone()
+        ed.tied = fresh.tied
+        ed.place = fresh.place.clone()
+        ed.previous = fresh.previous.clone()
+        ed.mapId = fresh.mapId.clone()
+        ed.migrationHeld = fresh.migrationHeld
+        ed.listeningHeld = fresh.listeningHeld
+        ed.held = fresh.held.clone()
+        ed.textProfile = fresh.textProfile.clone()
+    } else {
+        ed.bookmarksRevision = fresh.bookmarksRevision
+        ed.bookmarks = fresh.bookmarks.clone()
+    }
+}
+
+priv fn has_bookmark(ed: Edition, id: str) -> bool {
+    for m in ed.bookmarks { if m.id == id { return true } }
+    false
+}
+
+priv fn unchanged_mark(before: Edition, after: Edition, id: str) -> bool {
+    for m in before.bookmarks {
+        if m.id != id { continue }
+        for n in after.bookmarks {
+            if n.id == id { return m.label == n.label && m.spine == n.spine && m.paragraph == n.paragraph && m.seconds == n.seconds }
+        }
+    }
+    false
+}
+
+priv fn review_message(ed: Edition, op: BookChange) -> str {
+    if op.kind == "rating" { return "Rating changed. The server has ${ed.rating} stars. You chose ${op.stars}." }
+    if op.kind == "follow" { return "Switching formats changed. The server uses “${follow_label(ed.follow)}”. You chose “${follow_label(op.mode)}”." }
+    if op.kind == "bookmark" {
+        if has_bookmark(ed, op.id) { return "Your bookmark is on the server." }
+        if !op.label.is_empty() { return "Bookmark not saved. Your note was “${op.label}”." }
+        return "Bookmark not saved. Check your place and try again."
+    }
+    if op.kind == "bookmarkNote" {
+        for mark in ed.bookmarks {
+            if mark.id == op.bookmark { return "The server has “${mark.label}”. Your note was “${op.label}”." }
+        }
+        return "The server no longer has this bookmark. Your note was “${op.label}”."
+    }
+    if op.kind == "restoreBookmark" { return "Couldn’t restore this bookmark. Check the server’s bookmarks for this book." }
+    "Check the updated bookmarks for this book before making another change."
+}
+
+fn State.rate_book(mut s: State, i: u64, stars: u64) {
+    if stars > 5 { return }
+    let .Some(op) = s.books[i].change("rating", 0) else { return }
+    if s.net.edits.pending is .Some(p) && p.item == op.item && p.kind == "rating" && s.net.edits.problem.is_empty() {
+        s.net.edits.later = .Some(stars)
+        s.net.edits.dirty = true
+        return
+    }
+    if !s.net.edits.free() { return }
+    op.stars = stars
+    s.net.edits.queue(move op)
+}
+
+fn follow_label(mode: str) -> str {
+    if mode == "together" { return "Keep together" }
+    if mode == "apart" { return "Keep separate" }
+    "Ask me"
+}

@@ -1,0 +1,415 @@
+namespace pagehound_desktop
+
+extern service Media {
+    fn available() -> i32 = "ph_stream_available"
+    fn open(bytes: u64, codec: i32, start: f64, duration: f64, speed: f64, silent: i32) -> u64 = "ph_stream_open"
+    fn wanted(id: u64) -> i64 = "ph_stream_wanted"
+    fn feed(id: u64, offset: u64, data: [u8]) = "ph_stream_feed"
+    fn clock(id: u64) -> f64 = "ph_stream_clock"
+    fn close(id: u64) = "ph_stream_close"
+}
+
+struct Stream {
+    handle: u64 = 0
+    item: str = ""
+    generation: str = ""
+    continuing: bool = false
+    sampled: Option<u64> = .None
+    sampled_frame: u64 = 0
+    request: u64 = 0
+    start: u64 = 0
+    track: u64 = 0
+    token: str = ""
+    renew: bool = false
+    retried: bool = false
+    retry_at: u64 = 0
+    resent: bool = false
+    interrupted: bool = false
+    silent: bool = false
+    through: u64 = 0
+    checkpoint: u64 = 0
+    replay: bool = false
+    elapsed: u64 = 0
+}
+
+fn codec(mime: str) -> i32 {
+    match mime {
+        "audio/mpeg" | "audio/mp3" => 0
+        "audio/mp4" | "audio/x-m4a" | "audio/x-m4b" => 1
+        "audio/ogg" | "audio/opus" => 2
+        "audio/flac" | "audio/x-flac" => 3
+        "audio/wav" | "audio/x-wav" => 4
+        "audio/aac" => 5
+        _ => -1
+    }
+}
+
+fn recording_length(ed: Edition, download: bool) -> u64 {
+    if ed.kind != "audio" || !safe_item(ed.id) || ed.tracks.is_empty() || ed.tracks.len() > 4096 { return 0 }
+    let route = if download { "files" } else { "playback" }
+    let hashes: Vec<str> = []
+    let total: f64 = 0.0
+    for i in 0..ed.tracks.len() {
+        let track = ed.tracks[i]
+        if track.path != "/v1/$route/${ed.id}/${i + 1}" || codec(track.mime) < 0 || track.bytes == 0 ||
+            track.bytes > 8589934592 || track.sha256.len() != 64 || !std.f64.is_finite(track.seconds) ||
+            !std.f64.is_finite(track.offset) || std.f64.abs(track.offset - total) > 0.001 || track.seconds < 0.001 { return 0 }
+        hashes.push(track.sha256.clone())
+        total += track.seconds
+    }
+    if total > 31536000.0 || std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(hashes, "|")))) != ed.generation { return 0 }
+    std.f64.round(total * RATE.to_f64()).to_u64()
+}
+
+fn State.recording(s: State, b: Book) -> u64 {
+    let .Some(account) = s.net.account else { return 0 }
+    let .Some(j) = b.edition_index(b.audio) else { return 0 }
+    if !s.decoder || !s.online() { return 0 }
+    recording_length(b.editions[j], account.download)
+}
+
+fn State.stage_audio(mut s: State) {
+    let .Some(i) = s.current else { return }
+    if s.panel != .Details || s.net.opening() { return }
+    let length = s.recording(s.books[i])
+    if length == 0 { return }
+    let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { return }
+    let ed = s.books[i].editions[j]
+    let chapters = audio_chapters(ed.chapters, length)
+    if chapters.len() == 1 && chapters[0].title == ed.title { chapters.clear() }
+    if chapters.is_empty() && ed.tracks.len() > 1 {
+        let sections: Vec<AudioSection> = []
+        for track in ed.tracks { sections.push(AudioSection { start: track.offset, title: track.title.clone() }) }
+        chapters = audio_chapters(sections, length)
+    }
+    let frame: u64 = 0
+    if ed.place is .Some(p) && std.f64.is_finite(p.seconds) && p.seconds > 0.0 {
+        frame = std.num.min(length, std.f64.round(std.num.min(31536000.0, p.seconds) * RATE.to_f64()).to_u64())
+    }
+    s.books[i].frame = frame
+    s.books[i].duration = length
+    s.books[i].chapters = move chapters
+    s.stream.checkpoint = frame
+    s.stream.elapsed = 0
+    s.stream.sampled = .None
+}
+
+fn State.adopt_audio(mut s: State, frame: u64) {
+    // Invalidate the old decoder before the next range or timer can arrive.
+    s.stream.item = ""
+    s.stream.checkpoint = frame
+    s.stream.elapsed = 0
+    s.stream.sampled = .None
+    s.stream.replay = false
+    s.player.drag = .None
+}
+
+fn State.owns_audio(s: State) -> bool {
+    let .Some(i) = s.current else { return false }
+    if i >= s.books.len() || s.mode == .Read || s.panel != .None || !s.online() { return false }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.audio) else { return false }
+    let ed = b.editions[j]
+    s.stream.item == ed.id && s.stream.generation == ed.generation && s.stream.track < ed.tracks.len()
+}
+
+fn replay_audio(frame: u64, length: u64) -> bool {
+    if length == 0 { return false }
+    frame >= length || (length > 15 * RATE && length - frame <= 10 * RATE)
+}
+
+fn State.listen_book(mut s: State) {
+    let .Some(i) = s.current else { return }
+    if s.panel != .Details || s.net.opening() || s.recording(s.books[i]) == 0 { return }
+    s.stage_audio()
+    let b = s.books[i]
+    let continuing = std.mem.replace(mut s.stream.continuing, false)
+    s.stream.replay = (!continuing || s.stream.replay) && replay_audio(b.frame, b.duration)
+    s.net.read_error = ""
+    s.player.failed = false
+    s.player.failure = .Output
+    s.mode = .Listen
+    s.inspecting = false
+    s.panel = .None
+}
+
+fn State.stop_stream(mut s: State, failed: bool = false) needs { HTTPS, Media } {
+    HTTPS.drop(s.stream.request)
+    Media.close(s.stream.handle)
+    s.stream = Stream { silent: s.stream.silent, checkpoint: s.stream.checkpoint, replay: s.stream.replay,
+        continuing: s.stream.continuing, elapsed: s.stream.elapsed }
+    s.player.playing = false
+    s.player.buffering = false
+    s.player.failed = failed
+    s.player.reconnecting = false
+    if !failed { s.player.failure = .Output }
+}
+
+fn to_frame(seconds: f64) -> u64 {
+    std.f64.round(std.num.clamp<f64>(seconds, 0.0, 31536000.0) * RATE.to_f64()).to_u64()
+}
+
+fn State.play_stream(mut s: State) needs { HTTPS, Media } {
+    s.stop_stream()
+    let .Some(i) = s.current else { return }
+    let b = s.books[i]
+    if s.mode == .Read || s.panel != .None || b.duration == 0 { return }
+    // Preserve a completed place until replay actually advances.
+    let start = if s.stream.replay || b.frame >= b.duration { 0u64 } else { b.frame }
+    let .Some(j) = b.edition_index(b.audio) else { return }
+    let tracks = b.editions[j].tracks
+    let index: u64 = 0
+    while index + 1 < tracks.len() && to_frame(tracks[index + 1].offset) <= start { index += 1 }
+    let track = tracks[index]
+    let offset = (start - std.num.min(start, to_frame(track.offset))).to_f64() / RATE.to_f64()
+    let id = Media.open(track.bytes, codec(track.mime), offset, track.seconds, s.player.quarters.to_f64() / 4.0, if s.stream.silent { 1 } else { 0 })
+    s.stream.item = b.audio.clone()
+    s.stream.generation = b.editions[j].generation.clone()
+    s.stream.handle = id
+    s.stream.track = index
+    s.player.failed = id == 0
+    s.player.playing = id != 0
+    s.player.buffering = id != 0
+}
+
+fn State.audio_checkpoint(mut s: State, finished: bool = false) {
+    let .Some(i) = s.current else { return }
+    if i >= s.books.len() || s.books[i].duration == 0 || s.player.drag.is_some() || s.mode == .Read || s.panel != .None { return }
+    if s.stream.handle != 0 && !s.owns_audio() { return }
+    if s.books[i].frame == s.stream.checkpoint && !finished { return }
+    if s.queue_observation(finished) {
+        s.stream.checkpoint = s.books[i].frame
+        s.stream.elapsed = 0
+    }
+}
+
+// -3 is a lost transfer. -4 is a response for different bytes, never retried.
+fn transient_range(status: i32) -> bool {
+    status == -3 || status == 408 || status == 429 || status == 502 || status == 503 || status == 504
+}
+
+priv fn State.media_failed(mut s: State, status: i32) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some(i) = s.current else { s.stop_stream(); return }
+    if status == 403 || status == 426 || status == 401 {
+        if status == 403 { s.stop_stream(true) }
+        else {
+            s.finish_stream()
+            if s.net.progress.dirty { s.prepare_places() }
+        }
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        if status == 401 { s.disconnect("Your session expired. Sign in again."); return }
+        if status == 426 { s.disconnect("The server’s library settings have changed. Sign in again to continue."); return }
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("Access to this recording changed. Refresh the library.")
+        return
+    }
+    s.finish_stream()
+    if status == 404 { s.check_missing(s.books[i].audio.clone()); return }
+    s.player.failed = true
+    s.player.speed_menu = .None
+    s.player.failure = if status == -4 || status == 416 || status == 412 { .Recording } else { .Connection }
+}
+
+// The decoder waits on its own thread. The foreground event loop only
+// polls finished transfers. Session renewal stays on the account queue.
+fn State.stream_step(mut s: State, tick: bool) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.stream.handle == 0 { return }
+    s.net.usage.now = wall_ms()
+    if !s.owns_audio() { s.stop_stream(); return }
+    let i = s.current ?? 0
+    let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { s.stop_stream(true); return }
+    let track = s.books[i].editions[j].tracks[s.stream.track]
+    let id = s.stream.handle
+    if s.stream.request != 0 {
+        let req = s.stream.request
+        let status = HTTPS.status(req)
+        if status != 0 {
+            if status == 200 {
+                let size = HTTPS.length(req)
+                let data = Vec.filled<u8>(size, 0)
+                HTTPS.copy(req, mut data)
+                s.net.usage.credit(s.stream.through)
+                Media.feed(id, s.stream.start, data)
+                s.stream.retried = false
+                s.stream.resent = false
+                s.player.reconnecting = false
+            }
+            HTTPS.drop(req)
+            s.stream.request = 0
+            if status == 401 && !s.stream.retried {
+                s.stream.renew = true
+                s.stream.retried = true
+            } else if transient_range(status) && !s.stream.resent {
+                // The decoder blocks on this same offset until fed or closed.
+                s.stream.resent = true
+                s.stream.retry_at = std.sys.Clock.now() + 1000000000
+            } else if status != 200 { s.media_failed(status); return }
+        }
+    }
+    if s.stream.renew {
+        if s.stream.token != s.net.tokens.accessToken { s.stream.renew = false }
+        else if s.net.job == .Idle {
+            s.net.job = .Renew
+            s.net.retry = .NoResume
+        }
+    }
+    if s.stream.retry_at != 0 && std.sys.Clock.now() >= s.stream.retry_at { s.stream.retry_at = 0 }
+    // Already buffered sound keeps playing through renewal and retry waits.
+    s.player.reconnecting = s.stream.retried || s.stream.resent
+    if !s.stream.renew && s.stream.retry_at == 0 && s.stream.request == 0 {
+        let at = Media.wanted(id)
+        if at >= 0 {
+            let url = "${s.net.origin}${track.path}"
+            s.stream.through = if track.path.starts_with("/v1/playback/") { s.net.usage.latest } else { 0 }
+            s.stream.start = at.to_u64()
+            s.stream.token = s.net.tokens.accessToken.clone()
+            s.stream.request = HTTPS.range(std.bytes.of_str(url), std.bytes.of_str(s.stream.token),
+                std.bytes.of_str(track.sha256), s.stream.start, track.bytes)
+            if s.stream.request == 0 { s.media_failed(-1); return }
+        }
+    }
+    s.sample_audio(true)
+    if tick && s.stream.handle != 0 && !s.player.buffering {
+        s.periodic_audio(std.sys.Clock.now())
+    }
+}
+
+fn State.periodic_audio(mut s: State, now: u64) {
+    let .Some(i) = s.current else { return }
+    if s.stream.sampled.is_some() && s.stream.sampled_frame == s.books[i].frame { return }
+    let prior = std.mem.replace(mut s.stream.sampled, .Some(now))
+    let frame = std.mem.replace(mut s.stream.sampled_frame, s.books[i].frame)
+    // mpv can repeat the last timestamp while waiting for another range.
+    // Bound a long stall by the time actually played at the selected speed.
+    if prior is .Some(last) && now > last && s.books[i].frame > frame {
+        let heard = std.num.min<u64>(s.books[i].frame - frame, 45 * RATE)
+        let played = heard * 4000000000 / (RATE * s.player.quarters)
+        s.stream.elapsed += std.num.min<u64>(std.num.min<u64>(now - last, 15000000000), played + 250000000)
+        if s.stream.elapsed >= 12000000000 { s.audio_checkpoint() }
+    }
+}
+
+// All decoder reads are synchronous on the UI thread. A final sample must
+// honor real EOF, but closing a window must never open the following track.
+priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media } {
+    if s.stream.handle == 0 { return }
+    if !s.owns_audio() { s.stop_stream(); return }
+    let i = s.current ?? 0
+    let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { return }
+    let track = s.books[i].editions[j].tracks[s.stream.track]
+    let clock = Media.clock(s.stream.handle)
+    if clock == -1.0 { s.stream.sampled = .None; return }
+    if clock == -3.0 {
+        s.stream.replay = false
+        let next = s.stream.track + 1
+        let tracks = s.books[i].editions[j].tracks
+        let end = next == tracks.len()
+        let frame = if end { s.books[i].duration } else { to_frame(tracks[next].offset) }
+        s.books[i].frame = frame
+        if s.mode == .Along { s.books[i].follow_clock() }
+        s.audio_checkpoint(end)
+        if end || !advance { s.stop_stream() } else { s.play_stream() }
+        return
+    }
+    if clock < 0.0 || !std.f64.is_finite(clock) {
+        s.audio_checkpoint()
+        s.stop_stream(true)
+        return
+    }
+    if (s.stream.replay || s.books[i].frame == s.books[i].duration) && to_frame(track.offset + clock) == 0 { return }
+    s.stream.replay = false
+    s.player.buffering = false
+    let until = std.num.min(s.books[i].duration, to_frame(track.offset + track.seconds))
+    s.books[i].frame = std.num.min(until, to_frame(track.offset + clock))
+    if s.mode == .Along { s.books[i].follow_clock() }
+}
+
+fn State.restore_scrub(mut s: State) {
+    if s.current is .Some(i) && i < s.books.len() && s.player.drag is .Some(d) {
+        s.books[i].frame = d.origin
+        s.player.drag = .None
+    }
+}
+
+fn State.finish_stream(mut s: State) needs { HTTPS, Media } {
+    if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream(); return }
+    s.restore_scrub()
+    s.sample_audio(false)
+    s.audio_checkpoint()
+    s.stop_stream(s.player.failed)
+}
+
+fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media } {
+    if !s.online() || s.mode == .Read { return false }
+    let .Some(i) = s.current else { return false }
+    if i >= s.books.len() || s.books[i].duration == 0 || s.panel != .None { return false }
+    if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream(); return false }
+    let note = msg is .AddNote { token } && s.player.notice == token && s.player.saved.is_some() && s.net.edits.free()
+    if (msg is .DiscardEdit && s.net.edits.changed) || note || msg is .Shelf || msg is .Show || msg is .ByAuthor || msg is .Quit || msg is .SignOut ||
+        msg is .UseServer || (msg is .Select { mode } && mode != s.mode) {
+        s.finish_stream()
+        s.player.speed_menu = .None
+        return false
+    }
+    if s.player.changed_recording() {
+        return msg is .Play || msg is .Skip || msg is .Seek || msg is .Scrub ||
+            msg is .Speed || msg is .SpeedMenu || msg is .BookmarkTime
+    }
+    if msg is .Play {
+        if s.player.drag.is_some() { return true }
+        if s.player.playing { s.finish_stream() }
+        else { s.play_stream() }
+        return true
+    }
+    if msg is .SpeedMenu { trigger } {
+        if s.player.drag.is_some() { return true }
+        if s.player.speed_menu is .Some(id) {
+            cmds.focus(speed_button(id))
+            s.player.speed_menu = .None
+        } else {
+            s.player.speed_menu = .Some(trigger)
+            cmds.focus(speed_option(trigger, s.player.quarters))
+        }
+        return true
+    }
+    if msg is .Speed { quarters } {
+        if s.player.speed_menu is .Some(id) { cmds.focus(speed_button(id)) }
+        s.player.speed_menu = .None
+        if speeds().contains(quarters) && quarters != s.player.quarters {
+            if s.player.playing { s.sample_audio(true) }
+            s.player.quarters = quarters
+            if s.player.playing { s.play_stream() }
+        }
+        return true
+    }
+    // A pointer gesture owns the preview until release or cancellation.
+    if s.player.drag.is_some() && (msg is .Seek || msg is .Skip) { return true }
+    let resume = s.player.playing
+    if msg is .Skip || msg is .Scrub { kind: .Start, frame: _ } {
+        s.sample_audio(false)
+        if s.player.failed { resume = false }
+    }
+    let frame = s.books[i].frame
+    let end = s.books[i].duration
+    if msg is .Scrub { kind, frame: target } {
+        if kind is .Start {
+            s.stop_stream(s.player.failed)
+            s.player.drag = .Some(Scrub { origin: frame, resume })
+        }
+        let .Some(d) = s.player.drag else { return true }
+        if kind is .Move || kind is .Start { s.books[i].frame = std.num.min(target, end); return true }
+        resume = d.resume
+        frame = if kind is .Cancel { d.origin } else { target }
+        s.player.drag = .None
+    } else if msg is .Seek { frame: target } { frame = target }
+    else if msg is .Skip { forward } { frame = if forward { frame + 15 * RATE } else { frame - std.num.min(frame, 15 * RATE) } }
+    else { return false }
+    s.stop_stream(s.player.failed)
+    s.books[i].frame = std.num.min(frame, end)
+    if s.mode == .Along { s.books[i].follow_clock() }
+    if !(msg is .Scrub { kind: .Cancel, frame: _ }) { s.stream.replay = false; s.audio_checkpoint() }
+    if resume && frame < end { s.play_stream() }
+    true
+}

@@ -1,0 +1,198 @@
+namespace pagehound_desktop
+
+@derive(std.Json)
+struct ManualReceipt {
+    revision: u64
+    place: Place
+    tied: Option<bool> = .None
+    otherRevision: Option<u64> = .None
+    otherPlace: Option<Place> = .None
+}
+
+fn Place.at_target(place: Place, target: Place) -> bool {
+    place.spine == target.spine && place.paragraph == target.paragraph && place.finished == target.finished &&
+        std.f64.abs(place.seconds - target.seconds) <= 0.001
+}
+
+fn ManualReceipt.confirms(r: ManualReceipt, p: Pending) -> bool {
+    let op = p.request
+    let .Some(intent) = p.intent else { return false }
+    if r.revision != r.place.revision || r.revision < op.base || r.revision - op.base > 1 ||
+        r.otherRevision.is_some() != r.otherPlace.is_some() { return false }
+    if r.otherPlace is .Some(other) {
+        if op.otherGeneration.is_empty() || r.otherRevision != .Some(other.revision) ||
+            other.revision <= op.otherBase || other.revision - op.otherBase != 1 { return false }
+    }
+    if op.kind == "progress" { return r.confirms_progress(intent) }
+    if intent.expected is .Some(expected) && !r.place.at_target(expected) { return false }
+    if r.otherPlace is .Some(other) {
+        if intent.companion is .Some(target) {
+            if !other.at_target(target) { return false }
+        } else if intent.verb != "finishBoth" && intent.verb != "resetBoth" &&
+            !(intent.verb == "finish" && other.finished) { return false }
+    }
+    if op.kind == "resolve" { return intent.expected.is_some() && r.otherPlace.is_none() && (intent.verb != "keep" || r.revision == op.base) }
+    if r.tied.is_none() { return false }
+    if intent.verb == "restore" { return intent.expected.is_some() }
+    if r.place.finished != op.finished || !std.f64.is_finite(r.place.seconds) ||
+        std.f64.abs(r.place.seconds - op.seconds) > 0.001 || r.place.spine != .Some(op.spine) ||
+        r.place.paragraph != op.paragraph { return false }
+    if r.otherPlace is .Some(other) {
+        if intent.verb == "finishBoth" && !other.finished { return false }
+        if intent.verb == "resetBoth" && (other.finished || other.paragraph != 0 ||
+            other.spine != .Some(0) || other.seconds != 0.0) { return false }
+    }
+    true
+}
+
+fn State.undo_for(s: State, p: Pending, r: ManualReceipt) -> Option<Pending> {
+    if p.request.kind == "progress" { return .None }
+    let .Some(i) = s.current else { return .None }
+    let .Some(intent) = p.intent else { return .None }
+    if intent.verb != "finishBoth" && intent.verb != "resetBoth" && intent.verb != "finish" &&
+        intent.verb != "reset" && intent.verb != "unfinished" { return .None }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(p.request.item) else { return .None }
+    let ed = b.editions[j]
+    let old = ed.saved()
+    if old.revision != p.request.base || b.on_hold() || (r.revision == old.revision && r.otherPlace.is_none()) { return .None }
+    // Only explicit paired changes stash the companion for action=undo.
+    // A derived mark-read uses the server's previous-position flow instead.
+    if intent.verb == "finish" && r.otherPlace.is_some() { return .None }
+    let op = p.request.clone()
+    op.id = ""
+    op.mapId = ""
+    op.base = r.revision
+    op.otherBase = r.otherRevision ?? op.otherBase
+    op.finished = old.finished
+    op.seconds = old.seconds
+    op.spine = old.spine ?? 0
+    op.paragraph = old.paragraph
+    op.anchor = old.word_anchor(ed.generation)
+    if (ed.kind == "epub" && old.spine.is_none()) || op.spine >= 50000 || op.paragraph > 100000 { return .None }
+    let reset = old.anchor is .Some(a) && a.reset
+    let undo = PlaceIntent { verb: "undo", reset }
+    if r.otherPlace.is_some() {
+        let .Some(k) = b.edition_index(ed.pair ?? "") else { return .None }
+        if b.editions[k].revision() != p.request.otherBase { return .None }
+        let companion = b.editions[k].saved()
+        if companion.spine.is_none() || (companion.spine ?? 0) >= 50000 || companion.paragraph > 100000 { return .None }
+        undo.companion = .Some(move companion)
+    }
+    .Some(Pending { request: move op, intent: .Some(move undo) })
+}
+
+fn State.action_result(mut s: State, code: i32, data: str) {
+    if s.net.progress.changed { return }
+    let .Some(p) = s.net.progress.pending.clone() else { return }
+    let .Some(intent) = p.intent else { return }
+    let next = Decisions { checking: p.request.item.clone(), edition: s.net.decisions.edition }
+    if p.request.kind == "progress" && (code == 400 || code == 422 || code == 403 || code == 404) {
+        s.net.progress.reject("This server couldn’t apply the pending change. Discard it and reload?")
+        return
+    }
+    if code == 409 {
+        next.message = "Couldn’t confirm the change. Check your latest places."
+    } else if code == 400 || code == 404 {
+        next.message = "This change wasn’t applied. Check the updated places before choosing again."
+    } else if code == 200 && (try std.json.decode<ManualReceipt>(data)) is .Ok(r) && r.confirms(p) {
+        next.committed = true
+        next.message = if p.request.kind == "progress" { "" } else if intent.verb == "undo" && intent.companion.is_some() && r.otherPlace.is_none() {
+                "Only the selected edition was restored. Check the other edition’s place."
+            } else if intent.verb == "finish" && r.otherPlace is .Some(m) && m.finished {
+                "Both editions are finished, as requested in your account settings."
+            } else if intent.verb == "accept" && r.place.finished { "The listening time marked this recording finished." }
+            else if intent.verb == "keep" { "Kept your saved listening position." }
+            else if intent.verb == "restore" || intent.verb == "undo" { "Your place was restored." }
+            else { "Your change was saved." }
+        if s.net.decisions.submitted { next.undo = s.undo_for(p, r) }
+        next.minimum = r.revision
+        next.other_minimum = r.otherRevision ?? p.request.otherBase
+    } else {
+        s.net.progress.problem = "Couldn’t confirm the change to your saved place. Retry the same request."
+        return
+    }
+    s.net.decisions = move next
+    s.net.progress.pending = .None
+    s.net.progress.dirty = true
+    s.net.progress.problem = ""
+}
+
+fn Decisions.fetch_id(d: Decisions) -> str {
+    if d.first is .Some(ed) { return (ed.pair ?? "").clone() }
+    d.checking.clone()
+}
+
+fn State.decisions_error(mut s: State) {
+    for b in mut s.books {
+        if b.edition_index(s.net.decisions.checking).is_some() { b.check_places = true }
+    }
+    s.net.decisions.failed = true
+    s.net.decisions.first = .None
+    s.net.decisions.message = if s.net.decisions.committed { "Saved. Check the latest positions before continuing." }
+        else { "Couldn’t check these editions. Try again or refresh the library." }
+}
+
+fn State.receive_decisions(mut s: State, code: i32, data: str) {
+    if code != 200 || !s.merge_decisions(data) { s.decisions_error() }
+}
+
+priv fn State.merge_decisions(mut s: State, data: str) -> bool {
+    let .Ok(ed) = try std.json.decode<Edition>(data) else { return false }
+    let d = s.net.decisions
+    let first = d.checking.clone()
+    if ed.id != d.fetch_id() || !safe_item(ed.id) { return false }
+    for i in 0..s.books.len() {
+        let .Some(j) = s.books[i].edition_index(first) else { continue }
+        let .Some(k) = s.books[i].edition_index(ed.id) else { return false }
+        let old = s.books[i].editions[k]
+        if ed.progressActionsV1 != old.progressActionsV1 || ed.generation != old.generation || ed.kind != old.kind || ed.pair != old.pair ||
+            ed.pairRevision != old.pairRevision || ed.revision() < old.revision() ||
+            ed.revision() < (if k == j { d.minimum } else { d.other_minimum }) { return false }
+        if ed.pair is .Some(id) {
+            if !safe_item(id) || s.books[i].edition_index(id).is_none() { return false }
+            if d.first is .Some(previous) {
+                if previous.pair != .Some(ed.id.clone()) || id != previous.id || previous.id == ed.id ||
+                    ed.progressActionsV1 != previous.progressActionsV1 || ed.tied != previous.tied || ed.mapId != previous.mapId || ed.follow != previous.follow ||
+                    ed.followRevision != previous.followRevision || previous.migrationHeld != ed.migrationHeld ||
+                    (ed.kind == "epub" && ed.listeningHeld != !previous.held.is_empty()) ||
+                    (ed.kind == "audio" && previous.listeningHeld != !ed.held.is_empty()) { return false }
+                s.books[i].editions[j] = previous.clone()
+            } else { s.net.decisions.first = .Some(move ed); return true }
+        }
+        s.books[i].editions[k] = move ed
+        s.books[i].check_places = false
+        s.books[i].forget_position()
+        s.books[i].index_metadata()
+        s.refresh_projection(i)
+        s.books[i].rating = s.books[i].editions[0].rating
+        if s.current == .Some(i) {
+            s.adopt_audio(0)
+            s.player.saved = .None
+            s.net.read_error = ""
+        }
+        s.net.decisions.first = .None
+        s.net.decisions.checking = ""
+        s.net.decisions.failed = false
+        if s.net.decisions.undo is .Some(u) && s.action_draft(i, u.request.item, "undo").is_none() {
+            s.net.decisions.undo = .None
+        }
+        return true
+    }
+    false
+}
+
+fn Book.forget_position(mut b: Book) {
+    b.timing = Timing {}
+    b.detached = .None
+    b.text.clear()
+    b.positions.clear()
+    b.toc.clear()
+    b.text_waiting = false
+    b.sections = 0
+    b.duration = 0
+    b.chapters.clear()
+    b.frame = 0
+    b.unmapped_paragraph = 0
+    b.narrated = 0
+}

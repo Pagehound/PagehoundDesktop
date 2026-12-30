@@ -1,0 +1,484 @@
+namespace pagehound_desktop
+
+fn State.begin_login(mut s: State) {
+    if s.settings != .Account || s.net.job != .Idle || s.online() { return }
+    let .Some(origin) = server_origin(s.net.origin) else {
+        s.net.notice = "Enter an HTTPS server address without a path."
+        return
+    }
+    s.net.username = s.net.username.trim()
+    if s.net.username.is_empty() || s.net.username.len() > 512 || s.net.password.is_empty() {
+        s.net.notice = "Enter your username and password."
+        return
+    }
+    s.net.origin = move origin
+    s.net.notice = ""
+    s.net.server = .None
+    s.net.pages.clear()
+    s.net.bytes = 0
+    s.net.restarted = false
+    let now = s.net.usage.now
+    s.net.usage = SessionUse { now }
+    s.net.usage.input(now, true)
+    s.net.job = .Discover
+}
+
+fn State.leave_account(mut s: State) {
+    let tokens = std.mem.replace(mut s.net.tokens, Tokens { accessToken: "", refreshToken: "" })
+    let account = std.mem.replace(mut s.net.account, .None)
+    let server = std.mem.replace(mut s.net.server, .None)
+    s.disconnect("")
+    if !tokens.accessToken.is_empty() {
+        s.net.tokens = move tokens
+        s.net.account = move account
+        s.net.server = move server
+        s.net.job = .Logout
+    }
+}
+
+fn State.request_mode(mut s: State, mode: Mode) {
+    let .Some(i) = s.current else { return }
+    if !s.online() || s.net.busy_book(s.books[i]) || s.net.edits.changing_follow(s.books[i]) || s.net.opening() || (mode == .Along && s.books[i].map_key().is_empty()) { return }
+    if (mode == .Read && s.epub_track().is_none()) || (mode == .Listen && s.recording(s.books[i]) == 0) { return }
+    // Preserve a live recording switch across EPUB preparation, retries and
+    // the handoff dialog. Loading the text itself clears inspecting.
+    s.stream.continuing = s.panel == .None && s.mode != .Read && mode != .Read
+    s.net.handoff = Handoff { switching: s.panel == .None && ((s.mode == .Read) != (mode == .Read)) }
+    s.panel = .Details
+    s.net.after_save = .Some(mode)
+    if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
+    s.continue_open()
+}
+
+fn State.continue_open(mut s: State) {
+    let .Some(mode) = s.net.after_save else { return }
+    if s.net.progress.pending.is_some() || !s.net.progress.problem.is_empty() { return }
+    s.net.after_save = .None
+    let .Some(i) = s.current else { return }
+    if s.panel != .Details { return }
+    s.net.read_error = ""
+    let key = s.books[i].map_key()
+    // Ask never moves the companion on a direct save. Standalone openings
+    // in that mode can skip verification until an actual switch is requested.
+    let direct = mode != .Along && !s.net.handoff.switching && !s.books[i].editions.is_empty() &&
+        s.books[i].editions[0].follow == "ask"
+    if !key.is_empty() && !direct {
+        if s.books[i].timing.id == key { s.offer_handoff(mode); return }
+        s.net.handoff.preparing = .Some(mode)
+        if s.books[i].text.is_empty() { s.net.load_book = true }
+        return
+    }
+    if mode == .Along { s.net.read_error = "Read Along is unavailable at this place."; return }
+    if mode == .Listen { s.listen_book(); return }
+    if !s.books[i].text.is_empty() {
+        s.enter_mode(.Read)
+    } else { s.net.load_book = true }
+}
+
+fn State.can_refresh_library(s: State) -> bool {
+    let idle = s.current.is_none() || (s.panel == .None && s.mode != .Read && s.stream.handle == 0 &&
+        s.player.changed_recording() && s.player.drag.is_none())
+    idle && !s.net.personal_busy() && s.net.save.is_none() && s.net.progress.pending.is_none() &&
+        s.net.edits.free() && s.net.collections.free() && s.net.work.free()
+}
+
+priv fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.stream.continuing = false
+    s.net.jump = .None
+    s.net.from_book = false
+    s.player.saved = .None
+    s.net.load_book = false
+    s.net.after_save = .None
+    s.net.handoff = Handoff {}
+    if checks_position(s.net.job) || s.net.job == .Ebook || s.net.job == .LoadTiming {
+        s.net.request = 0
+        s.net.job = .Idle
+        s.net.retry = .Idle
+    }
+    if checks_position(s.net.retry) || s.net.retry == .Ebook || s.net.retry == .LoadTiming { s.net.retry = .NoResume }
+    if s.current is .Some(i) {
+        s.books[i].timing = Timing {}
+        s.books[i].detached = .None
+        s.books[i].text.clear()
+        s.books[i].positions.clear()
+        s.books[i].toc.clear()
+        s.books[i].text_waiting = false
+        s.books[i].sections = 0
+        s.books[i].switchable = false
+        s.books[i].duration = 0
+        s.books[i].chapters.clear()
+        if !s.browser.scope.is_empty() {
+            s.invalidate_cover()
+            s.refresh_projection(i)
+        }
+    }
+    s.leave_book(msg, mut cmds)
+    s.queue_covers()
+}
+
+fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if msg is .Poll { return true }
+    if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
+    if msg is .SearchFocus { id } { cmds.focus(id); return true }
+    if msg is .Quit { return false }
+    if msg is .SignOut {
+        if s.net.job != .Logout { s.leave_account() }
+        return true
+    }
+    if s.net.loading() || s.net.reload || !s.net.check_media.is_empty() { return true }
+    if s.settings == .Account && !s.online() {
+        match msg {
+            .Address { text } => s.net.origin = text.clone()
+            .Username { text } => s.net.username = text.clone()
+            .Password { change } => s.net.edit_password(change.clone())
+            .SignIn => s.begin_login()
+            .Settings { screen: _ } => {
+                s.net.clear_password()
+                s.net.notice = ""
+                return false
+            }
+            _ => {}
+        }
+        return true
+    }
+    if !s.online() { return false }
+    if msg is .ClearNotice { return false }
+    if msg is .RetryPlace {
+        if !s.net.progress.conflict { s.net.progress.problem = "" }
+        return true
+    }
+    if msg is .DiscardEdit && s.net.edits.changed {
+        if !edit_job(s.net.job) && !edit_job(s.net.retry) && s.net.progress.pending.is_none() && s.net.save.is_none() {
+            s.net.handoff = Handoff {}
+            s.net.jump = .None
+            s.net.after_save = .None
+            s.net.load_book = false
+            s.leave_book(.Shelf, mut cmds)
+            s.net.reload = true
+        }
+        return true
+    }
+    if msg is .UseServer {
+        if (s.net.progress.conflict || (s.net.progress.pending is .Some(p) && p.recovered)) && s.net.job != .SavePlace && s.net.retry != .SavePlace {
+            s.net.handoff = Handoff {}
+            s.net.progress.pending = .None
+            s.net.progress.dirty = !s.net.progress.changed
+            s.net.progress.reload = true
+            // A different window owns the journal. Only a successful publish
+            // revalidates it. Keep recovery available if this reload fails.
+            if !s.net.progress.changed {
+                s.net.progress.problem = ""
+                s.net.progress.conflict = false
+            }
+            s.leave_book(.Shelf, mut cmds)
+        }
+        return true
+    }
+    if msg is .DismissNotice {
+        if !s.net.conflict { s.net.notice = "" }
+        return true
+    }
+    if s.personal_event(msg) {
+        let root = ui.key("window").child("page").child("personal")
+        if msg is .AskRevoke && s.net.personal.confirming {
+            cmds.focus(root.child("account").child("sign-out").child("Cancel"))
+        } else if msg is .Settings && s.net.personal.leaving.is_some() {
+            cmds.focus(root.child("defaults").child("leave").child("Keep editing"))
+        }
+        return true
+    }
+    if s.work_event(msg, mut cmds) { return true }
+    if s.collection_event(msg, mut cmds) { return true }
+    if s.transfer_event(msg) { return true }
+    if s.decision_event(msg) {
+        if msg is .PreviewAction && s.net.decisions.draft.is_some() && s.current is .Some(i) {
+            let id = s.books[i].id()
+            cmds.focus(ui.key("window").child("page").child("panel").child("book-$id-${s.panel}").child("confirm").child("Cancel"))
+        }
+        return true
+    }
+    if s.book_edit_event(msg) { return true }
+    if msg is .RefreshAccount {
+        if s.net.foreground { s.net.update_look = true }
+        return true
+    }
+    if msg is .Reload {
+        if s.can_refresh_library() {
+            if s.current.is_some() { s.return_to_shelf(.Shelf, mut cmds) }
+            if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
+            s.net.reload = true
+            s.schedule()
+        }
+        return true
+    }
+    if msg is .FinishLook { apply } && apply && s.net.look_supported {
+        let .Some(p) = s.preview else { return true }
+        s.net.edit_kind = p.kind
+        s.net.save = .Some(LookChange { revision: s.appearance.revision.clone(),
+            theme: p.theme.clone(), night: p.night.clone(), mode: p.mode.clone() })
+        s.net.conflict = false
+        s.net.notice = ""
+    }
+    if msg is .ReviewLook || msg is .DiscardLook {
+        if s.net.conflict && s.net.job != .Conflict && s.net.retry != .Conflict {
+            if msg is .ReviewLook && s.net.save is .Some(draft) {
+                let kind = s.net.edit_kind
+                let a = s.appearance
+                let theme = if kind == .Theme && a.offered(draft.theme) { draft.theme.clone() } else { a.theme.clone() }
+                let night = if kind == .Theme && (draft.night == "same" || a.offered(draft.night)) { draft.night.clone() } else { a.night.clone() }
+                s.preview = .Some(Preview { kind, trigger: ui.Id.none(), theme, night,
+                    mode: if kind == .Style { draft.mode.clone() } else { a.mode.clone() } })
+            }
+            s.net.notice = ""
+            s.net.conflict = false
+            s.net.save = .None
+        }
+        return true
+    }
+    if msg is .Pick && (s.net.save.is_some() || s.net.job == .Appearance) { return true }
+    if msg is .Settings { screen: .Account } { return true }
+    if msg is .Scope { value } { s.set_scope(value); return true }
+    if msg is .Resume { index } && s.current.is_none() && index < s.books.len() {
+        if s.projecting() && s.net.shelf[index].editions.is_empty() { return true }
+        let mode = if s.projecting() { s.net.shelf[index].resume } else { s.books[index].resume }
+        if s.projecting() { s.invalidate_cover() }
+        s.inspect_book(index, ui.Id.none())
+        s.net.read_error = ""
+        s.queue_covers()
+        s.request_mode(mode)
+        return true
+    }
+    if msg is .Select { mode } && s.panel == .None && s.current.is_some() {
+        if mode != s.mode { s.request_mode(mode) }
+        return true
+    }
+    if msg is .Inspect { index, trigger } {
+        if index < s.books.len() && s.current.is_none() {
+            if s.projecting() && s.net.shelf[index].editions.is_empty() { return true }
+            if s.projecting() { s.invalidate_cover() }
+            s.net.read_error = ""
+            s.inspect_book(index, trigger)
+            s.queue_covers()
+        }
+        return true
+    }
+    if msg is .Show { panel } && s.current is .Some(i) {
+        if panel == .Collections && s.panel == .Actions && s.net.decisions.draft.is_none() {
+            s.cancel_edit()
+            s.panel = panel
+            return true
+        }
+        if panel == .None && s.panel == .Marks && s.net.from_book {
+            s.cancel_edit()
+            s.panel = .None
+            return true
+        }
+        if panel == .None && s.panel == .Reading { s.panel = .None; s.query = ""; return true }
+        if panel == .Reading && s.books[i].supports(.Read) && s.panel == .None && !s.net.opening() {
+            if !s.net.no_reading && s.net.reading.is_none() { s.net.get_reading = true }
+            s.reading_tab = .Contents
+            s.whole_book = false
+            s.find_passages("")
+            s.panel = panel
+            return true
+        }
+        if panel == .Details || (panel == .Marks && !s.net.busy_book(s.books[i]) && (s.panel == .Details || s.panel == .None) && !s.net.opening()) {
+            s.net.from_book = s.panel == .None
+            s.cancel_edit()
+            s.panel = panel
+        }
+        return true
+    }
+    if msg is .FinishText { s.finish_text(); return true }
+    if msg is .ScrollText { points } { s.scroll_text(points, s.net.edits.now); return true }
+    if s.panel == .Reading && s.current is .Some(i) {
+        if msg is .ReaderTab { tab } { s.reading_tab = tab; return true }
+        if msg is .SearchBook { whole } {
+            s.whole_book = whole
+            let q = s.query.clone()
+            s.find_passages(q)
+            return true
+        }
+        if msg is .Passage { paragraph } && paragraph < s.books[i].positions.len() {
+            s.mode = .Read
+            s.panel = .None
+            s.books[i].unmapped_paragraph = paragraph
+            s.queue_text(i)
+            return true
+        }
+        if msg is .Marker || msg is .Find || msg is .FindPage || msg is .Resize || msg is .Typeface { return false }
+    }
+    if msg is .Synopsis { return false }
+    if msg is .StartAt { source } { s.choose_place(source); return true }
+    if msg is .KeepPlace {
+        if s.net.handoff.choice is .Some(target) {
+            s.net.handoff = Handoff {}
+            if target != .Along { s.enter_mode(target) }
+        }
+        return true
+    }
+    if msg is .BrowseText { row } && s.current is .Some(i) && s.mode == .Along && s.panel == .None {
+        if row < s.books[i].text.len() { s.books[i].detached = .Some(row) }
+        return true
+    }
+    if msg is .Rejoin && s.current is .Some(i) { s.books[i].detached = .None; return true }
+    if msg is .AlongBook {
+        if s.panel == .Details { s.request_mode(.Along) }
+        return true
+    }
+    if msg is .ReadBook || msg is .ListenBook {
+        if s.panel == .Details { s.request_mode(if msg is .ReadBook { .Read } else { .Listen }) }
+        return true
+    }
+    if msg is .ReadAt { paragraph } {
+        if s.current is .Some(i) && s.panel == .None && s.mode == .Read && paragraph < s.books[i].positions.len() {
+            if paragraph == s.books[i].unmapped_paragraph { s.flow.rows.anchor.within = 0 }
+            else {
+                s.books[i].unmapped_paragraph = paragraph
+                s.queue_text(i)
+            }
+        }
+        return true
+    }
+    if msg is .Shelf || msg is .ByAuthor {
+        s.return_to_shelf(msg, mut cmds)
+        return true
+    }
+    if msg is .BrowsePage { offset } {
+        if offset <= s.books.len() && offset % PAGE_SIZE == 0 { s.browser.offset = offset }
+        s.queue_covers()
+        return true
+    }
+    // Allow-list browsing and account controls. The sample editor and player
+    // never receive commands for server records.
+    if msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
+        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear {
+        s.browser.offset = 0
+        return false
+    }
+    !(msg is .Settings || msg is .OpenPolicy || msg is .Filters || msg is .ViewAs ||
+        msg is .Pick || msg is .Split || msg is .ChooseStyle || msg is .ChooseTheme || msg is .FinishLook)
+}
+
+fn Connection.opening(c: Connection) -> bool {
+    c.after_save.is_some() || c.load_book || c.job == .Ebook || c.retry == .Ebook ||
+        c.handoff.preparing.is_some() || c.handoff.checking.is_some() || c.handoff.accepting.is_some()
+}
+
+fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .SignIn { s.net.usage.now = wall_ms() }
+    if s.online() {
+        s.net.edits.now = std.sys.Clock.now() / 1000000
+        if deliberate(msg) { s.net.usage.input(wall_ms(), false) }
+        if s.flow.dirty && ((msg is .Poll && s.net.edits.now >= s.flow.moved + 450) ||
+            msg is .Quit || msg is .SignOut || msg is .Shelf || msg is .ByAuthor || msg is .Show ||
+            msg is .Select || msg is .Reload) { s.flush_text_place() }
+    }
+    let poll = msg is .Poll
+    let tick = msg is .Tick
+    if poll || tick { s.stream_step(tick) }
+    let handled = s.stream_event(msg, mut cmds)
+    // Signing out clears the in-memory account before the normal pump.
+    if msg is .SignOut && s.net.progress.dirty { s.prepare_places() }
+    let old = s.net.request
+    let previous = s.style_mode()
+    let refresh = msg is .RefreshLook || msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
+    let reindex = msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
+        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear || msg is .Settings
+    let cancel = msg is .FinishLook { apply: _ } && s.online() && s.net.look_supported
+    let prior = if cancel { s.appearance.clone() } else { Appearance {} }
+    if !handled && !s.account_event(msg, mut cmds) && !(msg is .RefreshLook) { on(mut s, move msg, mut cmds) }
+    if cancel { s.appearance = move prior }
+    if old != 0 && old != s.net.request { HTTPS.drop(old) }
+    if s.online() && reindex { s.queue_covers() }
+    s.pump(poll)
+    s.align_reader()
+    if s.net.transfer.focus {
+        s.net.transfer.focus = false
+        if s.net.transfer.stage == .Decide && s.net.transfer.destination(s.net.transfer.library) is .Some(d) &&
+            d.visibility == "private" {
+            let parent = ui.key("window").child("page").child("transfer").child("review-decision")
+            if s.net.transfer.reviewed is .Some(review) && review.r#match.is_some() { parent = parent.child("choices") }
+            cmds.focus(parent.child("decision-keep_private"))
+        } else {
+            let stage = s.net.transfer.stage
+            let root = ui.key("window").child("page").child("transfer").child("stage-$stage")
+            if stage == .ConfirmShare { cmds.focus(root.child("actions").child("cancel")) }
+            if stage == .SelectFiles { cmds.focus(root.child("actions").child("upload")) }
+            if stage == .EditInfo {
+                let u = s.net.transfer
+                if u.library.is_empty() && !u.destinations.is_empty() {
+                    cmds.focus(root.child("destinations").child(u.destinations[0].id))
+                } else if u.reviewed is .Some(info) && info.existing.is_some() {
+                    cmds.focus(root.child("actions").child("open-existing"))
+                } else if u.restoring || (u.reviewed is .Some(r) && !r.decisionId.is_empty() && !u.title.trim().is_empty()) {
+                    cmds.focus(root.child("actions").child("review"))
+                } else { cmds.focus(root.child("Title").child("title")) }
+            }
+        }
+    }
+    if s.net.edits.flash is .Some(at) {
+        s.net.edits.flash = .None
+        s.player.notice += 1
+        s.player.saved = .Some(at)
+        cmds.after(std.time.millis(6000), .ClearNotice { token: s.player.notice })
+    }
+    if s.stream.interrupted { s.stop_stream(true); s.player.failure = .Connection }
+    if s.stream.handle != 0 && !s.owns_audio() { s.stop_stream() }
+    if refresh || previous != s.style_mode() { s.device.refresh(s.style_mode(), s.zones) }
+}
+
+fn State.evict_candidate(s: State, books: Vec<Book>) -> Option<u64> {
+    for i in 0..books.len() {
+        if !books[i].cover.is_none() && s.current != .Some(i) && !s.net.visible.contains(i) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
+    for id in s.net.release { window.release_image(id) }
+    s.net.release.clear()
+    if s.net.image.is_empty() { return }
+    let bytes = std.mem.take(mut s.net.image)
+    let i = s.net.image_index
+    if s.net.review_image {
+        s.net.review_image = false
+        if s.online() && (s.net.transfer.stage == .ConfirmShare || s.net.transfer.stage == .Decide) && i < s.net.review_art.len() {
+            s.net.review_art[i].load(bytes, mut window)
+        }
+        return
+    }
+    if !s.online() || i >= s.books.len() || !s.net.visible.contains(i) { return }
+    if s.projecting() {
+        if !s.net.shelf[i].cover.is_none() { return }
+    } else if !s.books[i].cover.is_none() { return }
+    let .Ok(raw) = try image.decode(bytes, image.Caps { max_pixels: 4194304 }) else { return }
+    if raw.w == 0 || raw.h == 0 || raw.w > 4096 || raw.h > 4096 { return }
+    // Keep the jacket's proportions, including square audiobook artwork.
+    let scale = std.num.min<f32>(1.0, std.num.min(384.0 / raw.w.to_f32(), 576.0 / raw.h.to_f32()))
+    let w = std.num.max<u32>(1, (raw.w.to_f32() * scale).to_u32())
+    let h = std.num.max<u32>(1, (raw.h.to_f32() * scale).to_u32())
+    let .Ok(small) = try image.resize(raw, w, h) else { return }
+    let count: u64 = 0
+    if s.projecting() {
+        for b in s.net.shelf { if !b.cover.is_none() { count += 1 } }
+        if count >= 72 {
+            let .Some(j) = s.evict_candidate(s.net.shelf) else { return }
+            window.release_image(s.net.shelf[j].cover)
+            s.net.shelf[j].cover = ui.ImageId.none()
+        }
+        s.net.shelf[i].cover_ratio = raw.w.to_f32() / raw.h.to_f32()
+        s.net.shelf[i].cover = window.upload_image(small.pixels, w.to_u64(), h.to_u64())
+        return
+    }
+    for b in s.books { if !b.cover.is_none() { count += 1 } }
+    if count >= 72 {
+        let .Some(j) = s.evict_candidate(s.books) else { return }
+        window.release_image(s.books[j].cover)
+        s.books[j].cover = ui.ImageId.none()
+    }
+    s.books[i].cover_ratio = raw.w.to_f32() / raw.h.to_f32()
+    s.books[i].cover = window.upload_image(small.pixels, w.to_u64(), h.to_u64())
+}

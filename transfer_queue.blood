@@ -1,0 +1,172 @@
+namespace pagehound_desktop
+
+fn Confirmed.retryable(p: Confirmed) -> bool {
+    !p.legacy && (!p.draft.is_empty() || (!p.subjects.is_empty() && p.subjects.len() == p.included.len()))
+}
+
+fn Confirmed.valid(p: Confirmed, negotiated: bool) -> bool {
+    let op = p.operation
+    if p.legacy == negotiated || !safe_item(op.library) || (try std.Uuid.parse(op.operationId)) is .Err ||
+        (!p.legacy && (op.decisionId.is_empty() || op.decisionId.len() > 1024)) { return false }
+    if p.draft.is_empty() {
+        return !p.legacy && !p.included.is_empty() && (op.action == "share" || op.action == "move_back" ||
+            op.action == "withdraw" || op.action == "delete_private")
+    }
+    safe_item(p.draft) && valid_info(op.title, op.author) && (op.action == "publish" ||
+        (!p.legacy && (op.action == "keep_private" || op.action == "share" || op.action == "open_shared")))
+}
+
+fn Confirmed.request(p: Confirmed, token: str) -> Request {
+    let op = p.operation
+    if p.draft.is_empty() {
+        let body = std.json.encode(ShareCommit { decisionId: op.decisionId.clone(), operationId: op.operationId.clone(),
+            action: op.action.clone(), library: op.library.clone() })
+        return Request { method: 1, token: token.clone(), path: "/v1/sharing/confirm", body, limit: 8388608, timeout_ms: 180000 }
+    }
+    let body = if p.legacy { std.json.encode(LegacyInfo { title: op.title.clone(), author: op.author.clone(), restoring: op.restoring }) }
+        else { std.json.encode(op) }
+    Request { method: 1, token: token.clone(), path: "/v1/uploads/${p.draft}/publish", body, timeout_ms: 180000 }
+}
+
+fn Transfer.remaining(u: Transfer) -> u64 {
+    if u.part >= u.order.len() || u.order[u.part] >= u.files.len() { return 0 }
+    let size = u.files[u.order[u.part]].size
+    if u.offset >= size { return 0 }
+    std.num.min(PART_BYTES, size - u.offset)
+}
+
+fn Transfer.request(u: Transfer, token: str, negotiated: bool = true) -> Option<Request> {
+    let req = Request { method: 1, path: "", token: token.clone(), limit: 8388608, timeout_ms: 180000 }
+    if u.stage == .Start {
+        if u.destination(u.library).is_none() || u.order.is_empty() || u.order.len() != u.files.len() { return .None }
+        let files: Vec<FileInfo> = []
+        for i in u.order { files.push(u.files[i].clone()) }
+        req.path = "/v1/uploads"
+        req.body = if negotiated { std.json.encode(Manifest { library: u.library.clone(), files: move files }) }
+            else { std.json.encode(LegacyManifest { library: u.library.clone(), files: move files }) }
+        if req.body.len() > 524288 { return .None }
+    } else if u.stage == .Commit {
+        let .Some(p) = u.confirmed else { return .None }
+        return .Some(p.request(token))
+    } else if u.stage == .Sharing {
+        if !safe_item(u.sharing.item) { return .None }
+        req.method = 0
+        req.path = "/v1/sharing/${u.sharing.item}"
+    } else if u.stage == .Preview {
+        req.path = "/v1/sharing/preview"
+        req.body = std.json.encode(u.sharing)
+    } else {
+        if !safe_item(u.draft) { return .None }
+        let base = "/v1/uploads/${u.draft}"
+        if u.stage == .Inspect { req.path = "$base/check" }
+        else if u.stage == .Review {
+            if u.destination(u.library).is_none() { return .None }
+            req.path = "$base/review"
+            req.body = std.json.encode(Publication { title: u.title.clone(), author: u.author.clone(), library: u.library.clone(), restoring: u.restoring })
+        } else if u.stage == .CancelDraft { req.path = "$base/cancel" }
+        else if u.stage == .Send { req.path = "$base/chunk/${u.sent}" }
+        else { return .None }
+    }
+    .Some(move req)
+}
+
+priv fn stored_commit(path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    let .Ok(exists) = try std.os.exists(path) else { return .None }
+    if !exists { return .Some("") }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) else { return .None }
+    let .Ok(data) = try bytes.to_str() else { return .None }
+    .Some(move data)
+}
+
+fn store_record(path: str, prior: str, data: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if path.is_empty() || data.len() > 1048576 { return false }
+    let .Ok(lock) = try std.sys.Fs.try_lock_path("$path.lock") else { return false }
+    let .Some(guard) = move lock else { return false }
+    defer guard.release()
+    if stored_commit(path) != .Some(prior.clone()) { return false }
+    if data != prior {
+        let .Ok(_) = try std.sys.Fs.write_atomic(path, std.bytes.of_str(data)) else { return false }
+    }
+    true
+}
+
+fn Connection.record_transfer(mut c: Connection, data: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !store_record(c.confirm_path, c.confirm_stored, data) { return false }
+    c.confirm_stored = data.clone()
+    true
+}
+
+fn Connection.confirmation_ready(c: Connection) -> bool {
+    let .Some(p) = c.transfer.confirmed else { return false }
+    !c.confirm_path.is_empty() && !c.confirm_clear && p.valid(c.advertised) && c.confirm_stored == std.json.encode(p)
+}
+
+fn Connection.restore_confirmation(mut c: Connection, path: str, data: str) {
+    c.confirm_path = path.clone()
+    c.confirm_stored = data.clone()
+    if !data.is_empty() {
+        if (try std.json.decode<Confirmed>(data)) is .Ok(p) && p.valid(c.advertised) {
+            // A renewed login can still edit its own uploaded files after
+            // definitive rejection. Never attach those files to a different receipt.
+            if c.transfer.stage != .Uncertain || !(c.transfer.confirmed is .Some(old) && std.json.encode(old) == data) {
+                c.transfer = Transfer { stage: .Uncertain, confirmed: .Some(move p) }
+            }
+        } else {
+            c.transfer = Transfer { stage: .Uncertain, message: "This saved request can’t be retried with the current server settings." }
+        }
+    }
+}
+
+fn State.prepare_transfer(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let stage = s.net.transfer.stage
+    if !s.local_files.is_empty() && s.net.parked_upload.is_none() && !(stage == .Picking || stage == .SelectFiles || stage == .Start || stage == .Send ||
+        s.net.transfer.retry_stage == .Send || s.net.transfer.retry_stage == .Start) {
+        s.close_files()
+    }
+    if !s.net.catalog_ready || !s.online() { return }
+    if stage == .Picking { s.choose_files() }
+    if s.net.progress.path.is_empty() {
+        if stage == .Commit { s.net.transfer.fail("No request sent. Check that Pagehound can save files on this device.") }
+        return
+    }
+    if s.net.confirm_path.is_empty() {
+        let path = "${s.net.progress.path}.transfer"
+        let .Some(data) = stored_commit(path) else {
+            if stage == .Commit { s.net.transfer.fail("Can’t check the last saved request. No change sent.") }
+            return
+        }
+        s.net.restore_confirmation(path, data)
+    }
+    if s.net.confirm_clear {
+        if !s.net.record_transfer("") {
+            s.net.transfer.stage = .Uncertain
+            s.net.transfer.message = "Couldn’t clear the saved request. Close other Pagehound windows and refresh."
+            s.net.reload = false
+            return
+        }
+        s.net.confirm_clear = false
+    }
+    if s.net.transfer.stage != .Commit { return }
+    let .Some(p) = s.net.transfer.confirmed.clone() else { s.net.transfer.fail("Review your change again."); return }
+    if p.operation.operationId.is_empty() {
+        let .Ok(key) = try std.Uuid.v4() else { s.net.transfer.fail("Couldn’t prepare this confirmation."); return }
+        p.operation.operationId = key.text()
+    }
+    let data = std.json.encode(p)
+    if !p.valid(s.net.advertised) || (!s.net.confirm_stored.is_empty() && data != s.net.confirm_stored) ||
+        !s.net.record_transfer(data) {
+        if s.net.job == .Transfer { s.net.job = .Idle }
+        if s.net.retry == .Transfer { s.net.retry = .Idle }
+        s.net.transfer.stage = .Uncertain
+        s.net.transfer.message = "No request sent. Check disk space and close other Pagehound windows."
+        return
+    }
+    s.net.transfer.confirmed = .Some(move p)
+}
+
+fn State.send_part(s: State, url: str, token: str) -> u64 needs { HTTPS } {
+    let u = s.net.transfer
+    let size = u.remaining()
+    if size == 0 || u.order[u.part] >= s.local_files.len() { return 0 }
+    HTTPS.chunk(std.bytes.of_str(url), std.bytes.of_str(token), s.local_files[u.order[u.part]], u.offset, size)
+}

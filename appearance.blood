@@ -1,0 +1,156 @@
+namespace pagehound_desktop
+
+// Preserve account choices by ID. "" follows the server default, whereas
+// night = "same" tracks the main selection even when that selection changes.
+@derive(std.Json)
+struct Swatch { background: str, text: str, accent: str, generated: bool = false }
+
+@derive(std.Json)
+struct Theme { id: str, name: str, light: Swatch, dark: Swatch }
+
+@derive(std.Json)
+struct Appearance {
+    revision: str = ""
+    mode: str = "system"
+    theme: str = ""
+    night: str = "same"
+    defaultTheme: str = "paper"
+    themes: Vec<Theme> = []
+}
+
+@derive(Copy, Eq)
+enum Picker { Theme, Style }
+
+struct Preview {
+    kind: Picker
+    trigger: ui.Id
+    mode: str
+    theme: str
+    night: str
+}
+
+fn style_name(mode: str) -> str {
+    match mode {
+        "light" => "Light"
+        "dark" => "Dark"
+        "day" => "Day & Night"
+        "contrast" => "High contrast"
+        _ => "System"
+    }
+}
+
+fn style_modes() -> Vec<str> { ["system", "light", "dark", "day", "contrast"] }
+
+fn rgb(value: str) -> Option<ui.Color> {
+    if value.len() != 7 || !value.starts_with("#") { return .None }
+    let n: u32 = 0
+    for i in 1..7 {
+        let .Some(digit) = std.enc.hex_nibble(value.byte(i)) else { return .None }
+        n = n * 16 + digit.to_u32()
+    }
+    .Some(ui.Color.from_rgb(n, 1.0))
+}
+
+struct Sample {
+    name: str
+    colors: Palette
+    generated: bool = false
+}
+
+fn Appearance.sample(a: Appearance, id: str, dark: bool) -> Sample {
+    let key = if id.is_empty() { a.defaultTheme.clone() } else { id.clone() }
+    for theme in a.themes {
+        if theme.id != key { continue }
+        let swatch = if dark { theme.dark.clone() } else { theme.light.clone() }
+        let .Some(paper) = rgb(swatch.background) else { break }
+        let .Some(ink) = rgb(swatch.text) else { break }
+        let .Some(accent) = rgb(swatch.accent) else { break }
+        return Sample { name: theme.name.clone(), colors: Palette { paper, ink, accent }, generated: swatch.generated }
+    }
+    Sample { name: "Paper & Ink", colors: palette(dark) }
+}
+
+fn Appearance.offered(a: Appearance, id: str) -> bool {
+    if id.is_empty() || id == "paper" { return true }
+    for item in a.themes { if item.id == id && id != "same" { return true } }
+    false
+}
+
+fn appearance(data: str) -> Appearance {
+    let a = std.json.decode<Appearance>(data) ?? Appearance {}
+    if !style_modes().contains(a.mode) { a.mode = "system" }
+    if !a.offered(a.theme) { a.theme = "" }
+    if a.night != "same" && !a.offered(a.night) { a.night = "same" }
+    a
+}
+
+fn State.style_mode(s: State) -> str {
+    if s.preview is .Some(p) { return p.mode.clone() }
+    s.appearance.mode.clone()
+}
+
+fn State.dark(s: State) -> bool {
+    match s.style_mode() {
+        "light" | "contrast" => false
+        "dark" => true
+        "day" => s.device.night
+        _ => s.device.system_dark
+    }
+}
+
+fn State.colors(s: State) -> Palette {
+    if s.style_mode() == "system" && s.device.system_contrast && s.device.system_dark {
+        return Palette { paper: ui.Color.from_rgb(0x000000, 1.0), ink: ui.Color.from_rgb(0xffffff, 1.0),
+            accent: ui.Color.from_rgb(0x8edfff, 1.0), contrast: true }
+    }
+    if s.style_mode() == "contrast" || (s.style_mode() == "system" && s.device.system_contrast) {
+        return Palette { paper: ui.Color.from_rgb(0xffffff, 1.0), ink: ui.Color.from_rgb(0, 1.0),
+            accent: ui.Color.from_rgb(0x002c84, 1.0), contrast: true }
+    }
+    let dark = s.dark()
+    let a = s.appearance
+    if s.preview is .Some(p) {
+        return a.sample(if dark && p.night != "same" { p.night.clone() } else { p.theme.clone() }, dark).colors
+    }
+    a.sample(if dark && a.night != "same" { a.night.clone() } else { a.theme.clone() }, dark).colors
+}
+
+fn State.open_picker(mut s: State, kind: Picker, trigger: ui.Id) needs { Audio } {
+    if s.current is .Some(i) {
+        s.player.commit_scrub(mut s.books[i])
+        s.player.speed_menu = .None
+    }
+    let a = s.appearance
+    s.preview = .Some(Preview { kind, trigger, mode: a.mode.clone(), theme: a.theme.clone(), night: a.night.clone() })
+}
+
+// Only the matching picker may edit a choice. The account snapshot stays
+// untouched while the whole window previews the draft.
+fn State.edit_look(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let .Some(p) = s.preview.clone() else { return }
+    match msg {
+        .FinishLook { apply } => {
+            if apply && p.kind == .Theme {
+                s.appearance.theme = p.theme.clone()
+                s.appearance.night = p.night.clone()
+            }
+            if apply && p.kind == .Style { s.appearance.mode = p.mode.clone() }
+            s.preview = .None
+            cmds.focus(p.trigger)
+            return
+        }
+        .Split => {
+            if p.kind == .Theme { p.night = if p.night == "same" { p.theme.clone() } else { "same" } }
+        }
+        .ChooseTheme { id, dark } => {
+            if p.kind != .Theme || !s.appearance.offered(id) { return }
+            if !dark { p.theme = id.clone() }
+            else if p.night != "same" { p.night = id.clone() }
+        }
+        .ChooseStyle { mode } => {
+            if p.kind == .Style && style_modes().contains(mode) { p.mode = mode.clone() }
+        }
+        _ => return
+    }
+    s.preview = .Some(move p)
+}

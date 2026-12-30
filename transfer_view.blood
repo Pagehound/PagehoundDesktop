@@ -1,0 +1,300 @@
+namespace pagehound_desktop
+
+fn file_size_text(size: u64) -> str {
+    if size < 1024 { return "$size bytes" }
+    let unit: u64 = if size < 1048576 { 1024 } else if size < 1073741824 { 1048576 } else { 1073741824 }
+    let label = if unit == 1024 { "KiB" } else if unit == 1048576 { "MiB" } else { "GiB" }
+    "${size / unit}.${(size % unit) * 10 / unit} $label"
+}
+
+fn share_label(value: str) -> str {
+    match value {
+        "share" => "Share with a library"
+        "move_back" => "Move back to Private"
+        "withdraw" => "Withdraw from library"
+        "delete_private" => "Delete from Private"
+        _ => ""
+    }
+}
+
+priv fn destination_list(mut v: ui.View<Msg>, u: Transfer, t: Palette, sharing: bool) {
+    let current = if sharing { u.sharing.library.clone() } else { u.library.clone() }
+    v.col("destinations", ui.Box { gap: 2.0 }) { mut v =>
+        if !sharing && u.destinations.len() == 1 && u.destination(current) is .Some(only) {
+            v.row("only", ui.Box { min_h: 44.0, gap: 10.0, align: .Center }) { mut v =>
+                glyph(mut v, "symbol", if only.visibility == "private" { .Lock } else { .Library }, 19.0, t.accent)
+                v.decorative()
+                v.text_box("library", only.label(), .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+            }
+            if only.visibility == "shared" { account_text(mut v, t, "audience", "Everyone in ${only.label()} can open this book.") }
+            return
+        }
+        if !sharing { v.text("heading", "Add to", v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))) }
+        let count: u64 = 0
+        for d in u.destinations {
+            if sharing && d.visibility != "shared" { continue }
+            let selected = current == d.id
+            let label = d.label()
+            let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
+            v.row(d.id, ui.Box { min_h: 44.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0),
+                style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
+                activate(mut v, .Destination { id: d.id.clone() }, label)
+                if !sharing { v.describe_radio(selected) }
+                glyph(mut v, "symbol", if d.visibility == "private" { .Lock } else { .Library }, 19.0, t.accent)
+                v.decorative()
+                v.text_box("library", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                if sharing {
+                    v.text("more", "›", v.style(type_style(t.accent, 22.0)))
+                    v.decorative()
+                } else if selected { glyph(mut v, "tick", .Tick, 20.0, t.accent); v.decorative() }
+            }
+            count += 1
+        }
+        if !sharing && u.destination(current) is .Some(chosen) && chosen.visibility == "shared" {
+            v.col("hint", ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
+                account_text(mut v, t, "audience", "Everyone in ${chosen.label()} can open this book.")
+            }
+        }
+        if count == 0 { account_text(mut v, t, "none", "No destination is available. Refresh your library to check access.") }
+    }
+}
+
+priv fn transfer_actions(mut v: ui.View<Msg>, t: Palette, width: f32, label: str, msg: Msg) {
+    let beside = width >= 346.0 && action_width(mut v, label, msg) + action_width(mut v, "Cancel", .CancelTransfer) + 28.0 <= width
+    let g = if beside { v.open_row("actions", ui.Box { gap: 22.0, align: .Center }) }
+        else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+    action(mut v, t, label, msg, true)
+    action(mut v, t, "Cancel", .CancelTransfer)
+    v.end(move g)
+}
+
+fn Transfer.track_limit(u: Transfer) -> u64 {
+    if u.show_tracks { u.order.len() } else { std.num.min<u64>(10, u.order.len()) }
+}
+
+priv fn track_expander(mut v: ui.View<Msg>, u: Transfer, t: Palette) {
+    if u.order.len() > 10 {
+        action(mut v, t, if u.show_tracks { "Show fewer tracks" } else { "Show all ${u.order.len()} tracks" }, .ExpandTracks)
+    }
+}
+
+priv fn upload_files(mut v: ui.View<Msg>, u: Transfer, t: Palette, width: f32) {
+    if u.destination(u.library).is_none() { action(mut v, t, "Cancel", .CancelTransfer); return }
+    if u.files.is_empty() {
+        transfer_actions(mut v, t, width, "Choose files", .PickFiles)
+        return
+    }
+    v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+        for i in 0..u.track_limit() {
+            let f = u.files[u.order[i]]
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center, min_h: 44.0 }) { mut v =>
+                v.text_box("name", f.name, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+            }
+        }
+        track_expander(mut v, u, t)
+        if u.files.len() > 1 { account_text(mut v, t, "total", file_size_text(u.total)) }
+        if u.draft.is_empty() { action(mut v, t, "Choose other files", .PickFiles) }
+    }
+    transfer_actions(mut v, t, width, if u.draft.is_empty() { "Upload" } else { "Continue upload" }, .SendFiles)
+}
+
+priv fn review_files(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
+    let u = c.transfer
+    let negotiated = c.advertised
+    if u.stage == .Decide && u.reviewed is .Some(review) && review.r#match is .Some(found) {
+        let jacket = if c.review_art.is_empty() { ReviewArt {} } else { c.review_art[0] }
+        let book = ShareEdition { item: found.item.clone(), kind: found.kind.clone(), title: found.title.clone(),
+            author: found.author.clone(), status: "match", bytes: 0, audienceRevision: 0 }
+        sharing_book(mut v, t, book, jacket, shared_label(found.name), width)
+        if found.duplicate { account_text(mut v, t, "same", "The files are identical.") }
+        else {
+            let kind = if found.kind == "audio" { "ebook" } else { "audiobook" }
+            account_text(mut v, t, "match", "Share your $kind with everyone in ${shared_label(found.name)}?")
+        }
+        let other = if found.duplicate { "Open shared edition" } else { "Share with ${shared_label(found.name)}" }
+        let msg = Msg.ConfirmUpload { action: if found.duplicate { "open_shared" } else { "share" } }
+        let keep = Msg.ConfirmUpload { action: "keep_private" }
+        let row = width >= 376.0 && action_width(mut v, other, msg) + action_width(mut v, "Keep private", keep) + 16.0 <= width
+        let group = if row { v.open_row("choices", ui.Box { gap: 12.0 }) } else { v.open_col("choices", ui.Box { gap: 6.0 }) }
+        action(mut v, t, "Keep private", keep, true)
+        action(mut v, t, other, msg)
+        v.end(move group)
+        action(mut v, t, "Back", .BackTransfer)
+        return
+    }
+    if u.stage == .EditInfo {
+        if !u.restoring && !(u.reviewed is .Some(r) && r.existing.is_some()) {
+            let spec = field_style(mut v, t)
+            for author in [false, true] {
+                let title = if author { "Author" } else { "Title" }
+                v.col(title, ui.Box { gap: 6.0 }) { mut v =>
+                    v.text("label", title, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                    if author { v.field("author", "", u.author, spec, |move x| { .UploadAuthor { text: move x } }) }
+                    else { v.field("title", "", u.title, spec, |move x| { .UploadTitle { text: move x } }) }
+                    v.describe_label(title)
+                }
+            }
+        }
+        if negotiated && !(u.reviewed is .Some(r) && r.existing.is_some()) { destination_list(mut v, u, t, false) }
+    }
+    if u.restoring {
+        v.col("identity", ui.Box { gap: 6.0 }) { mut v =>
+            heading(mut v, t, u.title)
+            account_text(mut v, t, "author", u.author)
+            account_text(mut v, t, "restore", "Restore missing edition?")
+        }
+    }
+    let .Some(d) = u.destination(u.library) else { action(mut v, t, "Cancel", .CancelTransfer); return }
+    if u.reviewed is .Some(info) {
+        if info.existing is .Some(e) {
+            heading(mut v, t, e.title)
+            if !e.author.is_empty() { account_text(mut v, t, "author", e.author) }
+            transfer_actions(mut v, t, width, "Open book", .Existing { item: e.item.clone() })
+            if negotiated && u.destinations.len() > 1 { action(mut v, t, "Change destination", .ChangeDestination) }
+            return
+        }
+        if info.files.len() > 1 && u.stage == .EditInfo {
+            v.col("tracks", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("order", "Playback order", v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                v.describe_heading()
+                for i in 0..std.num.min<u64>(info.files.len(), u.track_limit()) { account_text(mut v, t, "file-$i", info.files[i]) }
+                track_expander(mut v, u, t)
+            }
+        }
+    }
+    if !negotiated { account_text(mut v, t, "library", "Everyone in ${d.label()} can open this book.") }
+    let label = if u.reviewed.is_none() { "Review destination" }
+        else if u.restoring { "Restore in ${d.label()}" }
+        else { "Add to ${d.label()}" }
+    transfer_actions(mut v, t, width, label, .ReviewFiles)
+}
+
+priv fn sharing_view(mut v: ui.View<Msg>, u: Transfer, t: Palette) {
+    if u.actions.contains("share") { destination_list(mut v, u, t, true) }
+    for name in u.actions {
+        if name != "share" {
+            let label = if name == "delete_private" { "Delete ${u.format} from Private" } else { share_label(name) }
+            action(mut v, t.for_action(name), label, .ShareAction { action: name.clone() })
+        }
+    }
+}
+
+fn Confirmed.recovery_title(p: Confirmed) -> str {
+    match p.operation.action {
+        "share" => "Couldn’t confirm sharing with ${p.destination}"
+        "delete_private" => "Couldn’t confirm deletion"
+        "move_back" => "Couldn’t confirm the move to Private"
+        "withdraw" => "Couldn’t confirm withdrawal from ${p.destination}"
+        "open_shared" => "Couldn’t open the shared edition"
+        _ => if p.operation.restoring { "Couldn’t confirm restoration in ${p.destination}" }
+            else { "Couldn’t confirm upload to ${p.destination}" }
+    }
+}
+
+fn Confirmed.retry_label(p: Confirmed) -> str {
+    match p.operation.action {
+        "share" => "Retry sharing"
+        "delete_private" => "Retry delete"
+        "move_back" => "Retry move"
+        "withdraw" => "Retry withdrawal"
+        "open_shared" => "Open shared edition"
+        _ => if p.operation.restoring { "Retry restore" } else { "Retry upload" }
+    }
+}
+
+fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let u = s.net.transfer
+    let stage = u.stage
+    let title = match stage {
+        .Decide => {
+            if u.reviewed is .Some(review) && review.r#match is .Some(found) {
+                let kind = if found.kind == "audio" { "audiobook" } else { "ebook" }
+                "${shared_label(found.name)} has the $kind"
+            } else { "Review upload" }
+        }
+        .EditInfo => if u.reviewed is .Some(info) && info.existing.is_some() && u.destination(u.library) is .Some(target) {
+            "Already in ${target.label()}"
+        } else { "Book details" }
+        .Commit => "Saving changes…"
+        .Uncertain => if u.confirmed is .Some(p) { p.recovery_title() } else { "Check your library" }
+        .Failed => if u.blocked_move { "Can’t move this edition" }
+            else if !u.sharing.item.is_empty() || !u.sharing.series.is_empty() { "Couldn’t review this change" }
+            else { "Upload stopped" }
+        .Sharing | .ChooseAction => {
+            if !u.sharing.series.is_empty() { "Share “${u.series_name}”" }
+            else if u.actions.contains("share") { "Share “${u.subject}” ${u.format}" }
+            else if !u.subject.is_empty() { u.subject.clone() }
+            else { "Library access" }
+        }
+        .Preview | .ConfirmShare => match u.sharing.action {
+            "share" => "Review sharing"
+            "move_back" => "Move back to Private?"
+            "withdraw" => if u.preview is .Some(p) { "Withdraw from ${p.destination_label()}?" } else { "Withdraw from library?" }
+            "delete_private" => "Delete from Private?"
+            _ => "Library access"
+        }
+        _ => "Upload book"
+    }
+    v.col("transfer", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll(if stage == .Decide { "review-decision" } else { "stage-$stage" }, ui.Box { h: .Fill, w: .Fixed { pt: std.num.min(width, 624.0) },
+            gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, if width < 420.0 { 28.0 } else { 34.0 }, ui.FACE_USER)))
+            v.describe_heading()
+            if !u.message.is_empty() { account_text(mut v, t, "message", u.message); v.describe_live_polite() }
+            if stage == .SelectFiles {
+                destination_list(mut v, u, t, false)
+                if s.net.options is .Some(opts) && opts.quotaBytes is .Some(bytes) &&
+                    u.destination(u.library) is .Some(d) && d.visibility == "private" {
+                    account_text(mut v, t, "quota", "${file_size_text(bytes - std.num.min(bytes, opts.usedBytes))} available")
+                }
+                upload_files(mut v, u, t, std.num.min(width, 624.0))
+                return
+            } else if stage == .EditInfo || stage == .Decide {
+                review_files(mut v, s.net, t, std.num.min(width, 624.0))
+                return
+            } else if stage == .ConfirmShare {
+                review_sharing(mut v, s.net, t, std.num.min(width, 624.0))
+                return
+            } else if stage == .ChooseAction {
+                sharing_view(mut v, u, t)
+            } else if stage == .Uncertain {
+                if u.confirmed is .Some(p) {
+                    if !p.operation.title.is_empty() { heading(mut v, t, p.operation.title) }
+                    for i in 0..p.subjects.len() { account_text(mut v, t, "subject-$i", p.subjects[i]) }
+                    if p.retryable() && !s.net.confirm_clear {
+                        action(mut v, t.for_action(p.operation.action), p.retry_label(), .RetryTransfer, true)
+                    }
+                }
+                action(mut v, t, "Discard and refresh", .CancelTransfer)
+                if s.net.confirm_clear { action(mut v, t, "Sign out", .SignOut) }
+                return
+            } else if stage == .Failed && u.blocked_move && u.actions.contains("withdraw") && !u.origin_name.is_empty() {
+                action(mut v, t.for_action("withdraw"), "Withdraw from ${u.origin_name}", .ShareAction { action: "withdraw" })
+            } else if stage == .Failed && u.retry_stage != .Closed {
+                transfer_actions(mut v, t, std.num.min(width, 624.0), "Try again", .RetryTransfer)
+                return
+            } else if stage != .Failed {
+                let status = match stage {
+                    .Start => "Preparing the upload…"
+                    .Send => "Sent ${file_size_text(u.sent)} of ${file_size_text(u.total)}"
+                    .Inspect => "Checking files and track order…"
+                    .Review => "Checking the destination…"
+                    .Sharing | .Preview => "Checking access…"
+                    .CancelDraft => "Cancelling the upload…"
+                    _ => ""
+                }
+                if !status.is_empty() { account_text(mut v, t, "status", status); v.describe_live_polite() }
+                if stage == .Send && u.total > 0 {
+                    let line = std.num.min(width, 624.0)
+                    v.row("bar", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.16)) }) }) { mut v =>
+                        v.rect("sent", ui.Box { w: .Fixed { pt: line * u.sent.to_f32() / u.total.to_f32() },
+                            h: .Fill, style: v.style(ui.Style { bg: .Some(t.accent) }) })
+                    }
+                }
+            }
+            if stage != .Commit && stage != .CancelDraft && stage != .Decide && !u.cancel {
+                action(mut v, t, if stage == .Failed { "Close" } else { "Cancel" }, .CancelTransfer)
+            }
+        }
+    }
+}

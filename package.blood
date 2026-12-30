@@ -10,10 +10,13 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "xml", source: .Blood }
         Dep { name: "zip", source: .Blood }
+        Dep { name: "html", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["ph_open_policy", "ph_audio_open", "ph_audio_close", "ph_audio_dummy", "SDL_PauseAudioDevice", "SDL_QueueAudio", "SDL_ClearQueuedAudio", "SDL_GetQueuedAudioSize"]
-        common: Link { c_sources: ["sdl.c"], libs: ["SDL2"] }
-        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        symbols: ["ph_asset_prefix", "ph_pick", "ph_open_file", "ph_close_file", "ph_file_size", "ph_chunk", "ph_stream_available", "ph_stream_open", "ph_stream_wanted", "ph_stream_feed", "ph_stream_clock", "ph_stream_close", "ph_range", "ph_preferences", "ph_request", "ph_status", "ph_length", "ph_server_ms", "ph_copy", "ph_drop", "ph_system_dark", "ph_zone_name", "ph_open_policy", "ph_audio_open", "ph_audio_close", "ph_audio_dummy", "SDL_PauseAudioDevice", "SDL_QueueAudio", "SDL_ClearQueuedAudio", "SDL_GetQueuedAudioSize"]
+        common: Link { c_sources: ["pick_files.c", "sdl.c", "appearance.c", "https.c", "stream.c"], libs: ["SDL2"] }
+        linux: Link { libs: ["dl", "pthread", "curl"] }
+        macos: Link { libs: ["curl", "objc"], frameworks: ["CoreFoundation", "AppKit"] }
+        windows: Link { libs: ["advapi32", "winhttp", "comdlg32", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

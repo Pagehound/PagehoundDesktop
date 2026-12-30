@@ -1,0 +1,170 @@
+namespace pagehound_desktop
+
+// One active book owns this flow. Cancel, sign-out and catalog replacement
+// all clear it. Navigation cannot turn a pending save into permission to move.
+@derive(Copy)
+struct Handoff {
+    switching: bool = false
+    preparing: Option<Mode> = .None
+    checking: Option<Mode> = .None
+    checked_text: bool = false
+    choice: Option<Mode> = .None
+    accepting: Option<Mode> = .None
+}
+
+fn State.failed_timing(mut s: State) {
+    let .Some(target) = s.net.handoff.preparing else { return }
+    s.net.handoff = Handoff {}
+    if target == .Along || (target == .Read && !s.net.read_error.is_empty()) {
+        if s.net.read_error.is_empty() {
+            s.net.read_error = "Couldn’t verify Read Along for these editions. Refresh the library or try again."
+        }
+        return
+    }
+    s.enter_mode(target)
+    s.net.notice = "Couldn’t verify Read Along. Only this edition’s place will update."
+}
+
+fn State.receive_timing(mut s: State, code: i32, data: str) {
+    let .Some(target) = s.net.handoff.preparing else { return }
+    let .Some(i) = s.current else { s.net.handoff = Handoff {}; return }
+    if code == 200 && (try std.json.decode<CueMap>(data)) is .Ok(doc) &&
+        validated_timing(s.books[i], doc, s.folds) is .Some(map) {
+        s.books[i].timing = move map
+        s.net.handoff.preparing = .None
+        s.stage_audio()
+        s.offer_handoff(target)
+    } else { s.failed_timing() }
+}
+
+fn Book.follow_clock(mut b: Book) {
+    if b.timing.at(b.frame) is .Some(row) { b.narrated = row }
+}
+
+fn State.enter_mode(mut s: State, mode: Mode) {
+    let .Some(i) = s.current else { return }
+    if s.panel != .Details || s.net.opening() { return }
+    s.books[i].detached = .None
+    if mode == .Read {
+        if s.books[i].text.is_empty() { return }
+        if s.books[i].edition_index(s.books[i].ebook) is .Some(j) {
+            let ed = s.books[i].editions[j]
+            if ed.progressActionsV1 && ed.place is .Some(p) && p.finished && !p.manual {
+                s.books[i].unmapped_paragraph = 0
+            }
+        }
+        s.mode = .Read
+        s.panel = .None
+        s.inspecting = false
+    } else {
+        s.listen_book()
+        if mode == .Along && s.panel == .None {
+            s.mode = .Along
+            s.books[i].narrated = s.books[i].unmapped_paragraph
+            s.books[i].follow_clock()
+        }
+    }
+}
+
+fn Book.has_tie(b: Book) -> bool {
+    if b.timing.id.is_empty() || b.map_key() != b.timing.id { return false }
+    for ed in b.editions { if !ed.tied { return false } }
+    b.timing.at(b.frame) == .Some(b.unmapped_paragraph)
+}
+
+fn Book.start_available(b: Book, mode: Mode) -> bool {
+    if b.timing.id.is_empty() || b.timing.id != b.map_key() { return false }
+    if mode == .Listen { return b.timing.at(b.frame).is_some() }
+    let .Some(j) = b.edition_index(b.ebook) else { return false }
+    let .Some(p) = b.editions[j].place else { return false }
+    let .Some(first) = b.timing.start(b.unmapped_paragraph) else { return false }
+    let pos = b.positions[b.unmapped_paragraph]
+    return p.spine == .Some(pos.spine) && p.paragraph == pos.paragraph &&
+        first.ms * (RATE / 1000) + 15 * RATE <= b.duration
+}
+
+fn State.offer_handoff(mut s: State, target: Mode) {
+    let .Some(i) = s.current else { return }
+    let switching = s.net.handoff.switching
+    s.net.handoff = Handoff {}
+    if (switching || target == .Along) && !s.books[i].has_tie() {
+        if s.books[i].start_available(.Read) || s.books[i].start_available(.Listen) {
+            s.net.handoff.checking = .Some(target)
+            return
+        }
+        if target == .Along {
+            s.net.read_error = "Neither saved place has matching narration. Try another passage or time."
+            return
+        }
+    }
+    s.enter_mode(target)
+}
+
+fn State.choose_place(mut s: State, source: Mode) {
+    let .Some(target) = s.net.handoff.choice else { return }
+    let .Some(i) = s.current else { return }
+    if s.panel != .Details || s.net.opening() || s.net.progress.pending.is_some() ||
+        !s.net.progress.problem.is_empty() || source == .Along || !s.books[i].start_available(source) { return }
+    let .Some(draft) = observation(s.books[i], source, false) else { return }
+    let op = draft.clone()
+    if op.mapId.is_empty() || (source == .Read && op.anchor.is_none()) { return }
+    op.consent = true
+    s.net.progress.pending = .Some(Pending { request: move op })
+    s.net.progress.dirty = true
+    s.net.handoff = Handoff { accepting: .Some(target) }
+}
+
+fn State.finish_handoff(mut s: State, tied: bool) {
+    let .Some(target) = s.net.handoff.accepting else { return }
+    s.net.handoff = Handoff {}
+    let .Some(i) = s.current else { return }
+    if !tied || !s.books[i].has_tie() {
+        s.net.read_error = "Pagehound couldn’t match these places. Refresh the library or choose another passage."
+        return
+    }
+    s.enter_mode(target)
+    // A confirmed listening time is an explicit seek, even near the end.
+    if s.panel == .None && target != .Read { s.stream.replay = false }
+}
+
+fn handoff_choice(mut v: ui.View<Msg>, b: Book, t: Palette, target: Mode) {
+    v.col("handoff", ui.Box { gap: 8.0 }) { mut v =>
+        v.text_box("question", "Where do you want to start?", .Fill, .Hug,
+            v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+        v.describe_heading()
+        account_text(mut v, t, "explanation", "Pagehound will move the other edition to the place you choose.")
+        if b.start_available(.Read) {
+            let row = b.positions[b.unmapped_paragraph]
+            action(mut v, t, location(false, 0.0, .Some(row.spine), row.paragraph), .StartAt { source: .Read })
+        }
+        if b.start_available(.Listen) {
+            action(mut v, t, "Listening position · ${timestamp(b.frame)}", .StartAt { source: .Listen })
+        }
+        action(mut v, t, if target == .Along { "Cancel" } else { "Keep both places" }, .KeepPlace)
+    }
+}
+
+fn checks_position(job: Job) -> bool { job == .CheckText || job == .CheckAudio }
+
+// Check both records again before asking to move either. The write also
+// carries both revisions in case a second device moves during the choice.
+fn State.checked_place(mut s: State, job: Job, code: i32, data: str) {
+    let .Some(target) = s.net.handoff.checking else { return }
+    let .Some(i) = s.current else { s.net.handoff = Handoff {}; return }
+    let b = s.books[i]
+    let item = if job == .CheckText { b.ebook.clone() } else { b.audio.clone() }
+    if code == 200 && (try std.json.decode<Edition>(data)) is .Ok(ed) && b.edition_index(item) is .Some(j) {
+        let cached = b.editions[j]
+        if ed.id == item && ed.kind == cached.kind && ed.generation == cached.generation &&
+            ed.pair == cached.pair && ed.pairRevision == cached.pairRevision && ed.follow == cached.follow &&
+            ed.followRevision == cached.followRevision && ed.eligible() && ed.mapId == .Some(b.timing.id.clone()) &&
+            ed.revision() == cached.revision() && ed.tied == cached.tied {
+            if job == .CheckText { s.net.handoff.checked_text = true }
+            else { s.net.handoff = Handoff { choice: .Some(target) } }
+            return
+        }
+    }
+    s.net.handoff = Handoff {}
+    s.net.read_error = if code == 200 { "This book changed on another device. Refresh your library before switching." }
+        else { "Couldn’t check your saved places. Try again when connected." }
+}

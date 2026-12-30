@@ -1,0 +1,349 @@
+namespace pagehound_desktop
+
+priv fn upload_example() -> Transfer {
+    let u = Transfer { stage: .Review, draft: "draft", title: "Voyage", author: "Anne", library: "mine",
+        destinations: [Destination { id: "mine", name: "Private", visibility: "private" },
+            Destination { id: "home", name: "Household", visibility: "shared" }] }
+    assert u.add_part("Voyage.epub", 52)
+    u.reviewed = .Some(Inspection { title: "Voyage", author: "Anne", files: ["Voyage.epub"],
+        restoring: false, library: .Some("mine") })
+    move u
+}
+
+priv fn upload_review(u: Transfer) -> Inspection {
+    Inspection { title: "Voyage", author: "Anne", files: ["Voyage.epub"], restoring: false,
+        decisionId: "review", library: .Some(u.library.clone()), destination: u.destination(u.library) }
+}
+
+test "an unavailable explicit or default private upload never picks shared" {
+    let s = State { books: [] }
+    let data = mixed_login(mut s)
+    reply(mut s, 200, data)
+    assert s.net.preferred("") == "mine" && s.net.preferred("shared").is_empty()
+    assert s.books[0].private_mode(.Read) && !s.books[0].private_mode(.Listen)
+    let choice = UploadOptions { enabled: false, usedBytes: 0, defaultPrivate: true,
+        destinations: [Destination { id: "home", name: "Household", visibility: "shared" }] }
+    s.net.options = .Some(choice.clone())
+    for key in ["", "private", "id:mine", "id:missing"] { assert s.net.preferred(key).is_empty() }
+    assert s.net.preferred("id:home") == "home" && s.net.preferred("shared") == "home"
+    choice.defaultPrivate = false
+    s.net.options = .Some(choice.clone())
+    assert s.net.preferred("") == "home" && s.net.preferred("private").is_empty()
+    let .Some(a) = s.net.account else { assert false; return }
+    choice.destinations[0].name = "Other"
+    assert !s.net.grants(a, std.json.encode(Choices { uploadOptions: .Some(choice) }))
+}
+
+test "only an unchanged named upload can publish directly from the editor" {
+    let u = upload_example()
+    let reply = upload_review(u)
+    assert u.inspect(reply, true) && u.stage == .Commit
+    let .Some(p) = u.confirmed else { assert false; return }
+    assert p.operation.action == "keep_private" && p.operation.library == "mine"
+    assert !p.valid(true)
+    let c = Connection { advertised: true, transfer: u.clone(), confirm_path: "test" }
+    assert !c.confirmation_ready()
+    let op = p.clone()
+    op.operation.operationId = "791b4894-a8f4-46d1-8012-1eead75b819a"
+    c.transfer.confirmed = .Some(op.clone())
+    assert !c.confirmation_ready()
+    c.confirm_stored = std.json.encode(op)
+    assert c.confirmation_ready()
+    c.confirm_clear = true
+    assert !c.confirmation_ready()
+    u = upload_example()
+    reply.title = "Another title"
+    assert u.inspect(reply, true) && u.stage == .EditInfo && u.confirmed.is_none()
+    u = upload_example()
+    u.library = "home"
+    reply = upload_review(u)
+    assert u.inspect(reply, true) && u.stage == .EditInfo && u.confirmed.is_none()
+    u.stage = .Review
+    assert u.inspect(reply, true) && u.stage == .Commit
+    assert u.confirmed is .Some(added) && added.operation.action == "publish" && added.operation.library == "home"
+    u = upload_example()
+    reply = upload_review(u)
+    reply.library = .Some("home")
+    reply.destinations = .Some([u.destinations[1].clone()])
+    assert u.inspect(reply, true) && u.library.is_empty() && u.stage == .EditInfo && u.confirmed.is_none()
+    u.confirm_upload("publish", false)
+    assert u.confirmed.is_none()
+}
+
+test "a possible match or identical file needs a specific second choice" {
+    let u = upload_example()
+    let reply = upload_review(u)
+    let mate = FoundEdition { item: "a", author: "Anne", title: "Voyage", name: "Household", library: "home", kind: "audio", duplicate: false }
+    reply.r#match = .Some(mate.clone())
+    assert u.inspect(reply, true) && u.stage == .Decide && u.focus && u.confirmed.is_none()
+    u.confirm_upload("publish", false)
+    u.confirm_upload("open_shared", false)
+    assert u.confirmed.is_none()
+    u.confirm_upload("share", false)
+    assert u.stage == .Commit && u.confirmed is .Some(c) && c.destination == "Household"
+    u = upload_example()
+    u.destinations = [u.destinations[0].clone()]
+    assert !u.inspect(reply, true)
+    mate.duplicate = true
+    mate.kind = "epub"
+    reply.r#match = .Some(mate.clone())
+    assert !u.inspect(reply, true)
+    u.readable = [Person { id: "home", name: "Household", visibility: "shared" }]
+    assert u.inspect(reply, true) && u.stage == .Decide
+    u.confirm_upload("share", false)
+    assert u.confirmed.is_none()
+    u.confirm_upload("open_shared", false)
+    assert u.confirmed.is_some()
+}
+
+test "Escape keeps the chosen files and every active upload draft" {
+    let s = State { books: [] }
+    s.net.transfer = upload_example()
+    for stage in [Stage.SelectFiles, .Start, .Send, .Inspect, .Review, .EditInfo, .Uncertain, .Commit] {
+        s.net.transfer.stage = stage
+        assert s.transfer_event(.BackTransfer)
+        assert s.net.transfer.stage == stage && s.net.transfer.draft == "draft" && !s.net.transfer.cancel
+    }
+    s.net.transfer.stage = .Decide
+    assert s.transfer_event(.BackTransfer) && s.net.transfer.stage == .EditInfo
+    assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+}
+
+test "retry after an uncertain chunk cancels only that draft and resets offsets" {
+    let s = State { books: [] }
+    s.net.transfer = upload_example()
+    s.net.transfer.stage = .Send
+    s.net.transfer.sent = 12
+    s.net.transfer.offset = 12
+    s.transfer_result(-1, "")
+    assert s.net.transfer.stage == .Failed && s.net.transfer.retry_stage == .Send
+    assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .CancelDraft
+    assert s.net.transfer.request("session") is .Some(r) && r.path == "/v1/uploads/draft/cancel"
+    s.transfer_result(204, "")
+    assert s.net.transfer.stage == .Start && s.net.transfer.sent == 0 && s.net.transfer.offset == 0
+    assert s.net.transfer.order == [0] && s.net.transfer.draft.is_empty()
+    s.transfer_result(200, "{\"id\":\"next\"}")
+    assert s.net.transfer.request("session") is .Some(r) && r.path == "/v1/uploads/next/chunk/0"
+}
+
+test "sharing previews bind the named library and every unique edition to the receipt" {
+    let u = upload_example()
+    u.stage = .ChooseAction
+    u.sharing = ShareChoice { action: "share", series: "series" }
+    u.actions = ["share"]
+    u.single_destination()
+    assert u.stage == .Preview && u.confirmed.is_none() && u.sharing.library == "home"
+    let ed = ShareEdition { title: "Book", author: "Anne", kind: "epub", item: "e", status: "ready", bytes: 45, audienceRevision: 1 }
+    let preview = SharePreview { name: "Household", library: "home", action: "share", decisionId: "key",
+        canConfirm: true, message: "You lose access if you leave Household.", editions: [ed.clone()] }
+    assert u.accepts_preview(preview)
+    preview.name = "Other"
+    assert !u.accepts_preview(preview)
+    preview.name = "Household"
+    preview.editions.push(ed.clone())
+    assert !u.accepts_preview(preview)
+    preview.editions[1].item = "b"
+    preview.editions[1].status = "duplicate"
+    preview.editions[1].existing = .Some("other")
+    u.preview = .Some(preview)
+    u.confirm_share()
+    let .Some(p) = u.confirmed else { assert false; return }
+    let receipt = ShareOutcome { action: "share", library: "home", items: ["e"], skipped: ["b"] }
+    assert p.accepts(receipt)
+    receipt.items = ["b"]
+    assert !p.accepts(receipt)
+}
+
+test "initial track order is natural and retains file handle indices" {
+    let u = Transfer {}
+    for name in ["Part 10.mp3", "Part 2.mp3", "Part 001.mp3", "Part 0100.mp3"] { assert u.add_part(name, 20) }
+    u.sort_tracks()
+    assert u.order == [2, 1, 0, 3]
+    assert !u.add_part("Part 2.MP3", 100) && u.message.contains("Two tracks")
+    assert !u.add_part("Other.epub", 100) && u.message.contains("MP3")
+}
+
+test "a duplicate on move-back preview closes instead of prompting for the same choice" {
+    let s = State { books: [] }
+    s.net.transfer = Transfer { stage: .Preview, actions: ["move_back"], sharing: ShareChoice { action: "move_back", item: "a" } }
+    s.transfer_result(409, "")
+    assert s.net.transfer.stage == .Failed && s.net.transfer.message == "A copy is already in Private."
+    assert s.net.transfer.retry_stage == .Closed
+    assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .Failed
+    assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .Closed
+    s.net.transfer = Transfer { stage: .Commit, actions: ["move_back"], sharing: ShareChoice { action: "move_back", item: "a" },
+        confirmed: .Some(Confirmed { draft: "", destination: "Private", legacy: false,
+            operation: Publication { title: "", author: "", restoring: false, action: "move_back" } }) }
+    s.transfer_result(409, "")
+    assert s.net.transfer.stage == .ChooseAction && s.net.transfer.message.contains("review changed")
+}
+
+test "busy inspections retain the draft and accept server track order only for the same files" {
+    let s = State { books: [] }
+    let u = upload_example()
+    u.files = [FileInfo { name: "a.mp3", size: 10 }, FileInfo { name: "z.mp3", size: 20 }]
+    u.order = [0, 1]
+    u.stage = .Inspect
+    s.net.transfer = u.clone()
+    s.transfer_result(429, "")
+    assert s.net.transfer.retry_stage == .Inspect && s.transfer_event(.RetryTransfer)
+    assert s.net.transfer.stage == .Inspect && s.net.transfer.draft == "draft"
+    let r = upload_review(u)
+    for names in [["a.mp3", "b.mp3"], ["z.mp3", "z.mp3"]] {
+        r.files = [names[0].clone(), names[1].clone()]
+        assert !s.net.transfer.inspect(r, true)
+    }
+    r.files = ["z.mp3", "a.mp3"]
+    assert s.net.transfer.inspect(r, true) && s.net.transfer.stage == .EditInfo
+    s.net.transfer.stage = .Review
+    s.transfer_result(429, "")
+    assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .Review
+    r.files = ["a.mp3", "z.mp3"]
+    assert s.net.transfer.inspect(r, true) && s.net.transfer.stage == .EditInfo && s.net.transfer.confirmed.is_none()
+    s.net.transfer.stage = .Send
+    s.transfer_result(-2, "")
+    assert s.net.transfer.stage == .Failed && s.net.transfer.retry_stage == .Closed
+}
+
+test "a revoked destination retains the checked draft without a selected library or stale consent" {
+    let s = State { books: [] }
+    let data = mixed_login(mut s)
+    reply(mut s, 200, data)
+    s.net.transfer = upload_example()
+    s.net.transfer.sent = 52
+    s.net.transfer.library = "home"
+    s.transfer_result(403, "")
+    assert s.net.parked_upload.is_some() && s.net.reload
+    s.net.job = .Idle
+    s.schedule()
+    assert s.net.job == .Catalog
+    reply(mut s, 200, data)
+    assert s.net.parked_upload.is_none() && s.net.transfer.stage == .EditInfo
+    assert s.net.transfer.library.is_empty() && s.net.transfer.confirmed.is_none() && s.net.transfer.reviewed.is_none()
+    assert s.net.transfer.draft == "draft" && s.net.transfer.title == "Voyage" && s.net.transfer.destination("home").is_none()
+    assert s.transfer_event(.ReviewFiles) && s.net.transfer.stage == .EditInfo
+    assert s.transfer_event(.Destination { id: "mine" }) && s.transfer_event(.ReviewFiles)
+    assert s.net.transfer.stage == .Review && s.net.transfer.request("session") is .Some(req) && req.path == "/v1/uploads/draft/review"
+    assert s.net.transfer.inspect(upload_review(s.net.transfer), true) && s.net.transfer.stage == .EditInfo
+}
+
+test "same-user renewal retains only the chosen files and checked draft when grants change" {
+    let s = State { books: [] }
+    let data = mixed_login(mut s)
+    reply(mut s, 200, data)
+    s.net.transfer = upload_example()
+    s.net.transfer.sent = 52
+    s.net.job = .Transfer
+    reply(mut s, 401)
+    assert s.net.job == .Renew
+    let next = data.replace("\"download\":true", "\"download\":false")
+    reply(mut s, 200, next.replace("\"snapshot\":\"edition\"", "\"accessToken\":\"rotated\",\"refreshToken\":\"next\""))
+    assert s.net.parked_upload.is_some() && s.net.job == .Catalog
+    reply(mut s, 200, next)
+    assert s.net.transfer.stage == .EditInfo && s.net.transfer.draft == "draft" && s.net.transfer.library.is_empty()
+    assert s.net.transfer.reviewed.is_none() && s.net.transfer.confirmed.is_none()
+}
+
+test "legacy drafts omit negotiated review and changed restorations reopen editing" {
+    let u = upload_example()
+    u.stage = .Start
+    u.library = "home"
+    assert u.request("token", false) is .Some(legacy) && !legacy.body.contains("review")
+    assert u.request("token", true) is .Some(current) && current.body.contains("\"review\":true")
+    u.stage = .Review
+    u.restoring = true
+    let reply = upload_review(u)
+    reply.title = ""
+    assert u.inspect(reply, true) && u.stage == .EditInfo && !u.restoring
+    u.confirm_upload("publish", false)
+    assert u.confirmed.is_none()
+    assert shared_label("Private") == "Private (Shared)"
+}
+
+test "sharing retries name the operation and all affected formats" {
+    let u = Transfer { stage: .ConfirmShare, sharing: ShareChoice { action: "delete_private", item: "e" },
+        actions: ["delete_private"] }
+    let ed = ShareEdition { title: "Voyage", author: "Anne", kind: "epub", item: "e", status: "ready", bytes: 45, audienceRevision: 1 }
+    u.preview = .Some(SharePreview { name: "Private", library: "mine", action: "delete_private", decisionId: "key",
+        canConfirm: true, message: "Your saved place will remain.", editions: [ed] })
+    u.confirm_share()
+    let .Some(p) = u.confirmed else { assert false; return }
+    let recovered = std.json.decode<Confirmed>(std.json.encode(p))?
+    assert recovered.retryable() && recovered.subjects == ["Voyage (Ebook)"]
+    recovered.subjects.clear()
+    assert !recovered.retryable()
+}
+
+test "the same login finishes an interrupted draft cancellation when its grants change" {
+    let s = State { books: [] }
+    let data = mixed_login(mut s)
+    reply(mut s, 200, data)
+    s.net.transfer = upload_example()
+    assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+    s.net.job = .Transfer
+    reply(mut s, 401)
+    let next = data.replace("\"download\":true", "\"download\":false")
+    reply(mut s, 200, next.replace("\"snapshot\":\"edition\"", "\"accessToken\":\"rotated\",\"refreshToken\":\"next\""))
+    assert s.net.job == .Transfer && s.net.transfer.stage == .CancelDraft && s.net.parked_upload.is_none()
+    assert s.request_for() is .Some(r) && r.token == "rotated" && r.path == "/v1/uploads/draft/cancel"
+    reply(mut s, 204)
+    assert s.net.transfer.stage == .Closed && s.net.reload
+    s.schedule()
+    assert s.net.job == .Catalog
+    reply(mut s, 200, next)
+    assert s.net.catalog_ready && s.net.transfer.stage == .Closed
+}
+
+test "an existing edition can be retargeted without sending its files again" {
+    let s = State { books: [] }
+    s.net.advertised = true
+    s.net.transfer = upload_example()
+    let r = upload_review(s.net.transfer)
+    r.existing = .Some(FoundEdition { title: "Voyage", author: "Anne", item: "old", library: "mine", name: "Private", kind: "epub", duplicate: true })
+    assert s.net.transfer.inspect(r, true) && s.transfer_event(.ChangeDestination)
+    assert s.net.transfer.library.is_empty() && s.net.transfer.reviewed.is_none()
+    assert s.transfer_event(.Destination { id: "home" }) && s.transfer_event(.ReviewFiles)
+    assert s.net.transfer.stage == .Review && s.net.transfer.draft == "draft"
+}
+
+test "a rejected publication retry after grant rotation preserves the draft but requires another choice" {
+    let s = State { books: [] }
+    let data = mixed_login(mut s)
+    reply(mut s, 200, data)
+    let u = upload_example()
+    u.sent = u.total
+    u.library = "home"
+    u.reviewed = .Some(upload_review(u))
+    assert u.inspect(upload_review(u), true) && u.stage == .Commit
+    let .Some(p) = u.confirmed.clone() else { assert false; return }
+    p.operation.operationId = "791b4894-a8f4-46d1-8012-1eead75b819a"
+    let saved = std.json.encode(p)
+    u.confirmed = .Some(move p)
+    s.net.transfer = move u
+    s.net.confirm_path = "test"
+    s.net.confirm_stored = saved.clone()
+    s.net.job = .Transfer
+    let .Some(original) = s.request_for() else { assert false; return }
+    reply(mut s, 401)
+    let next = data.replace("\"download\":true", "\"download\":false")
+    reply(mut s, 200, next.replace("\"snapshot\":\"edition\"", "\"accessToken\":\"rotated\",\"refreshToken\":\"next\""))
+    assert s.net.parked_upload.is_some() && s.net.job == .Catalog
+    reply(mut s, 200, next)
+    s.net.restore_confirmation("test", saved)
+    assert s.net.transfer.stage == .Uncertain && !s.net.transfer.running()
+    assert s.transfer_event(.RetryTransfer)
+    s.net.job = .Transfer
+    let .Some(retry) = s.request_for() else { assert false; return }
+    assert retry.body == original.body && retry.path == original.path && retry.token == "rotated"
+    reply(mut s, 403)
+    assert s.net.confirm_clear && s.net.parked_upload.is_some() && s.net.reload
+    s.schedule()
+    assert s.net.job == .Catalog
+    reply(mut s, 200, next)
+    assert s.net.transfer.stage == .EditInfo && s.net.transfer.draft == "draft"
+    assert s.net.transfer.library.is_empty() && s.net.transfer.reviewed.is_none() && s.net.transfer.confirmed.is_none()
+    assert s.transfer_event(.ReviewFiles) && s.net.transfer.stage == .EditInfo
+    assert s.transfer_event(.Destination { id: "mine" }) && s.transfer_event(.ReviewFiles)
+    assert s.net.transfer.stage == .Review && s.net.transfer.request("session") is .Some(r) && r.path == "/v1/uploads/draft/review"
+    assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+}

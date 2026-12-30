@@ -5,44 +5,114 @@ namespace pagehound_desktop
 fn peaks(pcm: [u8]) -> Vec<f32> {
     let bins: Vec<f32> = []
     let count = std.num.min<u64>(160, pcm.len / 2)
+    // A single loud sample would flatten most of a spoken-word recording.
+    // Use RMS per time bin, scaled against the loudest bin in this book.
+    let peak: f32 = 0.0
     for i in 0..count {
-        let peak: f32 = 0.0
-        for j in (i * (pcm.len / 2) / count)..((i + 1) * (pcm.len / 2) / count) {
-            peak = std.num.max(peak, std.f32.abs(std.bytes.load_i16_le(pcm, j * 2).to_f32()))
+        let start = i * (pcm.len / 2) / count
+        let stop = (i + 1) * (pcm.len / 2) / count
+        let energy: f32 = 0.0
+        for j in start..stop {
+            let sample = std.bytes.load_i16_le(pcm, j * 2).to_f32() / 32768.0
+            energy += sample * sample
         }
-        bins.push(std.f32.sqrt(peak / 32768.0))
+        let rms = std.f32.sqrt(energy / (stop - start).to_f32())
+        bins.push(rms)
+        peak = std.num.max(peak, rms)
     }
+    if peak > 0.0 { for i in 0..count { bins[i] = bins[i] / peak } }
     move bins
 }
 
-fn waveform(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
+// Web's compact progress meter (activity.rs, 96 half-heights in a
+// 72-unit viewBox). A visual scale for streams, independent of the media.
+fn meter_bars(mode: Mode, samples: u64) -> u64 {
+    if mode != .Listen { return 0 }
+    if samples == 0 { 96 } else { std.num.min<u64>(160, samples) }
+}
+
+priv fn marker_x(frame: u64, end: u64, inset: f32, travel: f32) -> f32 {
+    if end == 0 || travel <= 0.0 { return inset }
+    inset + (std.num.min(frame, end).to_f64() / end.to_f64() * travel.to_f64()).to_f32()
+}
+
+fn seek_frame(x: f32, travel: f32, end: u64) -> u64 {
+    if travel <= 0.0 || x <= 0.0 { return 0 }
+    if x >= travel { return end }
+    std.f64.round(x.to_f64() / travel.to_f64() * end.to_f64()).to_u64()
+}
+
+// Match Mobile's eight-point spacing. Only thin the painted dots, never
+// the actual chapter targets. Reserve 160 bars and one playhead stroke.
+fn chapter_dots(chapters: Vec<Chapter>, end: u64, inset: f32, travel: f32) -> Vec<f32> {
+    let dots: Vec<f32> = []
+    let last = inset - 8.0
+    for ch in chapters {
+        let x = marker_x(ch.frame, end, inset, travel)
+        if x < inset + 3.0 || x - last < 8.0 { continue }
+        if x > inset + travel - 3.0 || dots.len() == 95 { break }
+        dots.push(x)
+        last = x
+    }
+    move dots
+}
+
+fn timeline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, mode: Mode, enabled: bool = true) {
     let end = b.frames()
-    let spec = ui.kit.SliderSpec { width, max: end.to_f32() }
-    let pos = b.frame.to_f32()
-    let travel = width - 8.0
-    let at = 4.0 + ui.kit.slider_ratio(pos, spec) * travel
+    let count = meter_bars(mode, b.peaks.len())
+    let inset: f32 = if count == 0 { 6.0 } else { 4.0 }
+    let travel = width - 2.0 * inset
+    let at = marker_x(b.frame, end, inset, travel)
     v.stack("seek", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 44.0 } }) { mut v =>
         v.canvas_static("wave", ui.Size.new(width, 44.0)) { mut c =>
-            let step = travel / b.peaks.len().to_f32()
-            for i in 0..b.peaks.len() {
-                let x = 4.0 + (i.to_f32() + 0.5) * step
-                let h = 1.0 + 15.0 * b.peaks[i]
-                let stroke = ui.canvas.StrokeStyle { width: step * 0.62, caps: ui.CAP_ROUND,
-                    ink: if x <= at { t.accent } else { t.tint(0.32) } }
-                c.line(ui.canvas.Pt.new(x, 22.0 - h), ui.canvas.Pt.new(x, 22.0 + h), stroke)
+            if count == 0 {
+                let start = ui.canvas.Pt.new(inset, 22.0)
+                let thumb = ui.canvas.Pt.new(at, 22.0)
+                c.line(start, ui.canvas.Pt.new(width - inset, 22.0),
+                    ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.tint(0.26) })
+                if at > inset {
+                    c.line(start, thumb, ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.primary() })
+                }
+                c.arc(thumb, 2.75, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 5.5, ink: t.primary() })
+            } else {
+                let bars = [
+                    24u8, 23, 27, 21, 15, 15, 12, 10, 12, 10, 8, 8, 6, 5, 5, 5, 6, 9, 11, 15, 22, 22, 26, 30,
+                    22, 21, 19, 12, 10, 8, 6, 7, 8, 8, 9, 8, 7, 7, 8, 8, 12, 16, 17, 25, 27, 25, 32, 29,
+                    24, 26, 20, 15, 14, 11, 9, 11, 10, 9, 9, 7, 5, 5, 5, 6, 8, 10, 13, 18, 17, 20, 23, 17,
+                    16, 15, 10, 9, 8, 8, 9, 11, 9, 10, 9, 7, 8, 9, 11, 17, 21, 21, 28, 28, 22, 24, 19, 13
+                ]
+                let dots: Vec<f32> = if enabled { chapter_dots(b.chapters, end, inset, travel) } else { [] }
+                if !dots.is_empty() {
+                    let dot = ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.line(0.6) }
+                    for x in dots {
+                        c.line(ui.canvas.Pt.new(x, 2.0), ui.canvas.Pt.new(x, 2.2), dot)
+                    }
+                }
+                let mid: f32 = if !dots.is_empty() { 24.0 } else { 22.0 }
+                let step = travel / count.to_f32()
+                for i in 0..count {
+                    let x = inset + (i.to_f32() + 0.5) * step
+                    let h = if b.peaks.is_empty() { bars[i].to_f32() * 0.5 } else { 1.0 + 15.0 * b.peaks[i] }
+                    let stroke = ui.canvas.StrokeStyle { width: step * 0.58, caps: ui.CAP_ROUND,
+                        ink: if x <= at { t.primary() } else { t.tint(if t.contrast { 0.46 } else { 0.32 }) } }
+                    c.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid + h), stroke)
+                }
+                c.line(ui.canvas.Pt.new(at, mid - 17.0), ui.canvas.Pt.new(at, mid + 17.0),
+                    ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.primary() })
             }
-            c.line(ui.canvas.Pt.new(at, 4.0), ui.canvas.Pt.new(at, 40.0),
-                ui.canvas.StrokeStyle { width: 3.0, caps: ui.CAP_ROUND, ink: t.accent })
         }
         v.decorative()
+        if !enabled { return }
         let next = Msg.Seek { frame: std.num.min(end, b.frame + RATE) }
         v.button_box("position", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()),
             pressed_bg: .Some(t.accent.with_alpha(0.14)), radius: 6.0, pad: ui.Insets.zero() }), next.clone())
-        v.describe_label("Playback position")
-        v.describe_range(pos / RATE.to_f32(), 0.0, end.to_f32() / RATE.to_f32(), true, true)
+        if b.current_chapter() is .Some(i) { v.describe_label("Playback position, ${b.chapters[i].title}") }
+        else { v.describe_label("Playback position") }
+        v.describe_range((b.frame.to_f64() / RATE.to_f64()).to_f32(), 0.0,
+            (end.to_f64() / RATE.to_f64()).to_f32(), true, true)
         v.on_drag { ev =>
-            let ratio = (ev.x - ev.rect.x - 4.0) / travel
-            .Some(Msg.Scrub { kind: ev.kind, frame: ui.kit.slider_from_ratio(ratio, spec).to_u64() })
+            let frame = seek_frame(ev.x - ev.rect.x - inset, travel, end)
+            .Some(Msg.Scrub { kind: ev.kind, frame })
         }
         v.on_key(.Left, ui.Mods {}, .Seek { frame: b.frame - std.num.min(b.frame, RATE) })
         v.on_key(.Right, ui.Mods {}, next)

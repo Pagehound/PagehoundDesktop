@@ -1,0 +1,90 @@
+namespace pagehound_desktop
+
+test "initial catalog completion cannot fabricate input after blur or sleep" {
+    for blur in [true, false] {
+        let s = State { books: [] }
+        fake_login(mut s)
+        s.net.foreground = !blur
+        s.net.usage.now = if blur { 30 } else { 600000 }
+        reply(mut s, 200, empty_page())
+        assert !s.net.usage.pending && !s.net.usage.fresh()
+        s.focus_changed(false, 660000)
+        s.focus_changed(true, 660001)
+        s.net.job = .Idle
+        s.net.work.inspect("in-background")
+        s.schedule()
+        assert s.net.job == .Activity
+    }
+}
+
+test "activity only follows real use and never background traffic" {
+    assert deliberate(.Play) && deliberate(.Seek { frame: 1 }) && deliberate(.Speed { quarters: 7 })
+    assert deliberate(.ReadAt { paragraph: 8 }) && deliberate(.Scope { value: "shared" })
+    assert !deliberate(.Poll) && !deliberate(.PollWork) && !deliberate(.Tick) && !deliberate(.RefreshAccount)
+    assert !deliberate(.RefreshLook) && !deliberate(.ClearNotice { token: 2 }) && !deliberate(.Quit)
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    assert s.net.usage.pending && s.net.usage.latest == 1
+    assert s.net.usage.begin(10)
+    s.net.usage.result(200, "{\"ok\":true}")
+    s.net.job = .Catalog
+    reply(mut s, 200, empty_page())
+    assert s.net.usage.latest == 1 && !s.net.usage.pending
+    s.net.job = .Renew
+    s.net.retry = .NoResume
+    reply(mut s, 200, empty_page().replace("\"items\":[]", "\"accessToken\":\"again\",\"refreshToken\":\"new\""))
+    assert s.online() && s.net.retry == .Idle && s.net.job == .Idle && !s.net.usage.pending
+    s.focus_changed(false, 100)
+    assert !s.net.usage.pending
+    s.focus_changed(true, 101)
+    assert s.net.usage.latest == 2 && s.net.usage.pending
+    s.disconnect("")
+    assert !s.net.usage.pending && s.net.usage.latest == 0
+}
+
+test "in-flight activity reports credit only earlier input and flush a fresh final gesture" {
+    let u = SessionUse {}
+    u.input(10, false)
+    assert u.pending && u.begin(11)
+    for _ in 0..90 { u.input(15, false) }
+    u.flush(18)
+    u.result(200, "{\"ok\":true}")
+    assert u.credited == 1 && u.pending && u.begin(20)
+    u.result(200, "{\"ok\":true}")
+    assert u.credited == 91 && !u.pending
+    u.input(600019, false)
+    assert !u.pending
+    u.input(600020, false)
+    assert u.pending && !u.begin(1200020)
+    u.flush(1200021)
+    assert !u.pending
+    u.input(1200022, false)
+    assert u.pending && !u.begin(1)
+    u.input(2, false)
+    assert u.begin(3)
+    u.result(200, "{\"ok\":false}")
+    u.input(30002, false)
+    assert !u.pending
+    u.input(30003, false)
+    assert u.pending && u.begin(30004)
+    u.result(404, "")
+    u.input(900000, true)
+    u.flush(900001)
+    assert u.unsupported && !u.pending
+}
+
+test "a confirmed playback range covers the captured input without hiding a newer gesture" {
+    let u = SessionUse {}
+    u.input(100, false)
+    let before = u.latest
+    u.input(101, false)
+    u.credit(before)
+    assert !u.pending && u.fresh()
+    u.flush(102)
+    assert u.pending
+    u.credit(u.latest)
+    assert !u.pending && !u.fresh()
+    u.credit(before)
+    assert u.credited == 2
+}

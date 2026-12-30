@@ -1,0 +1,81 @@
+"""Exercise the native range client with synthetic responses on loopback."""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+import os
+import re
+import ssl
+import subprocess
+import sys
+import time
+
+root = Path(sys.argv[1]).resolve()
+assert root.parent == Path(".blood").resolve() and root.name.startswith("https.")
+audio = (root / "books/recording/1.mp3").read_bytes()
+assert len(audio) > 2 * 262144
+tag = '"' + 'a' * 64 + '"'
+attempts = Counter()
+failures = []
+
+
+class RangeHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = re.fullmatch(r"/v1/files/([a-z]+)/1", self.path)
+        span = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        if not (path and span and self.headers.get("Authorization") == "Bearer first"
+                and self.headers.get("If-Range") == tag):
+            failures.append("missing range, validator, or fixture grant")
+            self.send_error(400)
+            return
+        scenario = path[1]
+        first, last = map(int, span.groups())
+        if first >= len(audio) or last != min(first + 262144, len(audio)) - 1:
+            failures.append("unexpected range")
+            self.send_error(416)
+            return
+        attempts[scenario, first] += 1
+        attempt = attempts[scenario, first]
+        if scenario in ("cancel", "offline") and (scenario == "cancel" or attempt <= 2):
+            self.send_error(503)
+            return
+        body = audio[first:last + 1]
+        if scenario == "short":
+            body = body[:-1]
+        self.send_response(200 if scenario == "whole" else 206)
+        self.send_header("ETag", '"changed"' if scenario == "changed" else tag)
+        if scenario == "duplicate":
+            self.send_header("ETag", tag)
+        length = len(audio) + int(scenario == "total")
+        self.send_header("Content-Range", f"bytes {first}-{last}/{length}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if scenario == "timeout" and first == 0 and attempt == 1:
+            self.wfile.write(body[:800])
+            time.sleep(23)  # The production deadline is 20 seconds.
+            return
+        if scenario == "dropped" and first == 0 and attempt == 1:
+            # Simulate a broken connection after a valid partial header.
+            body = body[:800]
+        self.wfile.write(body)
+
+
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(root / "cert.pem", root / "key.pem")
+with ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler) as server:
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    Thread(target=server.serve_forever, daemon=True).start()
+    env = dict(os.environ, PAGEHOUND_RANGE_PORT=str(server.server_port),
+               PAGEHOUND_RANGE_BYTES=str(len(audio)))
+    try:
+        subprocess.run(sys.argv[2:], check=True, env=env)
+    finally:
+        server.shutdown()
+
+assert not failures, failures
+for name in ("whole", "total", "changed", "short", "duplicate", "cancel"):
+    assert attempts[name, 0] == 1, attempts
+assert attempts["timeout", 0] == 2 and attempts["dropped", 0] == 2 and attempts["offline", 0] == 3, attempts

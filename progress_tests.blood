@@ -1,0 +1,118 @@
+namespace pagehound_desktop
+
+test "empty spine slots preserve server positions and invalid ones never become zero" {
+    let rows: Vec<Position> = [Position { spine: 1, paragraph: 0 }, Position { spine: 1, paragraph: 1 }]
+    assert find_position(rows, Place { spine: .Some(0) }, 3) == .Some(0)
+    assert find_position(rows, Place { spine: .Some(2) }, 3) == .Some(1)
+    assert find_position(rows, Place { spine: .Some(3) }, 3).is_none()
+    assert find_position(rows, Place { spine: .Some(1), paragraph: 2 }, 3).is_none()
+    assert find_position(rows, Place { spine: .None, revision: 1 }, 3).is_none()
+    let doc = "<html><head><meta charset='utf-8'><link href='x'></head><body><h1>Two</h1></body></html>"
+    assert linear_section(std.bytes.of_str(doc))? == .Some(["Two"])
+    let opf = "<package><manifest><item id='one' media-type='image/svg+xml' href='cover.svg'/><item id='two' media-type='text/html' href='book.html'/></manifest><spine><itemref idref='one'/><itemref idref='one' linear='no'/><itemref idref='two'/></spine></package>"
+    assert reading_order(std.bytes.of_str(opf))? == ["", "book.html"]
+}
+
+test "listening to reading waits for the final save and restores the requested mode" {
+    provide { std.sys.Host, HTTPS, Media } {
+        let s = State { books: [], decoder: true }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        let c = ui.Cmds.new<Msg>()
+        let raw = std.sys.Fs.read("fixtures/mail.epub")?
+        let hash = track_digest(raw)
+        let gen = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(hash)))
+        let book = Edition { kind: "epub", title: "Book", author: "A", id: "e", pair: .Some("a"), generation: gen.clone(),
+            tracks: [Track { path: "/v1/files/e/1", sha256: hash.clone(), bytes: raw.len(), mime: "application/epub+zip" }] }
+        let voice = Edition { kind: "audio", title: "Book", author: "A", id: "a", pair: .Some("e"), generation: gen.clone(),
+            tracks: [Track { path: "/v1/files/a/1", sha256: hash, bytes: raw.len(), mime: "audio/mpeg", seconds: 30.0 }] }
+        s.books = works(Catalog { items: [book, voice] })
+        s.inspect_book(0, ui.Id.none())
+        assert s.books[0].switchable
+        s.open_epub(200, raw)
+        assert s.books[0].selectable(.Read) && s.books[0].selectable(.Listen) && !s.books[0].selectable(.Along)
+        assert s.account_event(.Select { mode: .Listen }, mut c)
+        assert s.mode == .Listen
+        s.player.playing = true
+        s.books[0].frame = RATE * 11
+        let select = Msg.Select { mode: .Read }
+        assert !s.stream_event(select, mut c)
+        assert s.account_event(select, mut c)
+        assert !s.player.playing && s.net.after_save == .Some(Mode.Read)
+        let .Some(save) = s.net.progress.pending else { assert false; return }
+        assert save.request.item == "a" && save.request.seconds == 11.0 && save.request.otherGeneration == gen && save.request.mapId.is_empty()
+        s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":11},\"tied\":false}")
+        s.continue_open()
+        assert s.mode == .Read && s.panel == .None && !s.net.opening()
+        assert s.account_event(.ReadAt { paragraph: 2 }, mut c)
+        assert s.account_event(.Select { mode: .Listen }, mut c)
+        assert s.net.after_save == .Some(Mode.Listen)
+        s.place_result(409, "")
+        s.continue_open()
+        assert s.net.progress.conflict && s.panel == .Details && s.net.progress.pending.is_some()
+        assert s.account_event(.Shelf, mut c)
+        assert !s.net.opening() && s.net.progress.conflict
+    }
+}
+
+test "temporary renewal failure preserves the account and uncertain save" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    s.net.progress.pending = .Some(Pending { request: PlaceChange { id: "same", item: "e", base: 3, pairRevision: 0, generation: "sample" } })
+    s.net.job = .SavePlace
+    reply(mut s, 401)
+    reply(mut s, 503)
+    assert s.online() && s.net.retry == .Idle && !s.net.progress.problem.is_empty()
+    assert s.net.tokens.refreshToken == "rotate"
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.RetryPlace, mut c)
+    s.schedule()
+    assert s.net.job == .SavePlace
+    let .Some(p) = s.net.progress.pending else { assert false; return }
+    assert p.request.id == "same"
+    reply(mut s, 401)
+    reply(mut s, 401)
+    assert !s.online()
+}
+
+test "failed journal reload keeps recovery available and account changes clear a drag" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let cmds = ui.Cmds.new<Msg>()
+    s.net.progress.changed = true
+    s.net.progress.reject("Reload saved places")
+    let change = PlaceChange { item: "e", generation: "sample", base: 0, pairRevision: 0 }
+    s.net.progress.pending = .Some(Pending { request: change.clone(), later: .Some(change) })
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1},\"tied\":false}")
+    assert s.net.progress.problem == "Reload saved places"
+    assert s.account_event(.UseServer, mut cmds)
+    assert s.net.progress.reload
+    s.network_error("Offline")
+    assert s.net.progress.changed && s.net.progress.conflict && !s.net.progress.problem.is_empty()
+    s.player.drag = .Some(Scrub { origin: RATE, resume: true })
+    s.clear_remote()
+    assert !s.net.progress.changed && s.player.drag.is_none()
+}
+
+test "restart after a natural finish preserves a later rewind in Ask and Keep apart" {
+    let finish = PlaceChange { id: "791b4894-a8f4-46d1-8012-1eead75b819a", item: "audio", generation: "ag",
+        otherGeneration: "eg", base: 3, pairRevision: 2, mapId: "timing", finished: true, seconds: 60.0 }
+    let rewind = PlaceChange { item: "audio", generation: "ag", otherGeneration: "eg", base: 3, pairRevision: 2, seconds: 8.0 }
+    for follow in ["ask", "apart"] {
+        let s = State { books: works(Catalog { items: [
+            Edition { id: "audio", title: "A", author: "B", generation: "ag", kind: "audio", pair: .Some("text"),
+                follow: follow.clone(), mapId: .Some("timing"), pairRevision: 2, place: .Some(Place { revision: 4, seconds: 60.0, finished: true }) },
+            Edition { id: "text", title: "A", author: "B", generation: "eg", kind: "epub", pair: .Some("audio"),
+                follow: follow.clone(), mapId: .Some("timing"), pairRevision: 2 }
+        ] }) }
+        let pending = Pending { request: finish.clone(), later: .Some(rewind.clone()) }
+        let restored = std.json.decode<Pending>(std.json.encode(pending))?
+        assert valid_pending(s.books, restored)
+        s.net.progress.pending = .Some(move restored)
+        s.place_result(200, "{\"revision\":4,\"place\":{\"revision\":4,\"seconds\":60,\"finished\":true},\"tied\":false}")
+        let .Some(next) = s.net.progress.pending else { assert false; return }
+        assert next.request.seconds == 8.0 && next.request.base == 4 && next.request.mapId.is_empty() && !next.request.finished
+    }
+}

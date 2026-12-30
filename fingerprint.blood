@@ -1,0 +1,84 @@
+namespace pagehound_desktop
+
+// Pagehound's version 1 word index. Keep the original text for display.
+// Only the sequence of normalized words participates in the spine digest.
+@derive(std.Json, Eq)
+struct Fingerprint { words: u64, sha256: str }
+
+@derive(std.Json)
+struct TextProfile { version: u64, spine: Vec<Fingerprint> }
+
+@derive(std.Json)
+struct Fold { letters: str, value: str }
+
+fn word_table(data: str) -> Map<u32, str> {
+    let table = Map.new<u32, str>()
+    let rows = std.json.decode<Vec<Fold>>(data) ?? []
+    for row in rows {
+        for ch in row.letters.chars() { table.insert(ch + 0u32, row.value.clone()) }
+    }
+    move table
+}
+
+fn index_words(line: str, table: Map<u32, str>, mut text: str) -> u64 {
+    let raw = ""
+    for ch in line.chars() {
+        if ch < 128 { std.text.push_char(mut raw, ch) }
+        else if table.lookup(ch + 0u32) is .Some(fold) { raw.push(fold) }
+        else { raw.push(" ") }
+    }
+    let bytes = std.bytes.of_str(std.text.ascii_lower_str(raw))
+    let count: u64 = 0
+    let word = false
+    let quote = false
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        let digit = c >= 48 && c <= 57
+        if digit && quote { word = false; quote = false }
+        if (c >= 97 && c <= 122) || digit {
+            if !word {
+                if !text.is_empty() { text.push(" ") }
+                count += 1
+            }
+            word = true
+            std.text.push_char(mut text, std.text.Char(c.to_u32()))
+        } else if c == 39 && word && !quote && i + 1 < bytes.len() && bytes[i + 1] >= 97 && bytes[i + 1] <= 122 {
+            quote = true
+            text.push("'")
+        } else { word = false; quote = false }
+    }
+    count
+}
+
+// Return exclusive global word bounds for every visible paragraph. Empty
+// and image-only spine entries are hashed too, without shifting later rows.
+fn verify_spine(b: Book, parts: Vec<Fingerprint>, table: Map<u32, str>) -> Vec<u64> {
+    if parts.is_empty() || parts.len() > 4096 || b.sections != parts.len() ||
+        b.text.is_empty() || b.positions.len() != b.text.len() || table.is_empty() { return [] }
+    let ends: Vec<u64> = []
+    let total: u64 = 0
+    for index in 0..b.sections {
+        let text = ""
+        let start = total
+        let row = ends.len()
+        while ends.len() < b.positions.len() && b.positions[ends.len()].spine == index {
+            if b.positions[ends.len()].paragraph != ends.len() - row { return [] }
+            total += index_words(b.text[ends.len()], table, mut text)
+            if total > 800000 { return [] }
+            ends.push(total)
+        }
+        if parts[index].words != total - start || std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) != parts[index].sha256 { return [] }
+    }
+    if ends.len() != b.text.len() { return [] }
+    move ends
+}
+
+test "v1 normalization handles typographic punctuation decompositions and non-BMP separators" {
+    provide { std.sys.Host } {
+        let table = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        let text = ""
+        assert index_words("Café’s ONE 42 二", table, mut text) == 3
+        assert index_words("after ﬂow a'b'c d’e8 X𝔾y", table, mut text) == 8
+        assert text == "cafe's one 42 after flow a'b c d'e 8 x y"
+    }
+}

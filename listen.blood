@@ -1,0 +1,107 @@
+namespace pagehound_desktop
+
+priv fn chapters(mut v: ui.View<Msg>, b: Book, t: Palette) {
+    let current = b.current_chapter()
+    let muted = t.tint(0.72)
+    v.col("chapters", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0), justify: .SpaceBetween }) { mut v =>
+            v.text("chapters", "Chapters", v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
+            v.describe_heading()
+        }
+        let digits = "${b.chapters.len()}".len()
+        let digit: f32 = 0.0
+        for n in 0..10 { digit = std.num.max(digit, v.measure_text("$n", type_style(t.ink, 15.0).font)) }
+        let number_width = std.num.max<f32>(18.0, digit * digits.to_f32() + 2.0)
+        for i in 0..b.chapters.len() {
+            let chapter = b.chapters[i]
+            let end = if i + 1 < b.chapters.len() { b.chapters[i + 1].frame } else { b.frames() }
+            let duration = timestamp(end - chapter.frame)
+            let selected = current == .Some(i)
+            let ink = if selected { t.accent } else { t.ink }
+            let style = v.style(ui.Style { radius: 8.0,
+                bg: .Some(if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.11) } else { ui.Color.clear() }),
+                hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.15)) })
+            v.row_ix(i, ui.Box { style, pad: ui.Insets.xy(14.0, 14.0), gap: 12.0, align: .Center, min_h: 52.0 }) { mut v =>
+                let jump = Msg.Seek { frame: chapter.frame }
+                v.on_click(jump.clone())
+                v.on_key(.Space, ui.Mods {}, jump.clone())
+                v.on_key(.Enter, ui.Mods {}, jump.clone())
+                v.describe_label("Chapter ${i + 1}, ${chapter.title}, $duration")
+                v.describe_radio(selected)
+                v.text_box("number", "${i + 1}", .Fixed { pt: number_width }, .Hug, v.style(type_style(if selected { ink } else { muted }, 15.0)))
+                v.decorative()
+                v.text_box("name", chapter.title, .Fill, .Hug,
+                    v.style(type_style(ink, 17.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
+                v.decorative()
+                if selected {
+                    v.canvas_static("current", ui.Size.new(18.0, 20.0)) { mut c =>
+                        let bars = [3.0f32, 8.0, 5.0, 2.0]
+                        for j in 0..bars.len() {
+                            let x = 2.0 + j.to_f32() * 4.5
+                            c.line(ui.canvas.Pt.new(x, 10.0 - bars[j]), ui.canvas.Pt.new(x, 10.0 + bars[j]),
+                                ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+                        }
+                    }
+                    v.decorative()
+                }
+                v.text("duration", duration, v.style(type_style(if selected { ink } else { muted }, 15.0, ui.FACE_MEDIUM)))
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, style: ui.Style) {
+    let st = v.style(style)
+    if text.len() > 1024 || v.measure_text(text, style.font) <= width {
+        v.text(name, text, st)
+        return
+    }
+    // Blood's multiline labels align the block rather than individual lines.
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        let next = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && v.measure_text(next, style.font) > width {
+            lines.push(std.mem.take(mut line))
+            line = word.clone()
+        } else { line = move next }
+    }
+    if !line.is_empty() { lines.push(move line) }
+    v.col(name, ui.Box { align: .Center }) { mut v =>
+        v.describe_label(text)
+        for i in 0..lines.len() { v.text("$i", lines[i], st); v.decorative() }
+    }
+}
+
+fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, refresh: bool) {
+    let chapters_visible = !p.changed_recording() && !b.chapters.is_empty()
+    let wide = width >= 740.0 && chapters_visible
+    let gap: f32 = if wide { 64.0 } else { 24.0 }
+    let deck = if wide { (width - gap) / 2.0 } else { std.num.min<f32>(width, 504.0) }
+    let spread = if wide { width } else { deck }
+    // Reserve space for the header, caption, waveform, controls and insets.
+    // In short windows keep playback in reach by omitting the jacket.
+    let below: f32 = if !wide && chapters_visible { 48.0 } else { 0.0 }
+    let room = v.height() - (if b.show_modes() { 476.0 } else { 424.0 }) - below
+    let cover = std.num.min<f32>(room, std.num.min<f32>(336.0, deck * 0.95))
+    v.scroll("listening", ui.Box { h: .Fill, pad: ui.Insets.xy((width - spread) / 2.0, 16.0) }) { mut v =>
+        let layout = ui.Box { gap, w: .Fixed { pt: spread } }
+        let group = if wide { v.open_row("spread", layout) } else { v.open_col("spread", layout) }
+        v.col("recording", ui.Box { w: .Fixed { pt: deck }, align: .Center, gap: 12.0 }) { mut v =>
+            if cover >= 96.0 { detail_cover(mut v, b, t, cover * std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0)) }
+            v.col("caption", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                centered_caption(mut v, deck, "title", b.title, type_style(t.ink, if deck < 340.0 { 25.0 } else { 29.0 }, ui.FACE_USER))
+                v.describe_heading()
+                centered_caption(mut v, deck, "author", b.author, type_style(t.tint(0.72), 16.0))
+                if b.current_chapter() is .Some(i) {
+                    centered_caption(mut v, deck, "chapter", b.chapters[i].title, type_style(t.accent, 16.0, ui.FACE_SEMIBOLD))
+                }
+            }
+            transport(mut v, b, p, t, deck, .Listen, refresh)
+        }
+        if chapters_visible { chapters(mut v, b, t) }
+        v.end(move group)
+    }
+}

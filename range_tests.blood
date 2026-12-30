@@ -1,0 +1,93 @@
+namespace pagehound_desktop
+
+test "only temporary media failures are retried" {
+    for status in [-3i32, 408, 429, 502, 503, 504] { assert transient_range(status) }
+    for status in [-4i32, -1, 200, 400, 401, 403, 404, 412, 416, 426] { assert !transient_range(status) }
+}
+
+// A separate loopback origin accepts only the synthetic edit_sample account.
+// Never pass a session from the normal server to this fixture.
+fn check_range_recovery() needs { std.sys.Env, HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some(port) = std.sys.Env.var("PAGEHOUND_RANGE_PORT") else { return }
+    let number: Option<u64> = try std.num.parse_u64(port)
+    let size: Option<u64> = try std.num.parse_u64(std.sys.Env.var("PAGEHOUND_RANGE_BYTES") ?? "")
+    let .Some(n) = number else { assert false; return }
+    let .Some(bytes) = size else { assert false; return }
+    assert n >= 1024 && n <= 65535
+    for test_case in ["whole", "total", "changed", "short", "duplicate", "cancel", "dropped", "timeout", "offline"] {
+        let s = edit_sample()
+        let c = ui.Cmds.new<Msg>()
+        s.net.origin = "https://localhost:$n"
+        s.stream.silent = true
+        let track = s.books[0].editions[0].tracks[0].clone()
+        track.path = "/v1/files/$test_case/1"
+        track.bytes = bytes
+        track.seconds = 20.0
+        s.books[0].editions[0].tracks = [move track]
+        s.books[0].editions[0].id = test_case.clone()
+        s.books[0].audio = test_case.clone()
+        s.panel = .Details
+        s.listen_book()
+        assert s.stream_event(.Play, mut c)
+        let handle = s.stream.handle
+        assert handle != 0
+        let attempts = if test_case == "timeout" { 2800u64 } else { 750u64 }
+        for _ in 0..attempts {
+            s.stream_step(false)
+            if s.stream.resent && s.stream.request != 0 { assert s.player.reconnecting }
+            if s.player.failed || s.books[0].frame > 0 || (test_case == "cancel" && s.player.reconnecting) { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        if test_case == "cancel" {
+            assert s.player.reconnecting && s.stream.retry_at != 0
+            assert s.stream_event(.Play, mut c)
+            assert !s.player.reconnecting && !s.player.playing && s.stream.retry_at == 0
+            std.time.sleep(std.time.millis(1050))
+            s.stream_step(true)
+            assert s.stream.request == 0 && s.stream.handle == 0
+        } else if test_case == "dropped" || test_case == "timeout" {
+            assert s.stream.handle == handle && s.player.playing && s.books[0].frame > 0
+            assert !s.player.failed && !s.player.reconnecting
+        } else {
+            assert s.player.failed && s.stream.handle == 0 && s.books[0].frame == 0
+            if test_case == "offline" {
+                assert s.player.failure == .Connection && s.stream_event(.Play, mut c)
+                for _ in 0..500 {
+                    s.stream_step(false)
+                    if s.stream.resent && s.stream.request != 0 { assert s.player.reconnecting }
+            if s.player.failed || s.books[0].frame > 0 { break }
+                    std.time.sleep(std.time.millis(10))
+                }
+                assert !s.player.failed && s.books[0].frame > 0
+            } else { assert s.player.failure == .Recording }
+        }
+        s.stop_stream()
+        assert s.net.progress.pending.is_none()
+    }
+}
+
+test "refresh from a changed recording waits for pending writes before leaving the player" {
+    let s = edit_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.panel = .Details
+    s.listen_book()
+    assert !s.can_refresh_library()
+    s.player.failed = true
+    s.player.failure = .Recording
+    s.books[0].frame = RATE
+    s.audio_checkpoint()
+    assert !s.can_refresh_library() && s.account_event(.Reload, mut c)
+    assert s.current == .Some(0) && !s.net.reload
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":1},\"tied\":false}")
+    provide { HTTPS, Media } {
+        assert s.stream_event(.Scrub { kind: .Start, frame: RATE * 7 }, mut c)
+        assert s.stream_event(.Scrub { kind: .Cancel, frame: RATE }, mut c)
+        assert s.stream_event(.Play, mut c)
+        assert !s.player.playing && s.player.drag.is_none() && s.player.changed_recording()
+        assert s.books[0].frame == RATE && s.net.progress.pending.is_none()
+    }
+    assert s.can_refresh_library() && s.account_event(.Reload, mut c)
+    assert s.current.is_none()
+    assert s.books[0].duration == 0
+    assert s.net.job == .Catalog || s.net.reload
+}

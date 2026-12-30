@@ -5,6 +5,7 @@ struct Palette {
     paper: ui.Color
     ink: ui.Color
     accent: ui.Color
+    contrast: bool = false
 }
 
 fn palette(dark: bool) -> Palette {
@@ -17,17 +18,41 @@ fn palette(dark: bool) -> Palette {
     }
 }
 
-fn Palette.tint(t: Palette, amount: f32) -> ui.Color { ui.Color.over_srgb(t.paper, t.ink, amount) }
+fn Palette.tint(t: Palette, amount: f32) -> ui.Color {
+    if t.contrast && amount >= 0.5 { return t.ink }
+    ui.Color.over_srgb(t.paper, t.ink, amount)
+}
+
+fn Palette.primary(t: Palette) -> ui.Color { if t.contrast { t.ink } else { t.accent } }
+
+fn Palette.line(t: Palette, amount: f32) -> ui.Color { if t.contrast { t.ink } else { t.tint(amount) } }
 
 fn type_style(color: ui.Color, pt: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
     ui.Style { color: .Some(color), font: ui.Font { size_pt: pt, face, explicit_face: true } }
 }
 
-priv fn symbol(msg: Msg) -> Option<Glyph> {
+priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
     match msg {
         .Select { mode } => .Some(mode_glyph(mode))
+        .StartAt { source } => .Some(mode_glyph(source))
+        .ManageEdition { value: .Audio } => .Some(.Headphones)
+        .ManageEdition { value: .Ebooks } => .Some(.Book)
+        .Upload => .Some(.Upload)
         .Shelf => .Some(.Library)
-        .Settings { screen } => if screen == .Closed { .Some(.Library) } else { .None }
+        .Show { panel: .Details } => .Some(.Details)
+        .Show { panel: .Marks } | .Edit { task: .AddMark } => .Some(.Bookmark)
+        .Show { panel: .Analysis } => .Some(.Narration)
+        .Show { panel: .Collections } => .Some(.Collections)
+        .Show { panel: .Reading } => .Some(if label == "Contents" { .Contents } else { .TypeSize })
+        .Pick { kind, trigger: _ } => .Some(if kind == .Theme { .Appearance } else { .Style })
+        .Settings { screen } => match screen {
+            .Closed => .Some(.Library)
+            .Appearance => .Some(.Settings)
+            .Jobs => .Some(.Activity)
+            .Defaults => .Some(.Narration)
+            .Profile => .Some(.Author)
+            .Privacy | .Account => .None
+        }
         .Navigate { section } => .Some(section_icon(section))
         _ => .None
     }
@@ -42,14 +67,15 @@ struct ButtonSize {
 }
 
 priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
-    let filter = msg is .FilterBy || msg is .Progress || msg is .Order
-    let compact = (width < 500.0 && (msg is .Navigate || filter)) ||
+    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order
+    let compact = (width < 460.0 && (msg is .ReadAt || msg is .FinishText)) || (width < 500.0 && (msg is .Navigate || msg is .ManageEdition || filter)) ||
         (width < 360.0 && (msg is .Show || msg is .Shelf || msg is .Settings))
-    let star = match msg { .Rate { stars } => stars > 0, _ => false }
     let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
-    let pad: f32 = if star { 0.0 } else if compact { 6.0 }
+    let pad: f32 = if msg is .ManageAccess || msg is .ChangeDestination || msg is .ShareAction || msg is .BackTransfer { 0.0 }
+        else if compact { 6.0 }
+        else if msg is .Pick || msg is .Settings || msg is .Show || msg is .Shelf { 10.0 }
         else if small_bar || msg is .Navigate { 10.0 } else { 14.0 }
-    let size: f32 = if star { 28.0 } else if compact { 14.0 } else { 15.0 }
+    let size: f32 = if compact { 14.0 } else { 15.0 }
     let side: f32 = match msg {
         .Select { mode } => mode_glyph(mode).side()
         .Navigate { section: _ } => 22.0
@@ -67,20 +93,23 @@ fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
 priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
     selection: Option<bool> = .None, words: bool = true) {
     let selected = selection ?? false
-    let filter = msg is .FilterBy || msg is .Progress || msg is .Order
+    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order
     let dims = button_size(v.width(), msg)
-    let star = match msg { .Rate { stars } => stars > 0, _ => false }
+    if msg is .PreviewAction { dims.pad = 0.0 }
+    if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
+    if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut))) { dims.pad = 0.0 }
     let raised = if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper }
-    let bg = if primary { t.accent }
+    let bg = if primary { t.primary() }
         else if selected && filter { ui.Color.mix_srgb(t.paper, t.accent, 0.16) }
         else if selected { raised } else { ui.Color.clear() }
     let fg = if primary { t.paper } else if selected { t.ink }
         else if selection.is_some() { t.tint(0.8) } else { t.accent }
     let base = if primary || selected { bg } else { t.paper }
     let style = v.style(ui.Style {
-        pad: ui.Insets.xy(dims.pad, if star { 0.0 } else { 11.0 }), radius: 8.0, bg: .Some(bg),
+        pad: ui.Insets.xy(dims.pad, 11.0), radius: 8.0, bg: .Some(bg),
         hover_bg: .Some(ui.Color.mix_srgb(base, fg, if selection.is_some() && !selected { 0.16 } else { 0.07 })),
         pressed_bg: .Some(ui.Color.mix_srgb(base, fg, if primary { 0.14 } else { 0.24 })),
+        border_w: if primary { 2.0 } else { 0.0 }, border: .Some(ui.Color.clear()), pressed_border: .Some(t.ink),
         color: .Some(fg), font: dims.font
     })
     let key = match msg {
@@ -89,15 +118,30 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
             .Listen => "mode-listen"
             .Along => "mode-along"
         }
-        .Play => "playback"
-        .ToggleTheme => "appearance"
         .Rate { stars } => "rate-$stars"
+        .UndoMark { item } => "undo-$item"
         .Membership { id } => "member-$id"
+        .ConfirmUpload { action } => "decision-$action"
+        .CancelTransfer => "cancel"
+        .SendFiles => "upload"
+        .ReviewFiles => "review"
+        .Existing { item: _ } => "open-existing"
+        .Scope { value } => "scope-$value"
         .Filters => "toggle-filters"
         .Marker => "marker"
         _ => label.clone()
     }
-    if symbol(msg) is .Some(mark) {
+    if (msg is .ConfirmUpload || msg is .ConfirmShare || msg is .ReviewFiles) &&
+        action_width(mut v, label, msg) > std.num.min<f32>(624.0, v.width() - (if v.width() < 620.0 { 24.0 } else { 96.0 })) {
+        v.row(key, ui.Box { min_h: 44.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0),
+            style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(ui.Color.mix_srgb(base, fg, 0.1)) }) }) { mut v =>
+            activate(mut v, msg, label)
+            v.text_box("label", label, .Fill, .Hug, v.style(ui.Style { font: dims.font, color: .Some(fg) }))
+            v.decorative()
+        }
+        return
+    }
+    if symbol(msg, label) is .Some(mark) {
         // One focus target per action, even when its text disappears on resize.
         v.row(key, ui.Box { w: .Hug, min_w: 44.0, h: .Fixed { pt: 44.0 },
             pad: ui.Insets.xy(dims.pad, 0.0), gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
@@ -115,8 +159,9 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
         }
         return
     }
-    let w: ui.Sizing = if star { .Fixed { pt: 44.0 } } else if filter && v.width() < 500.0 { .Fill } else { .Hug }
+    let w: ui.Sizing = if filter && !(msg is .Scope) && v.width() < 500.0 { .Fill } else { .Hug }
     v.button_box(key, label, w, .Fixed { pt: 44.0 }, style, msg.clone())
+    if msg is .ConfirmUpload { action: _ } { v.on_key(.Enter, ui.Mods {}, msg.clone()) }
     v.on_key(.Space, ui.Mods {}, msg.clone())
     if selection.is_some() { v.describe_radio(selected) }
 }
@@ -143,14 +188,26 @@ fn art(mut v: ui.View<Msg>, id: ui.ImageId, width: f32, height: f32, radius: f32
     }
 }
 
-fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
-    if !b.ebook.is_empty() {
-        glyph(mut v, "epub", .Book, 17.0, color)
-        v.describe_image("Ebook")
+fn Book.private_mode(b: Book, mode: Mode) -> bool {
+    if mode == .Along { return !b.editions.is_empty() && b.private_count() == b.editions.len() }
+    for ed in b.editions {
+        if (ed.kind == "audio") == (mode == .Listen) && ed.visibility == "private" { return true }
     }
-    if !b.audio.is_empty() {
-        glyph(mut v, "audio", .Headphones, 17.0, color)
-        v.describe_image("Audiobook")
+    false
+}
+
+fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
+    for mode in [Mode.Read, .Listen] {
+        if (mode == .Read && b.ebook.is_empty()) || (mode == .Listen && b.audio.is_empty()) { continue }
+        let label = if mode == .Read { "Ebook" } else { "Audiobook" }
+        v.row(label, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            glyph(mut v, "format", if mode == .Read { .Book } else { .Headphones }, 17.0, color)
+            v.describe_image(label)
+            if b.private_mode(mode) {
+                glyph(mut v, "lock", .Lock, 14.0, color)
+                v.describe_image("Private $label")
+            }
+        }
     }
 }
 
@@ -158,10 +215,13 @@ fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette) {
     let muted = t.tint(0.74)
     let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
     v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 12.0, style: target }) { mut v =>
-        v.on_click(.Open { index: i })
-        v.on_key(.Space, ui.Mods {}, .Open { index: i })
+        let visit = Msg.Inspect { index: i, trigger: v.scope_id() }
+        v.on_click(visit.clone())
+        v.on_key(.Space, ui.Mods {}, visit.clone())
+        v.on_key(.Enter, ui.Mods {}, visit)
         v.describe_click_label("Open ${b.title}")
-        art(mut v, b.cover, width - 16.0, (width - 16.0) * 1.5, 6.0)
+        if b.cover.is_none() { detail_cover(mut v, b, t, width - 16.0) }
+        else { art(mut v, b.cover, width - 16.0, (width - 16.0) * 1.5, 6.0) }
         v.col("caption", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, if width < 192.0 { 16.0 } else { 18.0 }, ui.FACE_SEMIBOLD)))
             v.row("author", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -173,65 +233,150 @@ fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette) {
     }
 }
 
+
 fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
     let t = s.colors()
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        draw_page(s, mut v, t)
+        if s.preview is .Some(p) { appearance_dialog(mut v, s, t, p) }
+    }
+}
+
+priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let margin = std.num.max<f32>(if v.width() < 620.0 { 12.0 } else { 48.0 }, (v.width() - 1144.0) / 2.0)
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
-    let back: Msg = if s.settings == .Privacy { .Settings { screen: .Appearance } }
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
+    if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() {
+        v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { screen: .Appearance })
+        if s.net.can_upload() && s.transfer_ready() {
+            v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Upload)
+            v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .Upload)
+        }
+    }
+    let back: Msg = if s.preview.is_some() { .FinishLook { apply: false } }
+        else if s.net.transfer.stage != .Closed { .BackTransfer }
+        else if s.player.speed_menu is .Some(trigger) { .SpeedMenu { trigger } }
+        else if s.settings == .Profile && s.net.personal.confirming { .CancelRevoke }
+        else if s.settings == .Defaults && s.net.personal.leaving.is_some() { .LeaveDefaults { discard: false } }
+        else if s.settings == .Jobs || s.settings == .Defaults || s.settings == .Profile { .Settings { screen: .Appearance } }
+        else if s.settings == .Privacy { .Settings { screen: if s.from_login { .Account } else { .Appearance } } }
         else if s.settings != .Closed { .Settings { screen: .Closed } }
         else if !(s.edit is .None) { .Cancel }
+        else if s.panel == .Analysis && s.net.work.consent.is_some() { .CancelJob }
+        else if s.panel == .Actions && s.net.decisions.draft.is_some() { .CancelAction }
+        else if s.online() && (s.panel == .Reading || (s.panel == .Marks && s.net.from_book)) { .Show { panel: .None } }
+        else if (s.inspecting || s.online()) && s.current.is_some() {
+            if s.panel == .Details { .Shelf } else { .Show { panel: .Details } }
+        }
         else if s.panel != .None { .Show { panel: .None } }
         else if s.current.is_some() { .Shelf }
         else if s.browser.filters { .Filters }
         else if !s.browser.query.is_empty() { .ClearQuery }
         else if !s.browser.group.is_empty() { .Group { id: "" } }
         else if s.browser.section != .Books { .Navigate { section: .Books } }
-        else { .Quit }
-    v.key(.Escape, ui.Mods {}, back)
+        else { .Poll }
+    if !(back is .Poll) { v.key(.Escape, ui.Mods {}, back) }
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
-        let gap: f32 = if width < 340.0 { 8.0 } else { 12.0 }
+        let gap: f32 = if width < 330.0 { 2.0 } else if width < 396.0 { 4.0 } else { 12.0 }
         v.row("masthead", ui.Box { align: .Center, gap,
             pad: ui.Insets.xy(8.0, 16.0) }) { mut v =>
-            art(mut v, s.icon, 44.0, 44.0, 10.0)
-            let appearance = if s.dark { "Light mode" } else { "Dark mode" }
-            // Reserve the logo, outer insets and the gap before the flexible space.
-            let room = width - 44.0 - 16.0 - gap
-            if width >= 490.0 { room -= gap + action_width(mut v, appearance, .ToggleTheme) }
-            if s.current.is_none() || width >= 736.0 {
-                let small = width < 400.0 || (s.current.is_some() && width < 840.0)
-                let brand = type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)
-                room -= gap + v.measure_text("Pagehound", brand.font)
+            let details = s.panel == .Details && s.edit is .None
+            let in_book = s.current.is_some() && !details
+            let quick = s.settings == .Closed
+            let theme = Msg.Pick { kind: .Theme, trigger: v.scope_id().child("Theme") }
+            let style = Msg.Pick { kind: .Style, trigger: v.scope_id().child("Style") }
+            let icons = 2.0 * (44.0 + gap)
+            let labeled = 2.0 * gap + action_width(mut v, "Theme", theme) + action_width(mut v, "Style", style)
+            // Keep both pickers available even at 320pt. A book has its own Library button.
+            let show_logo = !in_book || width >= 412.0
+            let room = width - 16.0
+            if show_logo {
+                art(mut v, s.icon, 44.0, 44.0, 10.0)
+                room -= 44.0 + gap
+            }
+            let small = width < 460.0 || (in_book && width < 840.0)
+            let brand = type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)
+            let wordmark = gap + v.measure_text("Pagehound", brand.font)
+            let minimum = if s.net.transfer.stage != .Closed { 0.0 } else if quick { icons + 44.0 + gap } else { 44.0 + gap }
+            if (in_book && width >= 736.0) || (!in_book && room >= minimum + wordmark) {
+                room -= wordmark
                 v.text("brand", "Pagehound", v.style(brand))
             }
             let library_width = gap + action_width(mut v, "Library", .Shelf)
-            if s.current is .Some(open) {
+            if s.net.transfer.stage != .Closed {
+                v.space()
+                if s.net.account is .Some(a) && width > 540.0 {
+                    let style = type_style(t.tint(0.75), 15.0)
+                    let w = std.num.min<f32>(172.0, v.measure_text(a.username, style.font) + 2.0)
+                    v.text_box("account", a.username, .Fixed { pt: w }, .Hug, v.style(style))
+                }
+            } else if details {
+                v.space()
+                action(mut v, t, "Theme", theme, false, .None, room >= labeled)
+                action(mut v, t, "Style", style, false, .None, room >= labeled)
+            } else if s.current is .Some(open) {
                 let links: Vec<(str, Panel)> = []
-                if s.panel == .None {
+                if s.inspecting || (s.online() && s.panel != .None) { links.push(("Book details", .Details)) }
+                else if s.panel == .None {
                     links.push(("Book details", .Details))
-                    if width >= 536.0 { links.push(("Bookmarks", .Marks)) }
-                    if width >= 800.0 && s.books[open].supports(.Read) { links.push(("Reading", .Reading)) }
+                    links.push(("Bookmarks", .Marks))
+                    if s.books[open].supports(.Read) { links.push((if s.online() { "Contents" } else { "Reading" }, .Reading)) }
                 } else { links.push(("Back to book", .None)) }
                 for (label, panel) in links { room -= gap + action_width(mut v, label, .Show { panel }) }
-                action(mut v, t, "Library", .Shelf, false, .None, room >= library_width)
+                let detail_words = room >= icons + 44.0 + gap
+                if !detail_words {
+                    for (label, panel) in links {
+                        if panel != .None {
+                            room += action_width(mut v, label, .Show { panel }) - 44.0
+                        }
+                    }
+                }
+                let words = room >= labeled + library_width
+                action(mut v, t, "Library", .Shelf, false, .None, room >= icons + library_width)
                 v.space()
-                for (label, panel) in links { action(mut v, t, label, .Show { panel }) }
+                for (label, panel) in links { action(mut v, t, label, .Show { panel }, false, .None, panel == .None || detail_words) }
+                action(mut v, t, "Theme", theme, false, .None, words)
+                action(mut v, t, "Style", style, false, .None, words)
             } else {
                 v.space()
-                if s.settings == .Closed {
-                    if width >= 700.0 { search_box(mut v, s, t, std.num.min<f32>(410.0, width - 515.0)) }
-                    action(mut v, t, "Settings", .Settings { screen: .Appearance })
+                if quick {
+                    let settings = Msg.Settings { screen: .Appearance }
+                    let needed = gap + action_width(mut v, "Settings", settings)
+                    let search = width >= 700.0
+                    let reserve: f32 = if search { 176.0 + gap } else { 0.0 }
+                    let words = room >= needed + labeled + reserve
+                    let show_settings = width >= 400.0 && room >= needed + icons + reserve
+                    let buttons = (if words { labeled } else { icons }) + (if show_settings { needed } else { gap + 44.0 })
+                    if search { search_box(mut v, s, t, std.num.min<f32>(410.0, room - buttons - gap)) }
+                    action(mut v, t, "Theme", theme, false, .None, words)
+                    action(mut v, t, "Style", style, false, .None, words)
+                    action(mut v, t, "Settings", settings, false, .None, show_settings)
+                } else if s.settings == .Account {
+                    if !s.net.loading() { action(mut v, t, "Sample library", .Settings { screen: .Closed }, false, .None, room >= library_width + 70.0) }
                 } else { action(mut v, t, "Library", .Settings { screen: .Closed }, false, .None, room >= library_width) }
             }
-            if width >= 490.0 {
-                action(mut v, t, appearance, .ToggleTheme)
-            }
         }
-        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.tint(0.14)) }) })
-        if s.current is .Some(i) {
-            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options) }
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+        if s.online() && !s.net.work.problem.is_empty() { work_notice(mut v, s, t) }
+        if s.online() && !s.net.collections.problem.is_empty() { collection_notice(mut v, s.net.collections, t) }
+        if s.online() && !s.net.edits.problem.is_empty() { edit_notice(mut v, s.net.edits, t) }
+        if s.online() && !s.net.progress.problem.is_empty() { progress_notice(mut v, s.net.progress, t) }
+        if s.online() && !s.net.notice.is_empty() && !s.net.loading() { account_notice(mut v, s.net, t) }
+        if s.online() && s.net.transfer.stage != .Closed {
+            transfer_page(mut v, s, t, width)
+        } else if s.current is .Some(i) {
+            if s.panel == .None { opened(mut v, s.books[i], s.mode, s.player, t, width, s.options, s.can_refresh_library(), s.flow, s.can_queue_text(s.books[i]) && s.net.progress.problem.is_empty()) }
+            else if s.panel == .Details && s.edit is .None { book_details(mut v, s, s.books[i], t, width) }
             else { book_panel(mut v, s, s.books[i], t, width) }
+        } else if s.online() && (s.settings == .Profile || s.settings == .Defaults) {
+            personal_screen(mut v, s, t, width)
+        } else if s.online() && s.settings == .Jobs {
+            jobs_page(mut v, s, t, width)
+        } else if s.settings == .Account {
+            sign_in(mut v, s.net, t, width)
         } else if s.settings != .Closed {
             preferences(mut v, s, t, width)
         } else {

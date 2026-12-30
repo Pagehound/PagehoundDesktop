@@ -1,0 +1,173 @@
+namespace pagehound_desktop
+
+fn ListPlan.identify(mut p: ListPlan) -> bool needs { std.sys.Random } {
+    if !p.op.id.is_empty() { return true }
+    if p.op.action == "create" {
+        let .Ok(key) = try std.Uuid.v4() else { return false }
+        p.op.item = key.text()
+    }
+    if !p.next_member.is_empty() {
+        let .Ok(next) = try std.Uuid.v4() else { return false }
+        p.next_id = next.text()
+    }
+    let .Ok(key) = try std.Uuid.v4() else { return false }
+    p.op.id = key.text()
+    true
+}
+
+fn ListPlan.explain(p: ListPlan, books: Vec<Book>) -> str {
+    let item = if p.op.member.is_empty() { p.next_member.clone() } else { p.op.member.clone() }
+    let title = "this book"
+    if !item.is_empty() {
+        for b in books {
+            let .Some(j) = b.edition_index(item) else { continue }
+            let format = if b.editions[j].kind == "audio" { "audiobook" } else { "ebook" }
+            title = "“${b.editions[j].title}” ($format)"
+            if p.op.action == "remove" && !p.next_member.is_empty() {
+                if b.is_member(p.next_member) { title = "both editions of “${b.title}”" }
+                else {
+                    for other in books {
+                        let .Some(k) = other.edition_index(p.next_member) else { continue }
+                        let kind = if other.editions[k].kind == "audio" { "audiobook" } else { "ebook" }
+                        title = "$title and “${other.editions[k].title}” ($kind)"
+                        break
+                    }
+                }
+            }
+            break
+        }
+    }
+    if p.first == "create" { return "Created “${p.label}”. Couldn’t confirm adding $title." }
+    if p.first == "remove" { return "One edition removed from “${p.label}”. Couldn’t confirm removing $title." }
+    if p.op.action == "create" && !item.is_empty() { return "Couldn’t confirm creating “${p.label}” and adding $title." }
+    match p.op.action {
+        "delete" => "Couldn’t confirm deletion of “${p.label}”."
+        "create" => "Couldn’t confirm creation of “${p.label}”."
+        "rename" => "Couldn’t confirm the rename to “${p.label}”."
+        "remove" => "Couldn’t confirm removing $title from “${p.label}”."
+        _ => "Couldn’t confirm adding $title to “${p.label}”."
+    }
+}
+
+fn State.restore_collection(mut s: State, path: str, data: str) {
+    s.net.collections.path = path.clone()
+    s.net.collections.stored = data.clone()
+    if !data.is_empty() {
+        s.net.collections.refresh = false
+        s.net.collections.dirty = false
+        s.net.collections.pending = .None
+        if (try std.json.decode<ListPlan>(data)) is .Ok(p) && p.valid(s) && std.json.encode(p) == data {
+            s.net.collections.problem = p.explain(s.books)
+            s.net.collections.pending = .Some(move p)
+        } else {
+            s.net.collections.problem = "The saved collection change no longer matches your library."
+        }
+        return
+    }
+}
+
+fn State.prepare_collections(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !s.online() || !s.net.catalog_ready || !s.net.collections.problem.is_empty() { return }
+    let failed = "Can’t save collection changes. Check disk space and close other Pagehound windows."
+    if s.net.collections.path.is_empty() {
+        if s.net.progress.path.is_empty() {
+            if s.net.collections.dirty { s.net.collections.problem = failed; s.net.collections.unavailable = true }
+            return
+        }
+        let path = "${s.net.progress.path}.collection"
+        let .Some(data) = stored_commit(path) else {
+            s.net.collections = ListSync { unavailable: true, problem: "Can’t read the pending collection change." }
+            return
+        }
+        s.restore_collection(path, data)
+    }
+    if !s.net.collections.dirty { return }
+    let data = ""
+    if s.net.collections.pending.clone() is .Some(p) {
+        if !p.identify() { s.net.collections.problem = failed; return }
+        if !p.valid(s) {
+            s.net.collections.pending = .None
+            s.net.collections.problem = "This collection change no longer matches your library."
+            return
+        }
+        data = std.json.encode(p)
+        s.net.collections.pending = .Some(move p)
+    }
+    if !store_record(s.net.collections.path, s.net.collections.stored, data) {
+        s.net.collections.unavailable = true
+        s.net.collections.problem = failed
+        return
+    }
+    s.net.collections.stored = move data
+    s.net.collections.dirty = false
+}
+
+fn State.refresh_collections(mut s: State, code: i32, data: str) {
+    s.net.collections.problem = "Couldn’t refresh collections."
+    if code == 403 || code == 401 { s.disconnect("Library access changed. Sign in again."); return }
+    if code != 200 { return }
+    let .Ok(server) = try std.json.decode<ServerId>(data) else { return }
+    let .Ok(account) = try std.json.decode<Account>(data) else { return }
+    if s.net.server != .Some(server) || !(s.net.account is .Some(old) && old.userId == account.userId) ||
+        !s.net.grants(account, data) {
+        s.disconnect("Library access changed. Sign in again.")
+        return
+    }
+    if s.net.account != .Some(account.clone()) {
+        s.clear_remote()
+        s.net.account = .Some(move account)
+        s.net.restarted = false
+        s.restart_snapshot()
+        return
+    }
+    let .Ok(page) = try std.json.decode<Catalog>(data) else { return }
+    let .Some(lists) = move page.collections else { return }
+    if page.snapshot.is_empty() || !page.removed.is_empty() { return }
+    let seen = std.Set.new<str>()
+    for c in lists { if !safe_item(c.id) || !seen.insert(c.id.clone()) { return } }
+    s.lists = move lists
+    s.net.collections.refresh = false
+    s.net.collections.problem = ""
+    if s.browser.section == .Collections {
+        if !s.browser.group.is_empty() && s.list_index(s.browser.group).is_none() {
+            s.browser.group = ""
+            s.browser.order = .Default
+        }
+        s.browser.offset = 0
+    }
+    s.queue_covers()
+}
+
+fn State.collection_result(mut s: State, job: Job, code: i32, data: str) {
+    if code == 426 {
+        s.net.collections.pending = .None
+        s.net.collections.dirty = job == .SaveCollection
+        s.net.collections.refresh = false
+        s.net.reauthenticate = true
+        return
+    }
+    if job == .RefreshLists { s.refresh_collections(code, data); return }
+    let .Some(p) = s.net.collections.pending.clone() else { return }
+    if code == 200 && (try std.json.decode<BookReceipt>(data)) is .Ok(r) && r.revision > p.op.base {
+        if !p.next_member.is_empty() {
+            let op = ListChange { id: p.next_id.clone(), item: p.op.item.clone(), generation: p.op.generation.clone(),
+                action: if p.op.action == "create" { "add" } else { "remove" }, base: r.revision, member: p.next_member.clone() }
+            s.net.collections.enqueue(ListPlan { op: move op, first: p.op.action.clone(), label: p.label.clone() })
+            return
+        }
+    } else if code == 400 || code == 403 || code == 404 || code == 409 || code == 410 || code == 422 {
+        s.net.notice = if p.first == "create" { "Collection created. The book couldn’t be added." }
+            else if p.first == "remove" { "Only one edition was removed." }
+            else if code == 403 || code == 404 { "The book or collection is no longer available to you." }
+            else if p.op.action == "create" || p.op.action == "rename" { "That name is taken or the collection changed." }
+            else { "The collection changed on the server." }
+    } else {
+        s.net.collections.problem = p.explain(s.books)
+        return
+    }
+    // The server orders memberships and may return a historical receipt.
+    // Read only collections from page one, preserving the open book and place.
+    s.net.collections.pending = .None
+    s.net.collections.dirty = true
+    s.net.collections.refresh = true
+}

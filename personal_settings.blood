@@ -1,0 +1,151 @@
+namespace pagehound_desktop
+
+// Account settings use a different revision from /reading. Keep the revision
+// bound to the exact form the reader saw, separate from access grants.
+@derive(Eq)
+struct Defaults {
+    follow: str = "ask"
+    highlight: bool = false
+    mark_read: bool = false
+}
+
+@derive(std.Json)
+struct SettingField { key: str, kind: str, value: str }
+
+@derive(std.Json)
+struct SessionList { sessions: str = "" }
+
+@derive(std.Json)
+struct SettingAction {
+    id: str
+    fields: Vec<SettingField> = []
+    values: SessionList = SessionList {}
+    destructive: bool = false
+    confirmation: str = ""
+}
+
+@derive(std.Json)
+struct SettingSection {
+    title: str
+    detail: str = ""
+    actions: Vec<SettingAction>
+}
+
+@derive(std.Json)
+struct SettingResponse {
+    revision: str = ""
+    changed: bool
+    sections: Vec<SettingSection>
+}
+
+@derive(std.Json)
+struct PreferenceValues { follow: str, highlight: str, markRead: str }
+
+@derive(std.Json)
+struct SetDefaults { area: str = "settings", action: str = "preferences", revision: str, values: PreferenceValues }
+
+@derive(std.Json)
+struct RevokeOthers { area: str = "settings", action: str = "revoke", revision: str, values: SessionList }
+
+struct PersonalPage {
+    revision: str
+    saved: Defaults
+    managed: bool = false
+    totals: Vec<SettingSection> = []
+    others: str = ""
+    sessions: str = ""
+    prompt: str = ""
+}
+
+@derive(Copy, Eq)
+enum PersonalTask { Idle, Load, Save, Revoke, CheckSave, CheckRevoke }
+
+struct PersonalSettings {
+    task: PersonalTask = .Idle
+    page: Option<PersonalPage> = .None
+    draft: Defaults = Defaults {}
+    compare: bool = false
+    confirming: bool = false
+    leaving: Option<Settings> = .None
+    problem: str = ""
+    sessions_notice: str = ""
+    retry: PersonalTask = .Idle
+    conflict: bool = false
+}
+
+fn valid_switch(mode: str) -> bool { mode == "ask" || mode == "together" || mode == "apart" }
+
+fn read_defaults(data: str) -> Option<ReaderPreferences> {
+    let .Ok(p) = try std.json.decode<ReaderPreferences>(data) else { return .None }
+    if !valid_switch(p.follow) || !valid_token(p.revision) { return .None }
+    .Some(move p)
+}
+
+fn PersonalSettings.changed(q: PersonalSettings) -> bool {
+    q.page is .Some(page) && page.saved != q.draft
+}
+
+fn personal_page(data: str, manage: bool) -> Option<PersonalPage> {
+    if !manage {
+        let .Some(p) = read_defaults(data) else { return .None }
+        return .Some(PersonalPage { revision: p.revision.clone(), saved: Defaults { follow: p.follow.clone(), highlight: p.highlight } })
+    }
+    let .Ok(r) = try std.json.decode<SettingResponse>(data) else { return .None }
+    if r.changed || !valid_token(r.revision) || r.sections.len() > 4096 { return .None }
+    let page = PersonalPage { revision: r.revision.clone(), saved: Defaults {}, managed: true }
+    let found = false
+    for section in r.sections {
+        if section.actions.is_empty() && !section.title.is_empty() && !section.detail.is_empty() {
+            page.totals.push(section.clone())
+        }
+        for a in section.actions {
+            if a.id == "revoke" {
+                if !a.destructive || !valid_token(a.values.sessions) || !page.sessions.is_empty() ||
+                    a.confirmation.trim().is_empty() || section.title.trim().is_empty() || !a.fields.is_empty() { return .None }
+                page.others = section.title.clone()
+                page.sessions = a.values.sessions.clone()
+                page.prompt = a.confirmation.clone()
+            }
+            if a.id != "preferences" { continue }
+            if found || a.destructive || a.fields.len() != 3 || !a.confirmation.is_empty() { return .None }
+            let keys = std.Set.new<str>()
+            for f in a.fields {
+                if !keys.insert(f.key.clone()) { return .None }
+                if f.key == "follow" && f.kind == "choice" && valid_switch(f.value) { page.saved.follow = f.value.clone() }
+                else if f.kind == "toggle" && (f.value == "1" || f.value == "0") {
+                    if f.key == "highlight" { page.saved.highlight = f.value == "1" }
+                    else if f.key == "markRead" { page.saved.mark_read = f.value == "1" }
+                    else { return .None }
+                } else { return .None }
+            }
+            found = true
+        }
+    }
+    if !found { return .None }
+    .Some(move page)
+}
+
+fn PersonalSettings.request(q: PersonalSettings, token: str, managed: bool) -> Option<Request> {
+    if q.task == .Idle { return .None }
+    let req = Request { method: 1, path: "/v1/manage", body: "{\"area\":\"settings\"}", token: token.clone() }
+    if q.task == .Revoke || q.task == .Save {
+        let .Some(page) = q.page else { return .None }
+        if page.managed != managed || q.compare || !q.problem.is_empty() { return .None }
+        if q.task == .Revoke {
+            if !managed || !q.confirming || page.sessions.is_empty() { return .None }
+            req.body = std.json.encode(RevokeOthers { revision: page.revision.clone(),
+                values: SessionList { sessions: page.sessions.clone() } })
+        } else if !q.changed() || !valid_switch(q.draft.follow) { return .None }
+        else if managed {
+            req.body = std.json.encode(SetDefaults { revision: page.revision.clone(),
+                values: PreferenceValues { follow: q.draft.follow.clone(), highlight: if q.draft.highlight { "1" } else { "0" },
+                    markRead: if q.draft.mark_read { "1" } else { "0" } } })
+        } else {
+            req.method = 2
+            req.path = "/v1/reading"
+            req.body = std.json.encode(ReaderPreferences { follow: q.draft.follow.clone(),
+                highlight: q.draft.highlight, revision: page.revision.clone() })
+        }
+    } else if !managed { return .Some(Request { path: "/v1/reading", token: token.clone() }) }
+    .Some(move req)
+}

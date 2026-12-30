@@ -1,0 +1,284 @@
+namespace pagehound_desktop
+
+// Distinguish a reader's deliberate choice from the stream of ordinary
+// observations. A decision owns the same place queue, never the later slot.
+@derive(std.Json)
+struct PlaceIntent {
+    verb: str
+    ebook: bool = false
+    held: str = ""
+    heldRevision: u64 = 0
+    previousRevision: u64 = 0
+    reset: bool = false
+    expected: Option<Place> = .None
+    companion: Option<Place> = .None
+}
+
+@derive(std.Json)
+struct ResetAnchor { generation: str, reset: bool = true }
+
+@derive(std.Json)
+struct DecisionFields {
+    action: str = ""
+    held: str = ""
+    heldRevision: u64 = 0
+    previousRevision: u64 = 0
+    choice: str = ""
+}
+
+struct Decisions {
+    edition: Filter = .All
+    submitted: bool = false
+    minimum: u64 = 0
+    other_minimum: u64 = 0
+    draft: Option<Pending> = .None
+    undo: Option<Pending> = .None
+    checking: str = ""
+    first: Option<Edition> = .None
+    message: str = ""
+    failed: bool = false
+    committed: bool = false
+}
+
+fn Pending.wire(p: Pending) -> str {
+    let direct = p.direct && p.request.direct_place()
+    let .Some(intent) = p.intent else { return if direct { p.request.direct_json() } else { p.request.wire() } }
+    if p.request.kind == "progress" { return progress_wire(p.request, intent) }
+    let fields = DecisionFields { held: intent.held.clone(), heldRevision: intent.heldRevision,
+        previousRevision: intent.previousRevision }
+    if intent.verb == "finishBoth" { fields.action = "finish" }
+    if intent.verb == "resetBoth" { fields.action = "reset" }
+    if intent.verb == "restore" || intent.verb == "undo" { fields.action = intent.verb.clone() }
+    if intent.verb == "keep" || intent.verb == "accept" { fields.choice = intent.verb.clone() }
+    // Encode both typed objects separately. Ordinary place bytes, including
+    // requests journaled before this field existed, must never change.
+    let body = if direct { p.request.direct_json() } else { std.json.encode(p.request) }
+    if intent.reset {
+        let anchor = std.json.encode(ResetAnchor { generation: p.request.generation.clone() })
+        body = body.replace("\"anchor\":null", "\"anchor\":$anchor")
+    }
+    let extra = std.json.encode(fields)
+    "${body[0..body.len()-1]},${extra[1..extra.len()]}"
+}
+
+fn Book.on_hold(b: Book) -> bool {
+    for ed in b.editions {
+        if ed.migrationHeld || ed.listeningHeld || !ed.held.is_empty() { return true }
+    }
+    false
+}
+
+fn Edition.saved(ed: Edition) -> Place { ed.place ?? Place { spine: .Some(0) } }
+
+fn Edition.length_seconds(ed: Edition) -> f64 {
+    let total: f64 = 0.0
+    for track in ed.tracks {
+        if !std.f64.is_finite(track.seconds) || track.seconds <= 0.0 { return 0.0 }
+        total += track.seconds
+    }
+    if total > 31536000.0 { return 0.0 }
+    total
+}
+
+fn State.action_draft(s: State, i: u64, item: str, verb: str) -> Option<Pending> {
+    let .Some(user) = s.net.account else { return .None }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(item) else { return .None }
+    let ed = b.editions[j]
+    let .Some(identity) = b.change("follow", j) else { return .None }
+    let audio = ed.kind == "audio"
+    let held = verb == "keep" || verb == "accept"
+    let both = both_editions(verb)
+    let reset = verb == "reset" || verb == "resetBoth"
+    let finish = verb == "finish" || verb == "finishBoth"
+    if !held && !both && !reset && !finish && verb != "unfinished" && verb != "restore" && verb != "undo" { return .None }
+    if (!audio || both) && !user.download { return .None }
+    if both && (!audio || ed.pair.is_none()) { return .None }
+    if (both || verb == "restore" || verb == "undo") && b.on_hold() { return .None }
+    let old = ed.saved()
+    let op = PlaceChange { item: item.clone(), generation: ed.generation.clone(), base: old.revision,
+        pairRevision: ed.pairRevision, followRevision: ed.followRevision, otherGeneration: identity.otherGeneration.clone() }
+    let other = Place {}
+    if ed.pair is .Some(id) {
+        let .Some(k) = b.edition_index(id) else { return .None }
+        other = b.editions[k].saved()
+        op.otherBase = other.revision
+    }
+    let intent = PlaceIntent { verb: verb.clone(), reset }
+    if !progress_action(verb).is_empty() {
+        if !b.progress_support(j, user.progressActionsV1) { return .None }
+        if user.progressActionsV1 {
+            if b.on_hold() || (!old.needs_action(verb) && (!both || !other.needs_action(verb))) { return .None }
+            op.kind = "progress"
+            intent.ebook = !audio
+            intent.expected = .Some(move old)
+            if both { intent.companion = .Some(move other) }
+            return .Some(Pending { request: move op, intent: .Some(move intent) })
+        }
+        if verb == "unfinishedBoth" { return .None }
+    }
+    if held {
+        if !audio || ed.held.is_empty() { return .None }
+        let candidate = ed.held[0]
+        if !safe_item(candidate.id) || !std.f64.is_finite(candidate.seconds) || candidate.seconds < 0.0 ||
+            (verb == "accept" && (ed.length_seconds() == 0.0 || candidate.seconds > ed.length_seconds() + 1.0)) { return .None }
+        op.kind = "resolve"
+        intent.held = candidate.id.clone()
+        intent.heldRevision = candidate.revision
+        let duration = ed.length_seconds()
+        let at = std.num.min(candidate.seconds, duration)
+        let end = at >= duration || (duration > 15.0 && duration - at <= 10.0)
+        intent.expected = if verb == "keep" { .Some(old.clone()) }
+            else { .Some(Place { seconds: at, spine: .Some(0), finished: end }) }
+    } else if verb == "restore" {
+        let .Some(previous) = ed.previous else { return .None }
+        if ed.pair.is_none() { return .None }
+        intent.previousRevision = previous.place.revision
+        intent.expected = .Some(previous.place.clone())
+        intent.companion = previous.otherPlace.clone()
+        if user.download && ed.mapId is .Some(map) && safe_item(map) { op.mapId = map.clone() }
+    } else if verb == "undo" {
+        let .Some(undo) = s.net.decisions.undo else { return .None }
+        let saved = undo.request
+        if saved.item != item || saved.generation != op.generation || saved.otherGeneration != op.otherGeneration ||
+            saved.base != op.base || saved.otherBase != op.otherBase || saved.pairRevision != op.pairRevision ||
+            saved.followRevision != op.followRevision { return .None }
+        return .Some(undo.clone())
+    } else {
+        if (reset && old.revision == 0 && (!both || other.revision == 0)) ||
+            (finish && old.finished && (!both || other.finished)) || (verb == "unfinished" && !old.finished) { return .None }
+        op.finished = finish
+        if !reset {
+            if audio {
+                let total = ed.length_seconds()
+                if total <= 0.0 { return .None }
+                op.seconds = if finish { total } else { old.seconds }
+                if finish && !both && ed.pair.is_some() && !b.on_hold() && ed.mapId is .Some(id) && safe_item(id) { op.mapId = id.clone() }
+            } else {
+                let .Some(spine) = old.spine else { return .None }
+                if spine >= 50000 || old.paragraph > 100000 { return .None }
+                op.spine = spine
+                op.paragraph = old.paragraph
+                op.anchor = old.word_anchor(ed.generation)
+            }
+        }
+    }
+    .Some(Pending { request: move op, intent: .Some(move intent) })
+}
+
+fn Place.word_anchor(place: Place, generation: str) -> Option<WordAnchor> {
+    if place.anchor is .Some(a) && a.version == 1 && a.word is .Some(word) && word < 800000 {
+        return .Some(WordAnchor { generation: generation.clone(), word })
+    }
+    .None
+}
+
+fn valid_decision(books: Vec<Book>, pending: Pending, intent: PlaceIntent) -> bool {
+    let op = pending.request
+    if op.consent || pending.later.is_some() || op.spine >= 50000 || op.paragraph > 100000 ||
+        op.seconds > 31536000.0 || (intent.reset && op.anchor.is_some()) { return false }
+    if op.anchor is .Some(a) && (a.generation != op.generation || a.version != 1 || a.word >= 800000) { return false }
+    if !op.mapId.is_empty() && !safe_item(op.mapId) { return false }
+    let verb = intent.verb
+    for b in books {
+        let .Some(j) = b.edition_index(op.item) else { continue }
+        let ed = b.editions[j]
+        let .Some(pair) = b.change("follow", j) else { return false }
+        if pair.generation != op.generation || pair.otherGeneration != op.otherGeneration ||
+            ed.pairRevision != op.pairRevision { return false }
+        if op.kind == "progress" { return b.valid_progress(j, pending, intent) }
+        if ed.followRevision != op.followRevision { return false }
+        let audio = ed.kind == "audio"
+        if op.kind == "resolve" {
+            return audio && (verb == "accept" || verb == "keep") && safe_item(intent.held) &&
+                intent.expected.is_some() && !intent.reset && op.mapId.is_empty() && intent.companion.is_none()
+        }
+        if op.kind != "place" || !intent.held.is_empty() || (!audio && op.seconds != 0.0) ||
+            (audio && op.seconds > ed.length_seconds() + 0.001) { return false }
+        if (verb == "finishBoth" || verb == "resetBoth") && (!audio || ed.pair.is_none()) { return false }
+        if verb == "restore" { return ed.pair.is_some() && intent.expected.is_some() && !intent.reset }
+        if intent.expected.is_some() || (intent.companion.is_some() && verb != "undo") { return false }
+        if !op.mapId.is_empty() && (!audio || verb != "finish") { return false }
+        if verb == "finish" || verb == "finishBoth" { return op.finished && !intent.reset }
+        if verb == "reset" || verb == "resetBoth" {
+            return !op.finished && intent.reset && op.seconds == 0.0 && op.spine == 0 && op.paragraph == 0
+        }
+        return verb == "undo" || (verb == "unfinished" && !op.finished && !intent.reset)
+    }
+    false
+}
+
+fn Connection.action_pending(c: Connection) -> bool {
+    if c.progress.pending is .Some(p) { return p.intent.is_some() }
+    false
+}
+
+fn Connection.busy_book(c: Connection, b: Book) -> bool {
+    if c.progress.pending is .Some(p) && p.intent.is_some() && b.edition_index(p.request.item).is_some() { return true }
+    b.check_places || (!c.decisions.checking.is_empty() && b.edition_index(c.decisions.checking).is_some())
+}
+
+fn State.edition_choice(s: State, b: Book, can_both: bool) -> Filter {
+    let selected = s.net.decisions.edition
+    if b.ebook.is_empty() { return .Audio }
+    if b.audio.is_empty() { return .Ebooks }
+    if selected == .Both && can_both { return .Both }
+    if selected == .Audio || selected == .Ebooks { return selected }
+    if b.resume != .Read || s.net.account is .Some(user) && !user.download { .Audio } else { .Ebooks }
+}
+
+fn State.decision_event(mut s: State, msg: Msg) -> bool {
+    let .Some(i) = s.current else { return false }
+    if msg is .MoreOptions {
+        if (s.panel != .Details && s.panel != .Actions) || s.net.opening() || s.net.handoff.choice.is_some() ||
+            !s.net.edits.free() || s.net.action_pending() || !s.net.progress.problem.is_empty() ||
+            (!s.net.decisions.checking.is_empty() && !s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_none()) { return true }
+        s.panel = .Actions
+        if s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_some() {
+            s.net.decisions.failed = false
+            s.net.decisions.message = ""
+        } else if s.net.decisions.checking.is_empty() || s.net.decisions.failed {
+            let undo = std.mem.replace(mut s.net.decisions.undo, .None)
+            s.net.decisions = Decisions { checking: s.books[i].id(), undo: move undo }
+        }
+        return true
+    }
+    if msg is .Shelf || msg is .ByAuthor || msg is .Show {
+        s.net.decisions.draft = .None
+        if !(msg is .Show) { s.net.decisions.undo = .None; s.net.decisions.submitted = false }
+        return false
+    }
+    if s.panel != .Actions { return false }
+    if msg is .ManageEdition { value } {
+        if s.net.decisions.draft.is_none() && s.net.decisions.checking.is_empty() && s.net.progress.pending.is_none() &&
+            (value == .Ebooks || value == .Audio || value == .Both) {
+            s.net.decisions.edition = value
+        }
+        return true
+    }
+    if msg is .CancelAction { s.net.decisions.draft = .None; return true }
+    if !(msg is .PreviewAction || msg is .ConfirmAction) { return false }
+    if !s.can_follow() || !s.net.decisions.checking.is_empty() || s.net.decisions.failed { return true }
+    if msg is .PreviewAction { item, verb } {
+        if s.net.decisions.draft.is_some() { return true }
+        let .Some(p) = s.action_draft(i, item, verb) else { return true }
+        if p.request.kind == "progress" {
+            let scope: Filter = if both_editions(verb) { .Both } else if item == s.books[i].audio { .Audio } else { .Ebooks }
+            if scope != s.edition_choice(s.books[i], true) { return true }
+            // The saved status can change the suggested resume mode. Keep
+            // the edition the reader actually chose selected after refresh.
+            s.net.decisions.edition = scope
+        }
+        let immediate = p.request.kind == "progress" && progress_action(verb) != "reset"
+        s.net.decisions.draft = .Some(move p)
+        if !immediate { return true }
+    }
+    if s.net.decisions.draft is .Some(draft) && draft.intent is .Some(intent) {
+        let .Some(current) = s.action_draft(i, draft.request.item, intent.verb) else { return true }
+        if std.json.encode(current) != std.json.encode(draft) { return true }
+        s.net.decisions = Decisions { submitted: true, edition: s.net.decisions.edition }
+        s.net.progress.pending = .Some(move current)
+        s.net.progress.dirty = true
+    }
+    true
+}

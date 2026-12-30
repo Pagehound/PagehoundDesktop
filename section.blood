@@ -1,0 +1,80 @@
+namespace pagehound_desktop
+
+@derive(std.Json, Copy, Eq)
+struct Position { spine: u64, paragraph: u64 }
+
+fn find_position(rows: Vec<Position>, p: Place, sections: u64 = 0) -> Option<u64> {
+    let .Some(spine) = p.spine else { return .None }
+    for i in 0..rows.len() {
+        if rows[i].spine == spine && rows[i].paragraph == p.paragraph { return .Some(i) }
+    }
+    // Mobile saves (section, 0) for image-only sections, including the
+    // cover. Show nearby text without writing the substituted location.
+    if p.paragraph == 0 && spine < sections && !rows.is_empty() {
+        for i in 0..rows.len() { if rows[i].spine > spine { return .Some(i) } }
+        return .Some(rows.len() - 1)
+    }
+    .None
+}
+
+priv fn flush_text(mut rows: Vec<str>, mut line: str) {
+    let clean = ""
+    let space = false
+    for ch in line.chars() {
+        if std.text.is_whitespace(ch) { space = !clean.is_empty(); continue }
+        if space { clean.push(" "); space = false }
+        std.text.push_char(mut clean, ch)
+    }
+    if !clean.is_empty() { rows.push(move clean) }
+    line.clear()
+}
+
+// Coordinates use the server's media.rs chapter() and Mobile reader.go
+// paragraphs() boundaries. A section with no visible lines still occupies a spine slot.
+fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
+    let scanner = xml.Scanner.new()
+    scanner.try_push(data)?
+    scanner.finish()
+    let rows: Vec<str> = []
+    let line = ""
+    let stack: Vec<str> = []
+    let body: u64 = 0
+    let hidden: u64 = 0
+    for _ in 0..125000 {
+        let .Token { token } = scanner.next()? else { return .None }
+        let buf = scanner.buffer()
+        if token.kind == .Declaration && (token.content(buf).to_str() ?? "").contains("[") { return .None }
+        if token.kind == .Text || token.kind == .Cdata {
+            if body != 0 && hidden == 0 {
+                let .Ok(text) = try token.content(buf).to_str() else { return .None }
+                line.push(if token.kind == .Text { html.decode_entities(text) } else { text.clone() })
+            }
+            continue
+        }
+        if token.kind != .StartTag && token.kind != .EndTag && token.kind != .EmptyTag { continue }
+        let tag = token.local(buf).to_str() ?? ""
+        if body == 0 && (tag == "meta" || tag == "link") { continue }
+        if token.kind != .EndTag {
+            if stack.len() >= 80 || tag.is_empty() { return .None }
+            stack.push(tag.clone())
+            if tag == "body" && body == 0 { body = stack.len() }
+            if body != 0 && hidden == 0 && (token.attr(buf, "hidden").is_some() ||
+                (tag == "script" || tag == "style" || tag == "svg" || tag == "math" || tag == "template" || tag == "iframe" || tag == "object" || tag == "form" || tag == "audio" || tag == "video" || tag == "noscript")) {
+                hidden = stack.len()
+            }
+        }
+        if body != 0 && hidden == 0 && (tag == "p" || tag == "div" || tag == "br" || tag == "li" || tag == "section" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "blockquote" || tag == "tr" || tag == "hr") {
+            flush_text(mut rows, mut line)
+        }
+        if token.kind != .StartTag {
+            let depth = stack.len()
+            if (stack.pop() ?? "") != tag { return .None }
+            if depth == hidden { hidden = 0 }
+            if depth == body {
+                flush_text(mut rows, mut line)
+                return .Some(move rows)
+            }
+        }
+    }
+    .None
+}

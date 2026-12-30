@@ -1,0 +1,303 @@
+namespace pagehound_desktop
+
+// Keep a single immutable operation in flight. A later observation, including
+// a rewind, supersedes only an unsent position. A pending natural finish
+// must reach the server before the first position of the next playback.
+@derive(std.Json)
+struct WordAnchor { generation: str, version: u64 = 1, word: u64 }
+
+@derive(std.Json)
+struct PlaceChange {
+    id: str = ""
+    kind: str = "place"
+    item: str
+    generation: str
+    base: u64
+    pairRevision: u64
+    otherBase: u64 = 0
+    otherGeneration: str = ""
+    followRevision: u64 = 0
+    mapId: str = ""
+    spine: u64 = 0
+    paragraph: u64 = 0
+    seconds: f64 = 0.0
+    finished: bool = false
+    anchor: Option<WordAnchor> = .None
+    consent: bool = false
+}
+
+// Preserve the pre-map request bytes for an already journaled direct save.
+fn PlaceChange.wire(op: PlaceChange) -> str {
+    let data = std.json.encode(op)
+    if op.mapId.is_empty() && !op.consent && op.anchor.is_none() {
+        if (try std.text.strip_suffix(data, ",\"anchor\":null,\"consent\":false}")) is .Ok(prefix) {
+            return "$prefix}"
+        }
+    }
+    move data
+}
+
+@derive(std.Json)
+struct Pending {
+    direct: bool = false
+    recovered: bool = false
+    intent: Option<PlaceIntent> = .None
+    request: PlaceChange
+    later: Option<PlaceChange> = .None
+    // A replay may advance before the preceding seek and EOF are confirmed.
+    // Retain the final transition, then send this time without following.
+    replaySeconds: Option<f64> = .None
+}
+
+@derive(std.Json)
+struct PlaceReceipt {
+    previous: Option<PriorPlace> = .None
+    otherPrevious: Option<PriorPlace> = .None
+    revision: u64
+    place: Place
+    otherRevision: Option<u64> = .None
+    otherPlace: Option<Place> = .None
+    tied: bool
+}
+
+struct ProgressSync {
+    sent: str = ""
+    path: str = ""
+    stored: str = ""
+    pending: Option<Pending> = .None
+    dirty: bool = false
+    problem: str = ""
+    conflict: bool = false
+    reload: bool = false
+    changed: bool = false
+}
+
+fn Book.edition_index(b: Book, id: str) -> Option<u64> {
+    for i in 0..b.editions.len() { if b.editions[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Edition.revision(ed: Edition) -> u64 {
+    if ed.place is .Some(p) { return p.revision }
+    0
+}
+
+fn observation(b: Book, mode: Mode, finished: bool) -> Option<PlaceChange> {
+    let .Some(j) = b.edition_index(if mode == .Read { b.ebook } else { b.audio }) else { return .None }
+    let ed = b.editions[j]
+    if !safe_item(ed.id) || ed.generation.len() != 64 { return .None }
+    let draft = PlaceChange { item: ed.id.clone(), generation: ed.generation.clone(), base: ed.revision(),
+        pairRevision: ed.pairRevision, followRevision: ed.followRevision, finished }
+    if ed.pair is .Some(id) {
+        let .Some(other) = b.edition_index(id) else { return .None }
+        let mate = b.editions[other]
+        if mate.pair != .Some(ed.id.clone()) || mate.generation.len() != 64 { return .None }
+        draft.otherBase = mate.revision()
+        draft.otherGeneration = mate.generation.clone()
+        // Mobile also supplies the catalog ID for a natural finish. The
+        // server applies the mark-read preference without mapping a passage.
+        if finished && ed.kind == "audio" && ed.mapId is .Some(id) && safe_item(id) &&
+            mate.mapId == ed.mapId && !ed.migrationHeld && !mate.migrationHeld &&
+            !ed.listeningHeld && !mate.listeningHeld && ed.held.is_empty() && mate.held.is_empty() {
+            draft.mapId = id.clone()
+        } else if !b.timing.id.is_empty() && b.map_key() == b.timing.id {
+            draft.mapId = b.timing.id.clone()
+        }
+    }
+    if mode == .Read {
+        if b.unmapped_paragraph >= b.positions.len() { return .None }
+        let row = b.positions[b.unmapped_paragraph]
+        draft.spine = row.spine
+        draft.paragraph = row.paragraph
+        if !draft.mapId.is_empty() && b.timing.start(b.unmapped_paragraph) is .Some(point) {
+            draft.anchor = .Some(WordAnchor { generation: ed.generation.clone(), word: point.word })
+        }
+    } else {
+        if b.duration == 0 || b.frame > b.duration { return .None }
+        draft.seconds = b.frame.to_f64() / RATE.to_f64()
+    }
+    .Some(move draft)
+}
+
+fn State.observe_place(mut s: State, finished: bool = false) {
+    let _ = s.queue_observation(finished)
+}
+
+fn State.queue_observation(mut s: State, finished: bool) -> bool {
+    let .Some(i) = s.current else { return false }
+    if !s.online() || s.net.progress.changed || i >= s.books.len() || s.panel != .None || s.player.drag.is_some() { return false }
+    let .Some(next) = observation(s.books[i], s.mode, finished) else {
+        s.net.progress.reject("This edition changed. Reload your library before saving a new place.")
+        return false
+    }
+    if s.net.progress.pending is .Some(old) {
+        if old.intent.is_some() || old.recovered { return false }
+        if old.request.item != next.item { return false }
+        // A switching revision can change while a verified timing map is
+        // still on screen. Keep later turns direct until this save drains,
+        // so a restart can replay both observations from the same journal.
+        // A replay waiting on completion must also stay direct. The player
+        // can advance more than once before the catalog reflects the finish.
+        if (!finished || s.mode == .Read) && (old.request.finished || old.request.mapId.is_empty()) && !next.mapId.is_empty() {
+            next.mapId = ""
+            next.anchor = .None
+        }
+        if s.mode == .Read && (old.request.finished || (old.later is .Some(done) && done.finished)) { return false }
+        if old.later is .Some(end) && end.finished && !finished {
+            let pending = old.clone()
+            pending.replaySeconds = .Some(next.seconds)
+            s.net.progress.pending = .Some(move pending)
+            s.net.progress.dirty = true
+            return true
+        }
+        let previous = old.later ?? old.request
+        if previous.seconds == next.seconds && previous.spine == next.spine &&
+            previous.paragraph == next.paragraph && previous.finished == finished && old.replaySeconds.is_none() { return true }
+        s.net.progress.pending = .Some(Pending { direct: old.direct, request: old.request.clone(), later: .Some(move next) })
+    } else { s.net.progress.pending = .Some(Pending { request: move next }) }
+    s.net.progress.dirty = true
+    true
+}
+
+fn PlaceChange.with_replay(op: PlaceChange, seconds: Option<f64>) -> Pending {
+    let p = Pending { request: op.clone() }
+    if seconds is .Some(at) {
+        let replay = op.clone()
+        replay.finished = false
+        replay.seconds = at
+        replay.id = ""
+        replay.mapId = ""
+        replay.anchor = .None
+        p.later = .Some(move replay)
+    }
+    move p
+}
+
+fn ProgressSync.reject(mut sync: ProgressSync, message: str) {
+    sync.conflict = true
+    sync.problem = message.clone()
+}
+
+fn State.place_result(mut s: State, code: i32, data: str) {
+    if s.net.progress.pending is .Some(p) && p.intent.is_some() { s.action_result(code, data); return }
+    s.apply_receipt(code, data)
+    if s.net.handoff.accepting.is_some() { s.net.handoff = Handoff {} }
+    if !s.net.progress.problem.is_empty() { s.net.after_save = .None }
+}
+
+priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
+    // A late receipt cannot release a different window's journal lockout.
+    if s.net.progress.changed { return }
+    let .Some(pending) = s.net.progress.pending.clone() else { return }
+    let item = pending.request.item.clone()
+    let conflict = "Your place changed on another device. Keep the server’s place and reload the library?"
+    if code == 409 || code == 404 || code == 400 {
+        s.net.progress.reject(if code == 409 { conflict } else { "This edition is unavailable. Discard the unsaved place and reload?" })
+        return
+    }
+    let uncertain = "Couldn’t confirm your place. Retry to check the save."
+    let .Ok(receipt) = try std.json.decode<PlaceReceipt>(data) else { s.net.progress.problem = uncertain; return }
+    let p = receipt.place
+    let op = pending.request.clone()
+    if code != 200 || p.revision != receipt.revision || p.revision < op.base || p.revision - op.base > 1 ||
+        receipt.otherRevision.is_some() != receipt.otherPlace.is_some() || p.finished != op.finished {
+        s.net.progress.problem = uncertain
+        return
+    }
+    for i in 0..s.books.len() {
+        let .Some(j) = s.books[i].edition_index(item) else { continue }
+        let ed = s.books[i].editions[j]
+        // An earlier receipt may be replayed after another device moved.
+        // Without a later local edit the refreshed catalog already wins.
+        if ed.generation == op.generation && ed.revision() > p.revision && pending.later.is_none() {
+            s.net.progress.pending = .None
+            s.net.progress.dirty = true
+            return
+        }
+        if ed.generation != op.generation || ed.revision() > p.revision ||
+            (ed.kind == "epub" && (p.spine != .Some(op.spine) || p.paragraph != op.paragraph)) ||
+            (ed.kind == "audio" && std.f64.abs(p.seconds - op.seconds) > 0.001) {
+            s.net.progress.reject(conflict)
+            return
+        }
+        if receipt.otherPlace is .Some(other) {
+            let .Some(k) = s.books[i].edition_index(ed.pair ?? "") else { s.net.progress.reject(conflict); return }
+            let mate = s.books[i].editions[k]
+            if receipt.otherRevision != .Some(other.revision) || mate.generation != op.otherGeneration ||
+                other.revision < mate.revision() || other.revision <= op.otherBase || other.revision - op.otherBase != 1 {
+                s.net.progress.reject(conflict)
+                return
+            }
+            if mate.kind == "epub" && !s.books[i].positions.is_empty() {
+                let .Some(row) = find_position(s.books[i].positions, other, s.books[i].sections) else {
+                    s.net.progress.reject(conflict)
+                    return
+                }
+                // A newer Contents/Find jump can precede the last audio
+                // receipt. Take its revisions below, but leave the locally
+                // selected paragraph in place for the next observation.
+                if op.consent || !s.books[i].text_waiting { s.books[i].unmapped_paragraph = row }
+            }
+            if mate.kind == "audio" && s.books[i].duration > 0 {
+                if !std.f64.is_finite(other.seconds) || other.seconds < 0.0 || to_frame(other.seconds) > s.books[i].duration {
+                    s.net.progress.reject(conflict)
+                    return
+                }
+                s.books[i].frame = to_frame(other.seconds)
+                if s.current == .Some(i) { s.adopt_audio(s.books[i].frame) }
+            }
+            s.books[i].editions[k].place = .Some(other)
+        }
+        s.clock = std.num.max(s.clock, p.updated)
+        s.books[i].editions[j].place = .Some(move p)
+        s.books[i].editions[j].previous = receipt.previous
+        for edition in mut s.books[i].editions {
+            edition.tied = receipt.tied
+            if edition.id != item { edition.previous = receipt.otherPrevious.clone() }
+        }
+        if s.net.decisions.undo is .Some(u) && s.books[i].edition_index(u.request.item).is_some() {
+            s.net.decisions.undo = .None
+        }
+        s.books[i].index_metadata()
+        s.refresh_projection(i)
+        s.net.progress.pending = .None
+        if pending.later is .Some(queued) {
+            let next = queued.clone()
+            next.base = receipt.revision
+            if receipt.otherRevision is .Some(base) { next.otherBase = base }
+            s.net.progress.pending = .Some(next.with_replay(pending.replaySeconds))
+        }
+        s.net.progress.dirty = true
+        s.net.progress.problem = ""
+        if op.consent {
+            s.books[i].text_waiting = false
+            if s.current == .Some(i) { s.flow.dirty = false }
+        }
+        // A recovered request in either format may have held the newer
+        // local row. Leave ordinary wheel input on its settle timer.
+        let held = s.books[i].audio == item || pending.recovered || s.panel != .None
+        if held && s.books[i].text_waiting && s.net.progress.pending.is_none() &&
+            s.current == .Some(i) && s.mode == .Read && !s.books[i].positions.is_empty() {
+            // The user may have opened another panel or requested Listen
+            // while waiting. Queue the jump before continue_open can run.
+            if observation(s.books[i], .Read, false) is .Some(next) {
+                s.net.progress.pending = .Some(Pending { request: next })
+                s.books[i].text_waiting = false
+                s.flow.dirty = false
+            }
+        }
+        if op.consent { s.finish_handoff(receipt.tied) }
+        return
+    }
+    s.net.progress.reject(conflict)
+}
+
+fn progress_notice(mut v: ui.View<Msg>, sync: ProgressSync, t: Palette) {
+    v.col("save-error", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        account_text(mut v, t, "message", sync.problem)
+        v.describe_live_polite()
+        if !sync.conflict && sync.pending is .Some(p) && p.recovered { action(mut v, t, "Discard local place and reload", .UseServer) }
+        if sync.conflict { action(mut v, t, if sync.changed { "Reload saved places" } else { "Discard local place and reload" }, .UseServer) }
+        else { action(mut v, t, "Retry save", .RetryPlace) }
+    }
+}

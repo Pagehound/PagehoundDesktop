@@ -3,7 +3,7 @@ namespace pagehound_desktop
 // PagehoundMobile's template icons, drawn on their original SVG grids.
 // Keep volume (Books), books (Library) and read_book (Read) distinct.
 @derive(Copy, Eq)
-enum Glyph { Book, Headphones, Narration, Library, Collections, Volume, Author, Series, Genre }
+enum Glyph { Activity, Upload, Lock, TypeSize, Contents, Details, Book, Headphones, Narration, Library, Collections, Volume, Author, Series, Genre, Bookmark, Appearance, Style, Settings, Tick, Close }
 
 fn mode_glyph(mode: Mode) -> Glyph {
     match mode {
@@ -23,6 +23,104 @@ fn glyph(mut v: ui.View<Msg>, key: str, icon: Glyph, side: f32, ink: ui.Color) {
     let st = ui.canvas.StrokeStyle { width: weight * s, ink, caps: ui.CAP_ROUND }
     v.canvas_static(key, ui.Size.new(side, side)) { mut c =>
         match icon {
+            .Activity => {
+                let points = [pt(s, 2.0, 12.0), pt(s, 6.5, 12.0), pt(s, 10.0, 3.0),
+                    pt(s, 14.0, 21.0), pt(s, 17.5, 12.0), pt(s, 22.0, 12.0)]
+                for i in 0..5 { c.line(points[i], points[i + 1], st) }
+            }
+            .Style => {
+                // Web's half-filled Style disk, on its original 24-point grid.
+                let ring = ui.canvas.StrokeStyle { width: 1.65 * s, ink, caps: ui.CAP_ROUND }
+                let center = pt(s, 12.0, 12.0)
+                c.arc(center, 9.0 * s, 0.0, 6.2831853, ring)
+                let prev = pt(s, 12.0, 3.0)
+                for i in 1..=20 {
+                    let angle = i.to_f32() * 3.1415927 / 20.0
+                    let next = pt(s, 12.0 + 9.0 * std.f32.sin(angle), 12.0 - 9.0 * std.f32.cos(angle))
+                    c.tri_solid(center, prev, next, ink, 0)
+                    prev = next
+                }
+            }
+            .Settings => {
+                let rim = [pt(s, 10.0, 2.0), pt(s, 14.0, 2.0), pt(s, 14.5, 4.5), pt(s, 15.8, 5.1),
+                    pt(s, 18.0, 3.7), pt(s, 20.3, 6.0), pt(s, 18.9, 8.2), pt(s, 19.5, 9.5),
+                    pt(s, 22.0, 10.0), pt(s, 22.0, 14.0), pt(s, 19.5, 14.5), pt(s, 18.9, 15.8),
+                    pt(s, 20.3, 18.0), pt(s, 18.0, 20.3), pt(s, 15.8, 18.9), pt(s, 14.5, 19.5),
+                    pt(s, 14.0, 22.0), pt(s, 10.0, 22.0), pt(s, 9.5, 19.5), pt(s, 8.2, 18.9),
+                    pt(s, 6.0, 20.3), pt(s, 3.7, 18.0), pt(s, 5.1, 15.8), pt(s, 4.5, 14.5),
+                    pt(s, 2.0, 14.0), pt(s, 2.0, 10.0), pt(s, 4.5, 9.5), pt(s, 5.1, 8.2),
+                    pt(s, 3.7, 6.0), pt(s, 6.0, 3.7), pt(s, 8.2, 5.1), pt(s, 9.5, 4.5)]
+                for i in 0..32 { c.line(rim[i], rim[(i + 1) % 32], st) }
+                c.arc(pt(s, 12.0, 12.0), 3.5 * s, 0.0, 6.2831853, st)
+            }
+            .Tick => {
+                c.line(pt(s, 4.0, 12.0), pt(s, 10.0, 18.0), st)
+                c.line(pt(s, 10.0, 18.0), pt(s, 20.0, 6.0), st)
+            }
+            .Close => {
+                c.line(pt(s, 5.0, 5.0), pt(s, 19.0, 19.0), st)
+                c.line(pt(s, 19.0, 5.0), pt(s, 5.0, 19.0), st)
+            }
+            .Appearance => {
+                c.arc(pt(s, 12.0, 12.0), 10.0 * s, 1.5707963, 4.712389, st)
+                c.cubic_bezier(pt(s, 12.0, 22.0), pt(s, 16.0, 22.0), pt(s, 11.0, 18.0), pt(s, 14.0, 16.0), st)
+                c.cubic_bezier(pt(s, 14.0, 16.0), pt(s, 16.0, 15.0), pt(s, 22.0, 17.0), pt(s, 22.0, 11.0), st)
+                c.cubic_bezier(pt(s, 22.0, 11.0), pt(s, 22.0, 6.0), pt(s, 17.0, 2.0), pt(s, 12.0, 2.0), st)
+                for dot in [pt(s, 6.0, 12.0), pt(s, 9.0, 7.0), pt(s, 14.0, 6.0), pt(s, 18.0, 10.0)] {
+                    c.arc(dot, 0.7 * s, 0.0, 6.2831853, st)
+                }
+            }
+            .Details => {
+                c.arc(pt(s, 12.0, 12.0), 9.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(s, 12.0, 7.5), 0.45 * s, 0.0, 6.2831853, st)
+                c.line(pt(s, 10.5, 11.0), pt(s, 12.0, 11.0), st)
+                c.line(pt(s, 12.0, 11.0), pt(s, 12.0, 16.5), st)
+                c.line(pt(s, 10.5, 16.5), pt(s, 13.5, 16.5), st)
+            }
+            .Contents => {
+                for y in [5.0f32, 12.0, 19.0] {
+                    c.line(pt(s, 2.0, y), pt(s, 4.0, y), st)
+                    c.line(pt(s, 9.0, y), pt(s, 22.0, y), st)
+                }
+            }
+            .TypeSize => {
+                // The small and large A in Mobile's reading preferences.
+                for i in 0..2 {
+                    let x: f32 = if i == 0 { 5.0 } else { 16.5 }
+                    let half: f32 = if i == 0 { 3.8 } else { 5.7 }
+                    let top: f32 = if i == 0 { 9.5 } else { 4.0 }
+                    let tip = pt(s, x, top)
+                    c.line(pt(s, x - half, 19.0), tip, st)
+                    c.line(tip, pt(s, x + half, 19.0), st)
+                    let y = top + (19.0 - top) * 0.68
+                    c.line(pt(s, x - half * 0.68, y), pt(s, x + half * 0.68, y), st)
+                }
+            }
+            .Upload => {
+                c.line(pt(s, 12.0, 3.0), pt(s, 12.0, 15.0), st)
+                c.line(pt(s, 6.0, 9.0), pt(s, 12.0, 3.0), st)
+                c.line(pt(s, 18.0, 9.0), pt(s, 12.0, 3.0), st)
+                c.line(pt(s, 3.0, 15.0), pt(s, 3.0, 20.0), st)
+                c.line(pt(s, 3.0, 20.0), pt(s, 21.0, 20.0), st)
+                c.line(pt(s, 21.0, 20.0), pt(s, 21.0, 15.0), st)
+            }
+            .Lock => {
+                c.arc(pt(s, 12.0, 8.5), 4.5 * s, 3.141593, 6.283185, st)
+                c.line(pt(s, 7.5, 8.5), pt(s, 7.5, 10.5), st)
+                c.line(pt(s, 16.5, 8.5), pt(s, 16.5, 10.5), st)
+                c.line(pt(s, 4.5, 10.5), pt(s, 19.5, 10.5), st)
+                c.line(pt(s, 19.5, 10.5), pt(s, 19.5, 21.0), st)
+                c.line(pt(s, 19.5, 21.0), pt(s, 4.5, 21.0), st)
+                c.line(pt(s, 4.5, 21.0), pt(s, 4.5, 10.5), st)
+                c.line(pt(s, 12.0, 15.0), pt(s, 12.0, 17.0), st)
+            }
+            .Bookmark => {
+                c.line(pt(s, 5.0, 3.0), pt(s, 19.0, 3.0), st)
+                c.line(pt(s, 19.0, 3.0), pt(s, 19.0, 21.0), st)
+                c.line(pt(s, 19.0, 21.0), pt(s, 12.0, 17.0), st)
+                c.line(pt(s, 12.0, 17.0), pt(s, 5.0, 21.0), st)
+                c.line(pt(s, 5.0, 21.0), pt(s, 5.0, 3.0), st)
+            }
             .Book => {
                 c.quad_bezier(pt(s, 12.0, 6.0), pt(s, 8.0, 3.0), pt(s, 2.0, 5.0), st)
                 c.line(pt(s, 2.0, 5.0), pt(s, 2.0, 19.0), st)
@@ -153,4 +251,21 @@ fn glyph(mut v: ui.View<Msg>, key: str, icon: Glyph, side: f32, ink: ui.Color) {
             }
         }
     }
+}
+
+// Same 24-point outline as Web's rating control.
+fn rating_star(mut v: ui.View<Msg>, filled: bool, ink: ui.Color) {
+    let outline = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+    v.canvas_static("star", ui.Size.new(24.0, 24.0)) { mut c =>
+        let points = [pt(1.0, 12.0, 2.2), pt(1.0, 15.0, 8.6), pt(1.0, 22.0, 9.5), pt(1.0, 16.9, 14.5),
+            pt(1.0, 18.2, 21.5), pt(1.0, 12.0, 18.1), pt(1.0, 5.8, 21.5), pt(1.0, 7.1, 14.5),
+            pt(1.0, 2.0, 9.5), pt(1.0, 9.0, 8.6)]
+        for i in 0..10 {
+            let a = points[i]
+            let b = points[(i + 1) % 10]
+            if filled { c.tri_solid(pt(1.0, 12.0, 12.0), a, b, ink, 0) }
+            c.line(a, b, outline)
+        }
+    }
+    v.decorative()
 }

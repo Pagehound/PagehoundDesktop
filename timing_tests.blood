@@ -1,0 +1,133 @@
+namespace pagehound_desktop
+
+// Only runs inside tools/test-server against an isolated synthetic pair.
+// Real protocol, clock, decoder and receipt handling. No device audio.
+fn connected_handoff(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.online() && s.books.len() == 1 && s.books[0].editions.len() == 2
+    s.inspect_book(0, ui.Id.none())
+    assert !s.books[0].map_key().is_empty() && s.books[0].editions[0].follow == "together"
+    assert s.account_event(.ReadBook, mut c)
+    exchange(mut s)
+    assert s.panel == .None && s.mode == .Read && s.books[0].text.len() == 4
+    assert s.books[0].timing.points.len() == 11
+    assert s.net.progress.pending.is_none() && s.books[0].editions[0].revision() == 0
+    assert s.account_event(.ReadAt { paragraph: 2 }, mut c)
+    let .Some(p) = s.net.progress.pending else { assert false; return }
+    let .Some(anchor) = p.request.anchor else { assert false; return }
+    assert !p.request.consent && anchor.word == 46 && !p.request.mapId.is_empty()
+    assert s.account_event(.Select { mode: .Listen }, mut c)
+    exchange(mut s)
+    assert s.net.progress.problem.is_empty() && s.books[0].has_tie()
+    assert s.mode == .Listen && s.books[0].frame == 12 * RATE && s.panel == .None
+    assert s.stream_event(.Seek { frame: 7 * RATE }, mut c)
+    exchange(mut s)
+    assert s.books[0].unmapped_paragraph == 1 && s.books[0].has_tie()
+    assert s.account_event(.Select { mode: .Along }, mut c)
+    assert s.mode == .Along && s.panel == .None && s.books[0].narrated == 1
+    s.options.marker = false
+    assert s.account_event(.BrowseText { row: 0 }, mut c)
+    assert s.books[0].detached == .Some(0) && s.net.progress.pending.is_none()
+    assert s.stream_event(.Seek { frame: 11 * RATE }, mut c)
+    assert s.stream_event(.Play, mut c)
+    advance_stream(mut s, 13 * RATE)
+    assert s.stream_event(.Play, mut c)
+    exchange(mut s)
+    assert s.books[0].narrated == 2 && s.books[0].detached == .Some(0)
+    assert s.account_event(.Rejoin, mut c)
+    assert s.books[0].detached.is_none() && s.books[0].unmapped_paragraph == 2
+    assert s.stream_event(.Seek { frame: 32 * RATE }, mut c)
+    exchange(mut s)
+    assert s.books[0].timing.at(32 * RATE).is_none() && s.books[0].narrated == 2 && !s.books[0].has_tie()
+    assert s.account_event(.Select { mode: .Read }, mut c)
+    exchange(mut s)
+    assert s.net.handoff.choice == .Some(Mode.Read) && s.net.progress.pending.is_none()
+    assert s.account_event(.StartAt { source: .Listen }, mut c)
+    assert s.net.progress.pending.is_none()
+    assert s.account_event(.StartAt { source: .Read }, mut c)
+    assert s.panel == .Details && s.net.handoff.accepting == .Some(Mode.Read)
+    exchange(mut s)
+    assert s.books[0].has_tie() && s.books[0].frame == 12 * RATE && s.mode == .Read
+    assert s.account_event(.Shelf, mut c)
+    s.net.reload = true
+    exchange(mut s)
+    assert s.books[0].timing.id.is_empty()
+    s.inspect_book(0, ui.Id.none())
+    assert s.account_event(.AlongBook, mut c)
+    exchange(mut s)
+    assert s.mode == .Along && s.panel == .None && s.books[0].frame == RATE * 12 && s.books[0].narrated == 2
+    assert s.net.progress.pending.is_none()
+    assert s.account_event(.Shelf, mut c)
+}
+
+test "direct journal wire format is stable across the timing map upgrade" {
+    let change = PlaceChange { item: "one", base: 0, pairRevision: 0, generation: "a" }
+    let body = change.wire()
+    assert !body.contains("anchor") && !body.contains("consent") && body.ends_with("}")
+}
+
+test "maps bind track order, generations, spine text, paragraph word bounds and every gap" {
+    provide { std.sys.Host } {
+        let table = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        let e = Edition { kind: "epub", id: "text", generation: "et", title: "Test", author: "A",
+            pair: .Some("sound"), mapId: .Some("sync") }
+        let t = Track { bytes: 8, sha256: "first", offset: 0.0, seconds: 8.0, path: "", mime: "audio/mpeg" }
+        let u = Track { bytes: 9, sha256: "last", offset: 8.0, seconds: 20.0, path: "", mime: "audio/mpeg" }
+        let a = Edition { kind: "audio", id: "sound", generation: "at", title: "Test", author: "A",
+            pair: .Some("text"), mapId: .Some("sync"), tracks: [t, u] }
+        let b = Book { title: "Test", author: "A", ebook: "text", audio: "sound", switchable: true, editions: [e, a],
+            text: ["One, two", "Three", "Four five"], sections: 3,
+            positions: [Position { spine: 0, paragraph: 0 }, Position { spine: 0, paragraph: 1 }, Position { spine: 2, paragraph: 0 }] }
+        let parts: Vec<Fingerprint> = []
+        for line in ["one two three", "", "four five"] {
+            let count: u64 = if line.is_empty() { 0 } else if line == "four five" { 2 } else { 3 }
+            parts.push(Fingerprint { words: count, sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(line))) })
+        }
+        let m = CueMap { version: 1, id: "sync", ebook: "text", audio: "sound", ebookGeneration: "et", audioGeneration: "at",
+            spine: parts, tracks: [MapTrack { bytes: 8, sha256: "first", seconds: 8.0, offset: 0.0 },
+                MapTrack { bytes: 9, sha256: "last", seconds: 20.0, offset: 8.0 }],
+            anchors: [[100, 0, 0, 0], [5100, 2, 0, 1], [11100, 3, 2, 0], [13000, 4, 2, 0]],
+            gaps: [[0, 100], [5101, 11100], [13001, 28000]] }
+        let .Some(map) = validated_timing(b, m, table) else { assert false; return }
+        assert map.at(1591).is_none() && map.at(1592) == .Some(0)
+        assert map.at(5100 * 16) == .Some(1) && map.at(5101 * 16).is_none()
+        assert map.at(11100 * 16) == .Some(2) && map.at(13000 * 16) == .Some(2)
+        assert map.at(13001 * 16).is_none() && map.start(2).is_some()
+        for test_case in 0..10 {
+            let broken = m.clone()
+            match test_case {
+                0 => broken.tracks[0].sha256 = "last"
+                1 => broken.tracks[1].offset = 8.5
+                2 => broken.ebookGeneration = "other"
+                3 => broken.gaps[1][0] = 5100
+                4 => broken.anchors[1][3] = 0
+                5 => broken.anchors[1][1] = 0
+                6 => broken.spine[1].sha256 = ""
+                7 => broken.audioGeneration = "other"
+                8 => broken.anchors[1].clear()
+                _ => broken.gaps.clear()
+            }
+            assert validated_timing(b, broken, table).is_none()
+        }
+        b.editions[0].migrationHeld = true
+        assert b.map_key().is_empty()
+        b.editions[0].migrationHeld = false
+        b.editions[1].listeningHeld = true
+        assert b.map_key().is_empty()
+        b.editions[1].listeningHeld = false
+        b.editions[1].follow = "apart"
+        assert b.map_key().is_empty()
+    }
+}
+
+test "failed consent leaves recovery visible and never opens the requested player" {
+    for code in [409i32, 503, 200] {
+        let s = State { books: [], panel: .Details }
+        s.net.handoff.accepting = .Some(Mode.Along)
+        s.net.progress.pending = .Some(Pending { request: PlaceChange { id: "same",
+            item: "sound", base: 0, pairRevision: 0, generation: "a", mapId: "map", consent: true } })
+        s.place_result(code, "")
+        assert !s.net.opening() && s.panel == .Details && s.net.progress.pending.is_some()
+        assert !s.net.progress.problem.is_empty()
+    }
+}

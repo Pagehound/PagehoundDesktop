@@ -1,24 +1,32 @@
 namespace pagehound_desktop
 
 fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let is_list = s.edit is .Create || s.edit is .Rename || s.edit is .Delete
     let deleting = s.edit is .Delete || s.edit is .RemoveMark
     let label = match s.edit {
         .Delete { .. } => "Delete this collection? The books will stay in your library."
-        .RemoveMark { .. } => "Delete this bookmark?"
-        .AddMark | .Note { .. } => "Bookmark label"
+        .RemoveMark { .. } => if s.online() && !s.net.notes() { "Permanently delete this bookmark?" } else { "Delete this bookmark?" }
+        .AddMark | .Note { .. } => if s.online() { "Private note (optional)" } else { "Bookmark label" }
         _ => "Collection name"
     }
     v.col("edit", ui.Box { gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
-        if deleting {
+        if s.edit is .RemoveMark {
             v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
-        } else {
+        } else if !deleting {
             v.field("draft", "", s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
             v.describe_label(label)
         }
+        if s.online() && !deleting && s.draft.trim().len() > 300 {
+            let field = if is_list { "name" } else { "note" }
+            account_text(mut v, t, "length", "Shorten the $field to 300 bytes. It uses ${s.draft.trim().len()} bytes.")
+        }
         v.row("commands", ui.Box { gap: 8.0 }) { mut v =>
-            if deleting || !s.draft.trim().is_empty() {
-                action(mut v, t, if deleting { "Delete" } else { "Save" }, .Save, true)
+            if deleting || (if s.online() { s.draft.trim().len() <= 300 && (!is_list || !s.draft.trim().is_empty()) } else { !s.draft.trim().is_empty() }) {
+                let save = if deleting { "Delete" } else if s.edit is .Create {
+                    if s.current.is_some() { "Create and add" } else { "Create" }
+                } else if s.edit is .Rename { "Rename" } else { "Save" }
+                action(mut v, t, save, .Save, true)
             }
             action(mut v, t, "Cancel", .Cancel)
         }
@@ -26,28 +34,17 @@ fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
 }
 
 fn list_actions(mut v: ui.View<Msg>, s: State, t: Palette) {
+    if s.online() && !s.net.collections.free() { collection_busy(mut v, s.net.collections, t); return }
+    if s.online() && !s.net.work.free() { return }
     if !(s.edit is .None) { editor(mut v, s, t); return }
     let id = s.browser.group
     if id.is_empty() {
-        action(mut v, t, "New collection", .Edit { task: .Create })
+        action(mut v, t, "New collection", .Edit { task: .Create }, true)
     } else if s.personal(id).is_some() {
-        v.row("edit-list", ui.Box {}) { mut v =>
+        v.row("edit-list", ui.Box { w: .Hug }) { mut v =>
             action(mut v, t, "Rename", .Edit { task: .Rename { id: id.clone() } })
             action(mut v, t, "Delete", .Edit { task: .Delete { id: id.clone() } })
         }
-    }
-}
-
-fn rating(mut v: ui.View<Msg>, b: Book, t: Palette) {
-    v.row("stars", ui.Box { align: .Center }) { mut v =>
-        for n in 1..=5 {
-            v.col_ix(n, ui.Box { w: .Hug }) { mut v =>
-                action(mut v, t, if n <= b.rating { "★" } else { "☆" }, .Rate { stars: n })
-                v.describe_label("Rate ${n} of 5")
-                v.describe_radio(n == b.rating)
-            }
-        }
-        if b.rating > 0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
     }
 }
 
@@ -56,50 +53,15 @@ fn panel_title(mut v: ui.View<Msg>, b: Book, t: Palette, size: f32) {
     v.describe_heading()
 }
 
-fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
-    let compact = width < 540.0
-    let cover: f32 = if compact { 108.0 } else { 164.0 }
-    let muted = v.style(type_style(t.tint(0.78), if compact { 15.0 } else { 16.0 }))
-    v.row("summary", ui.Box { gap: if compact { 16.0 } else { 32.0 }, align: .Center }) { mut v =>
-        art(mut v, b.cover, cover, cover * 1.5, 6.0)
-        v.col("metadata", ui.Box { gap: 8.0 }) { mut v =>
-            panel_title(mut v, b, t, if compact { 26.0 } else { 36.0 })
-            v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.ink, if compact { 17.0 } else { 20.0 })))
-            let volumes: Vec<str> = []
-            let genres: Vec<str> = []
-            let seen = std.Set.new<str>()
-            for ed in b.editions {
-                for series in ed.seriesList {
-                    let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name}, Book ${series.number}" }
-                    if !volumes.contains(name) { volumes.push(move name) }
-                }
-                for name in ed.genres {
-                    let genre = name.trim()
-                    if !genre.is_empty() && seen.insert(std.text.lower(genre)) { genres.push(genre.clone()) }
-                }
-            }
-            for i in 0..volumes.len() {
-                v.text_box("series-$i", volumes[i], .Fill, .Hug, muted)
-            }
-            if !genres.is_empty() { v.text_box("genres", std.text.join(genres, ", "), .Fill, .Hug, muted) }
-            if b.frames() > 0 {
-                v.row("runtime", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text("label", "Audiobook", muted)
-                    v.text("length", timestamp(b.frames()), muted)
-                }
-            }
-            if !compact { rating(mut v, b, t) }
-        }
-    }
-    if compact { rating(mut v, b, t) }
-    v.col("collections", ui.Box { gap: 4.0 }) { mut v => memberships(mut v, s, b, t, muted) }
-}
-
 fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.StyleId) {
-    v.row("lists", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-        v.text("heading", "Collections", v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
-        action(mut v, t, "New collection", .Edit { task: .Create })
-    }
+    if s.online() && !s.net.collections.free() { collection_busy(mut v, s.net.collections, t); return }
+    let narrow = v.width() < 410.0
+    let header = if narrow { v.open_col("lists", ui.Box { gap: 4.0 }) }
+        else { v.open_row("lists", ui.Box { justify: .SpaceBetween, align: .Center }) }
+    v.text("heading", "Collections", v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+    let editable = !s.online() || s.net.work.free()
+    if editable { action(mut v, t, "New collection", .Edit { task: .Create }, s.lists.is_empty()) }
+    v.end(move header)
     for j in 0..s.lists.len() {
         let c = s.lists[j]
         let member = c.rank(b).is_some()
@@ -108,7 +70,7 @@ fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.Sty
             pad: ui.Insets { right: if c.shared { 14.0 } else { 0.0 } } }) { mut v =>
             v.text_box("name", c.name, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
             if c.shared { v.text("shared", "Shared", muted) }
-            else { action(mut v, t, if member { "Remove" } else { "Add" }, .Membership { id: c.id.clone() }) }
+            else if editable { action(mut v, t, if member { "Remove" } else { "Add" }, .Membership { id: c.id.clone() }) }
         }
     }
 }
@@ -134,6 +96,23 @@ fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
     }
 }
 
+const PASSAGE_BATCH: u64 = 20
+
+fn State.find_passages(mut s: State, query: str) {
+    s.query = query.clone()
+    s.hit_start = 0
+    s.hits.clear()
+    let needle = std.text.lower(query.trim())
+    let .Some(i) = s.current else { return }
+    if needle.is_empty() { return }
+    let b = s.books[i]
+    let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
+    let part = if s.online() && !s.whole_book { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
+    for j in part.start..part.end {
+        if std.text.lower(b.text[j]).contains(needle) { s.hits.push(j) }
+    }
+}
+
 fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let st = v.style(type_style(t.ink, 17.0))
     v.row("size", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -147,42 +126,91 @@ fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         choice(mut v, t, "Literata", .Typeface { serif: true }, s.options.serif)
         choice(mut v, t, "System", .Typeface { serif: false }, !s.options.serif)
     }
-    action(mut v, t, if s.options.marker { "Hide paragraph marker" } else { "Show paragraph marker" }, .Marker)
-    v.field("find", "Find in this book", s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
-    let needle = std.text.lower(s.query.trim())
-    let matches: u64 = 0
-    for i in 0..b.text.len() {
-        if !needle.is_empty() && !std.text.lower(b.text[i]).contains(needle) { continue }
-        matches += 1
+    if s.net.marker_save.is_some() { account_text(mut v, t, "marker-status", "Saving paragraph marker…") }
+    else if !s.online() || s.net.reading.is_some() || s.net.no_reading {
+        setting_toggle(mut v, t, "marker", "Paragraph marker", .Marker, s.options.marker)
+    }
+    if !s.online() { passage_search(mut v, s, b, t) }
+}
+
+fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+    let st = v.style(type_style(t.ink, 17.0))
+    v.field("find", if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
+    if s.online() && b.sections > 1 {
+        v.row("scope", segments(mut v, t)) { mut v =>
+            choice(mut v, t, "This section", .SearchBook { whole: false }, !s.whole_book)
+            choice(mut v, t, "Whole book", .SearchBook { whole: true }, s.whole_book)
+        }
+    }
+    if s.query.trim().is_empty() { return }
+    if s.hits.is_empty() { v.text("none", "No matching passages.", st); return }
+    let end = std.num.min(s.hits.len(), s.hit_start + PASSAGE_BATCH)
+    if s.hits.len() > PASSAGE_BATCH {
+        v.row("batch", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            if s.hit_start >= PASSAGE_BATCH { action(mut v, t, "Previous", .FindPage { start: s.hit_start - PASSAGE_BATCH }) }
+            v.text("count", "${s.hit_start + 1}–$end of ${s.hits.len()}", v.style(type_style(t.tint(0.74), 15.0)))
+            if end < s.hits.len() { action(mut v, t, "Next", .FindPage { start: end }) }
+        }
+    }
+    for index in s.hit_start..end {
+        let i = s.hits[index]
+        if i >= b.text.len() || (s.online() && i >= b.positions.len()) { continue }
         v.row_ix(i, row_target(mut v, t)) { mut v =>
             v.on_click(.Passage { paragraph: i })
             v.on_key(.Space, ui.Mods {}, .Passage { paragraph: i })
-            v.describe_click_label("Read paragraph ${i + 1}")
-            v.text("page", "${i / 2 + 1}", v.style(type_style(t.accent, 16.0)))
-            v.text_box("passage", b.text[i], .Fill, .Hug, v.style(type_style(t.ink, s.options.size.to_f32(),
-                if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+            v.on_key(.Enter, ui.Mods {}, .Passage { paragraph: i })
+            v.describe_click_label(if s.online() { location(false, 0.0, .Some(b.positions[i].spine), b.positions[i].paragraph) } else { "Read paragraph ${i + 1}" })
+            if s.online() {
+                v.col("hit", ui.Box { gap: 4.0 }) { mut v =>
+                    if s.whole_book {
+                        v.text("section", "Section ${b.positions[i].spine + 1}", v.style(type_style(t.accent, 15.0)))
+                    }
+                    v.text_box("passage", match_excerpt(b.text[i], s.query), .Fill, .Hug, v.style(type_style(t.ink, 17.0,
+                        if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+                }
+            } else {
+                v.text("page", "${i / 2 + 1}", v.style(type_style(t.accent, 16.0)))
+                v.text_box("passage", b.text[i], .Fill, .Hug, v.style(type_style(t.ink, s.options.size.to_f32(),
+                    if s.options.serif { ui.FACE_USER + 1 } else { ui.FACE_REGULAR })))
+            }
         }
     }
-    if matches == 0 { v.text("none", "No matching passages.", st) }
 }
 
 fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     v.col("panel", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        v.scroll("book-${b.id()}-${s.panel}", ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
+        let key = if s.panel == .Collections { "collections-${b.id()}" } else { "book-${b.id()}-${s.panel}" }
+        v.scroll(key, ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
             h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            if s.online() {
+                if s.panel == .Actions { progress_options(mut v, s, b, t, width) }
+                else if s.panel == .Analysis { analysis_panel(mut v, s, b, t, width) }
+                else if s.panel == .Collections {
+                    let visible = b.project(s.browser.scope)
+                    book_identity(mut v, b, visible, t, width)
+                    if !(s.edit is .None) { editor(mut v, s, t) }
+                    else { memberships(mut v, s, visible, t, v.style(type_style(t.tint(0.78), 16.0))) }
+                }
+                else if s.panel == .Reading {
+                    online_reading(mut v, s, b, t)
+                } else { server_bookmarks(mut v, s, b, t, width) }
+                return
+            }
             if !(s.edit is .None) {
                 panel_title(mut v, b, t, 32.0)
                 editor(mut v, s, t)
             }
             else {
+                let tabs = 8.0 + (if s.inspecting { 0.0 } else { action_width(mut v, "Book details", .Show { panel: .Details }) }) +
+                    action_width(mut v, "Bookmarks", .Show { panel: .Marks }) +
+                    (if b.supports(.Read) { action_width(mut v, "Reading", .Show { panel: .Reading }) } else { 0.0 })
                 v.row("tabs", segments(mut v, t)) { mut v =>
-                    choice(mut v, t, "Book details", .Show { panel: .Details }, s.panel == .Details)
-                    choice(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks)
-                    if b.supports(.Read) { choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading) }
+                    if !s.inspecting { choice(mut v, t, "Book details", .Show { panel: .Details }, false, width >= tabs) }
+                    choice(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks, width >= tabs)
+                    if b.supports(.Read) { choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading, width >= tabs) }
                 }
-                if s.panel != .Details { panel_title(mut v, b, t, 32.0) }
-                if s.panel == .Details { book_details(mut v, s, b, t, width) }
-                else if s.panel == .Marks { marks(mut v, b, t, width) }
+                panel_title(mut v, b, t, 32.0)
+                if s.panel == .Marks { marks(mut v, b, t, width) }
                 else if b.supports(.Read) { reading_settings(mut v, s, b, t) }
             }
             if s.panel != .Marks || !b.marks.is_empty() || !(s.edit is .None) {
@@ -190,4 +218,42 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
             }
         }
     }
+}
+
+fn collection_busy(mut v: ui.View<Msg>, q: ListSync, t: Palette) {
+    if !q.problem.is_empty() { return }
+    account_text(mut v, t, "status", if q.refresh { "Refreshing collections…" } else { "Saving…" })
+    v.describe_live_polite()
+}
+
+fn collection_notice(mut v: ui.View<Msg>, q: ListSync, t: Palette) {
+    v.col("collection-notice", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        if std.text.char_count(q.problem) > 120 {
+            v.scroll("review", ui.Box { h: .Fixed { pt: 88.0 } }) { mut v =>
+                account_text(mut v, t, "text", q.problem)
+            }
+        } else { account_text(mut v, t, "text", q.problem) }
+        v.describe_live_polite()
+        v.row("actions", ui.Box { gap: 4.0 }) { mut v =>
+            if q.unavailable || q.refresh || q.pending.is_some() {
+                let label = if q.pending is .Some(p) && p.op.action == "delete" && !q.unavailable { "Retry delete" }
+                    else if q.unavailable { "Reload" } else { "Retry" }
+                action(mut v, t, label, .RetryCollection)
+            }
+            if !q.unavailable && !q.refresh { action(mut v, t, "Discard edit", .DiscardCollection) }
+        }
+    }
+}
+
+fn book_identity(mut v: ui.View<Msg>, b: Book, visible: Book, t: Palette, width: f32) {
+    v.row("work", ui.Box { gap: 18.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        if !b.cover.is_none() && cover_path(visible) == cover_path(b) {
+            detail_cover(mut v, b, t, if width < 420.0 { 62.0 } else { 86.0 })
+        }
+        v.col("identity", ui.Box { gap: 6.0 }) { mut v =>
+            panel_title(mut v, visible, t, if width < 420.0 { 24.0 } else { 32.0 })
+            if !visible.author.is_empty() { account_text(mut v, t, "author", visible.author) }
+        }
+    }
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
 }

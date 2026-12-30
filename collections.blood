@@ -1,0 +1,179 @@
+namespace pagehound_desktop
+
+@derive(std.Json)
+struct ListChange {
+    id: str = ""
+    kind: str = "collection"
+    item: str = ""
+    generation: str
+    base: u64 = 0
+    action: str
+    name: str = ""
+    member: str = ""
+}
+
+// Store both approved steps before sending the first. The second base is
+// unknown until the server returns its receipt, even for a new collection.
+@derive(std.Json)
+struct ListPlan {
+    op: ListChange
+    next_member: str = ""
+    next_id: str = ""
+    first: str = ""
+    label: str
+}
+
+struct ListSync {
+    pending: Option<ListPlan> = .None
+    path: str = ""
+    stored: str = ""
+    dirty: bool = false
+    refresh: bool = false
+    problem: str = ""
+    unavailable: bool = false
+}
+
+fn ListSync.free(q: ListSync) -> bool {
+    q.pending.is_none() && !q.dirty && !q.refresh && q.problem.is_empty()
+}
+
+fn ListSync.ready(q: ListSync) -> bool {
+    q.problem.is_empty() && !q.dirty && (q.pending.is_some() || q.refresh)
+}
+
+fn ListSync.request(q: ListSync, token: str) -> Option<Request> {
+    let .Some(p) = q.pending else { return .None }
+    if !q.ready() || q.path.is_empty() || q.stored != std.json.encode(p) { return .None }
+    .Some(Request { method: 1, path: "/v1/change", token: token.clone(), body: std.json.encode(p.op) })
+}
+
+fn ListPlan.valid(p: ListPlan, s: State) -> bool {
+    let .Some(server) = s.net.server else { return false }
+    let a = p.op
+    if a.kind != "collection" || a.generation != "${server.generation}" || !safe_item(a.item) ||
+        (try std.Uuid.parse(a.id)) is .Err || p.label.trim().is_empty() || p.label.len() > 16384 { return false }
+    if s.list_index(a.item) is .Some(j) && s.lists[j].shared { return false }
+    if a.action == "create" && (a.base != 0 || (try std.Uuid.parse(a.item)) is .Err) { return false }
+    let named = a.action == "create" || a.action == "rename"
+    let membership = a.action == "add" || a.action == "remove"
+    if !named && !membership && a.action != "delete" { return false }
+    if named {
+        if a.name.is_empty() || a.name != a.name.trim() || a.name.len() > 300 || a.name != p.label { return false }
+    } else if !a.name.is_empty() { return false }
+    if !p.first.is_empty() && (!(p.first == "create" && a.action == "add" || p.first == "remove" && a.action == "remove") ||
+        !p.next_member.is_empty() || a.base == 0) { return false }
+    if membership != !a.member.is_empty() || p.next_member.is_empty() != p.next_id.is_empty() { return false }
+    if !p.next_member.is_empty() && (!(a.action == "create" || a.action == "remove") ||
+        (try std.Uuid.parse(p.next_id)) is .Err || a.id == p.next_id || p.next_member == a.member) { return false }
+    for item in [a.member.clone(), p.next_member.clone()] {
+        if item.is_empty() { continue }
+        if !safe_item(item) { return false }
+        for b in s.books { if b.is_member(item) { break } } else { return false }
+    }
+    true
+}
+
+fn ListSync.enqueue(mut q: ListSync, move plan: ListPlan) {
+    q.pending = .Some(move plan)
+    q.dirty = true
+}
+
+fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if msg is .RetryCollection || msg is .DiscardCollection {
+        if s.net.collections.problem.is_empty() { return true }
+        if s.net.collections.unavailable {
+            if s.net.progress.pending.is_some() || !s.net.edits.free() || s.net.save.is_some() ||
+                (!s.net.work.free() && (!s.net.work.locked || s.net.work.pending.is_some())) ||
+                s.net.opening() || s.stream.handle != 0 || (s.current.is_some() && !s.inspecting) ||
+                s.net.transfer.stage != .Closed {
+                s.net.collections.problem = "Return to the library and finish pending saves before reloading collections."
+                return true
+            }
+            if s.current.is_some() { s.leave_book(.Shelf, mut cmds) }
+            s.invalidate_cover()
+            s.net.reload = true
+            return true
+        } else if msg is .DiscardCollection {
+            s.net.collections.pending = .None
+            s.net.collections.dirty = true
+            s.net.collections.refresh = true
+        } else if !s.net.collections.refresh && s.net.collections.pending.is_none() { return true }
+        else if s.net.collections.pending.is_some() {
+            // Check the file again under the lock before manual replay.
+            s.net.collections.dirty = true
+        }
+        s.net.collections.problem = ""
+        return true
+    }
+    if s.net.transfer.stage != .Closed || s.settings != .Closed { return false }
+    let book = s.current.is_some() && s.panel == .Collections
+    if !book && !(s.current.is_none() && s.browser.section == .Collections) { return false }
+    if msg is .Cancel { s.cancel_edit(); return true }
+    if msg is .Draft { text } && !(s.edit is .None) {
+        if text.len() <= 16384 && !(s.edit is .Delete) { s.draft = text.clone() }
+        return true
+    }
+    if !(msg is .Membership || msg is .Edit || msg is .Save) { return false }
+    if !s.net.work.free() || !s.net.collections.free() || !s.net.catalog_ready { return true }
+    let .Some(server) = s.net.server else { return true }
+    if msg is .Edit { task } {
+        let key = s.browser.group
+        if !(task is .Create || (!book && ((task is .Rename { id } && id == key) ||
+            (task is .Delete { id } && id == key)))) { return true }
+        s.begin_edit(task)
+        let page = ui.key("window").child("page")
+        let parent = if book && s.current is .Some(i) {
+            page.child("panel").child("collections-${s.books[i].id()}")
+        } else { page.child("shelf").child("books-Collections-$key-${s.browser.offset}") }
+        if !(s.edit is .Delete) { cmds.focus(parent.child("edit").child("draft")) }
+        return true
+    }
+    let op = ListChange { action: "", generation: "${server.generation}" }
+    let extra = ""
+    let label = ""
+    if msg is .Membership { id } {
+        let .Some(i) = s.current else { return true }
+        let .Some(j) = s.personal(id) else { return true }
+        if !(s.edit is .None) { return true }
+        let b = s.books[i].project(s.browser.scope)
+        let list = s.lists[j]
+        label = list.name.clone()
+        op.base = list.revision
+        op.item = id.clone()
+        op.action = "remove"
+        for key in [b.ebook.clone(), b.audio.clone()] {
+            if key.is_empty() || !list.items.contains(key) { continue }
+            if op.member.is_empty() { op.member = key.clone() } else { extra = key.clone() }
+        }
+        if op.member.is_empty() { op.action = "add"; op.member = b.id() }
+        if op.member.is_empty() { return true }
+    } else {
+        if !(s.edit is .Delete) {
+            op.name = s.draft.trim()
+            if op.name.is_empty() || op.name.len() > 300 { return true }
+        }
+        label = op.name.clone()
+        match s.edit {
+            .Create => {
+                op.action = "create"
+                if s.current is .Some(i) {
+                    extra = s.books[i].project(s.browser.scope).id()
+                    if extra.is_empty() { return true }
+                }
+            }
+            .Rename { id } | .Delete { id } => {
+                let .Some(j) = s.personal(id) else { return true }
+                if id != s.browser.group || book { return true }
+                op.action = if s.edit is .Rename { "rename" } else { "delete" }
+                if s.edit is .Delete { label = s.lists[j].name.clone() }
+                op.base = s.lists[j].revision
+                op.item = id.clone()
+            }
+            _ => { return true }
+        }
+        s.cancel_edit()
+    }
+    s.net.notice = ""
+    s.net.collections.enqueue(ListPlan { op: move op, next_member: move extra, label })
+    true
+}

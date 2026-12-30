@@ -1,0 +1,330 @@
+namespace pagehound_desktop
+
+fn State.transfer_event(mut s: State, msg: Msg) -> bool {
+    if msg is .Upload || msg is .ManageAccess || msg is .ShareSeries {
+        if !s.transfer_ready() { return true }
+        let targets = s.net.targets()
+        if msg is .Upload && s.current.is_none() && s.net.can_upload() {
+            let .Some(a) = s.net.account else { return true }
+            let library = s.net.preferred(s.browser.scope)
+            s.net.transfer = Transfer { stage: .SelectFiles, destinations: move targets, library, readable: a.libraries.clone() }
+            if s.net.transfer.library.is_empty() && (!s.browser.scope.is_empty() ||
+                (s.net.options is .Some(opts) && opts.defaultPrivate)) {
+                s.net.transfer.message = "Choose an available destination before sending any files."
+            }
+        } else if msg is .ManageAccess { item } && s.current is .Some(i) && s.panel == .Details &&
+            s.net.advertised && s.books[i].edition_index(item).is_some() && safe_item(item) {
+            let .Some(j) = s.books[i].edition_index(item) else { return true }
+            let ed = s.books[i].editions[j]
+            if (ed.audienceRevision ?? 0) == 0 || !(ed.sharingActions is .Some(actions) && !actions.is_empty()) { return true }
+            let .Some(owner) = s.net.account else { return true }
+            s.net.transfer = Transfer { stage: .Sharing, origin_name: owner.library_name(ed.libraryId), destinations: move targets, subject: ed.title.clone(),
+                format: if ed.kind == "audio" { "audiobook" } else { "ebook" },
+                sharing: ShareChoice { action: "", item: item.clone() } }
+        } else if msg is .ShareSeries { series } && s.current.is_none() && s.browser.section == .Series &&
+            s.browser.group == series && s.net.private_enabled() && safe_item(series) {
+            let series_name = ""
+            for g in directory(s) { if g.id == series { series_name = g.name.clone(); break } }
+            if series_name.is_empty() { return true }
+            s.net.transfer = Transfer { stage: .ChooseAction, destinations: move targets, actions: ["share"], series_name,
+                sharing: ShareChoice { action: "share", series: series.clone() } }
+        } else { return true }
+        s.net.transfer.single_destination()
+        s.invalidate_cover()
+        return true
+    }
+    let stage = s.net.transfer.stage
+    if stage == .Closed { return false }
+    if msg is .RetryPlace || msg is .UseServer || msg is .CheckEdit || msg is .DiscardEdit || msg is .RetryEdit { return false }
+    if msg is .CancelTransfer || msg is .BackTransfer {
+        if stage == .Commit || stage == .CancelDraft { return true }
+        if msg is .BackTransfer {
+            if stage == .Decide { s.net.clear_review_art(); s.net.transfer.stage = .EditInfo; return true }
+            if stage == .ConfirmShare && !s.net.transfer.skipped_choice {
+                s.net.clear_review_art()
+                s.net.transfer.stage = .ChooseAction
+                s.net.transfer.preview = .None
+                return true
+            }
+            if (stage == .Failed && s.net.transfer.retry_stage != .Closed) || stage == .Uncertain || stage == .Start || stage == .Send || stage == .Review ||
+                stage == .EditInfo || stage == .Inspect || (stage == .SelectFiles && !s.net.transfer.files.is_empty()) { return true }
+        }
+        if stage == .Uncertain {
+            s.net.confirm_clear = true
+            s.finish_transfer("", "Check your library before starting another change.")
+            return true
+        }
+        if stage == .Start {
+            // Wait for the draft identifier, then cancel without sending any files.
+            s.net.transfer.cancel = true
+            return true
+        }
+        s.cancel_transfer()
+        return true
+    }
+    if msg is .ExpandTracks && (stage == .SelectFiles || stage == .EditInfo) {
+        s.net.transfer.show_tracks = !s.net.transfer.show_tracks
+        return true
+    }
+    if stage == .Failed && s.net.transfer.blocked_move && msg is .ShareAction { action: "withdraw" } &&
+        s.net.transfer.actions.contains("withdraw") {
+        s.net.transfer.blocked_move = false
+        s.net.transfer.sharing.action = "withdraw"
+        s.net.transfer.message = ""
+        s.net.transfer.stage = .Preview
+        return true
+    }
+    if msg is .RetryTransfer && stage == .Failed {
+        let retry = s.net.transfer.retry_stage
+        if retry == .Closed { return true }
+        if retry == .Send {
+            // A lost chunk response gives us no safe next offset. Start over
+            // only after cancelling this draft, keeping the open file handles.
+            s.net.transfer.stage = .CancelDraft
+        } else {
+            s.net.transfer.stage = retry
+            if retry == .Review { s.net.transfer.reviewed = .None }
+            s.net.transfer.retry_stage = .Closed
+        }
+        s.net.transfer.message = ""
+        return true
+    }
+    if msg is .RetryTransfer && stage == .Uncertain {
+        if s.net.transfer.confirmed is .Some(p) && p.retryable() && !s.net.confirm_clear {
+            s.net.transfer.stage = .Commit
+            s.net.transfer.message = ""
+        }
+        return true
+    }
+    if stage == .SelectFiles && msg is .PickFiles && s.net.transfer.draft.is_empty() && s.net.transfer.destination(s.net.transfer.library).is_some() { s.net.transfer.stage = .Picking; return true }
+    if msg is .Destination { id } && (stage == .SelectFiles || stage == .EditInfo || stage == .ChooseAction) {
+        let .Some(dest) = s.net.transfer.destination(id) else { return true }
+        if stage == .ChooseAction {
+            if dest.visibility != "shared" || !s.net.transfer.actions.contains("share") { return true }
+            s.net.transfer.sharing.action = "share"
+            s.net.transfer.sharing.library = id.clone()
+            s.net.transfer.stage = .Preview
+        } else if s.net.transfer.library != id {
+            s.net.transfer.library = id.clone()
+            s.net.transfer.reviewed = .None
+            s.net.transfer.restoring = false
+        }
+        s.net.transfer.message = ""
+        return true
+    }
+    if stage == .SelectFiles && msg is .SendFiles {
+        if s.net.transfer.files.is_empty() || s.net.transfer.destination(s.net.transfer.library).is_none() ||
+            !s.net.can_upload() || s.net.transfer.files.len() != s.local_files.len() { return true }
+        s.net.transfer.stage = if s.net.transfer.draft.is_empty() { .Start } else { .Send }
+        s.net.transfer.message = ""
+        return true
+    }
+    if msg is .Existing { item } && safe_item(item) {
+        if (stage == .Decide || stage == .EditInfo) && s.net.transfer.reviewed is .Some(review) &&
+            review.existing is .Some(found) && found.item == item && found.library == s.net.transfer.library {
+            s.net.transfer.open_item = item.clone()
+            s.cancel_transfer()
+        } else if stage == .ConfirmShare && s.net.transfer.preview is .Some(preview) {
+            for ed in preview.editions {
+                if ed.status == "duplicate" && ed.existing == .Some(item.clone()) {
+                    s.finish_transfer(item, "")
+                    return true
+                }
+            }
+        }
+        return true
+    }
+    if stage == .EditInfo {
+        if s.net.transfer.reviewed is .Some(review) && review.existing.is_some() {
+            if msg is .ChangeDestination && s.net.advertised && s.net.transfer.destinations.len() > 1 {
+                s.net.transfer.reviewed = .None
+                s.net.transfer.library = ""
+                s.net.transfer.focus = true
+                s.net.transfer.restoring = false
+            }
+            return true
+        }
+        if !s.net.transfer.restoring {
+            if msg is .UploadTitle { text } && text.len() <= 16384 { s.net.transfer.title = text.clone() }
+            if msg is .UploadAuthor { text } && text.len() <= 16384 { s.net.transfer.author = text.clone() }
+        }
+        if msg is .ReviewFiles && s.net.transfer.destination(s.net.transfer.library).is_some() {
+            if !valid_info(s.net.transfer.title, s.net.transfer.author) {
+                s.net.transfer.message = "Enter a title and check the length of the title and author."
+            } else if s.net.advertised {
+                s.net.transfer.stage = .Review
+                s.net.transfer.message = ""
+            } else {
+                s.net.transfer.confirm_upload("publish", true)
+                s.net.transfer.message = ""
+            }
+        }
+    } else if stage == .Decide && msg is .ConfirmUpload { action } {
+        s.net.transfer.confirm_upload(action, !s.net.advertised)
+        if s.net.transfer.stage == .Commit { s.net.clear_review_art() }
+    } else if stage == .ChooseAction {
+        if msg is .ShareAction { action } && action != "share" && s.net.transfer.actions.contains(action) && sharing_action(action) {
+            s.net.transfer.sharing.action = action.clone()
+            s.net.transfer.sharing.library = ""
+            s.net.transfer.message = ""
+            s.net.transfer.stage = .Preview
+        }
+    } else if stage == .ConfirmShare && msg is .ConfirmShare {
+        s.net.transfer.confirm_share()
+        if s.net.transfer.stage == .Commit { s.net.clear_review_art() }
+    }
+    true
+}
+
+// The confirmation still names the destination. Never skip past other
+// choices such as delete or move back.
+fn Transfer.single_destination(mut u: Transfer) {
+    if u.stage != .ChooseAction || u.actions.len() != 1 || u.actions[0] != "share" { return }
+    let only = ""
+    for dest in u.destinations {
+        if dest.visibility != "shared" { continue }
+        if !only.is_empty() { return }
+        only = dest.id.clone()
+    }
+    if only.is_empty() { return }
+    u.sharing.action = "share"
+    u.sharing.library = move only
+    u.skipped_choice = true
+    u.stage = .Preview
+}
+
+fn State.cancel_transfer(mut s: State) {
+    s.net.transfer.retry_stage = .Closed
+    s.net.clear_review_art()
+    if s.net.job == .Transfer { s.net.job = .Idle; s.net.request = 0 }
+    if s.net.retry == .Transfer { s.net.retry = .NoResume }
+    if s.net.transfer.draft.is_empty() {
+        s.net.transfer = Transfer {}
+        s.queue_covers()
+    } else { s.net.transfer.stage = .CancelDraft }
+}
+
+fn State.finish_transfer(mut s: State, item: str, message: str) {
+    s.net.clear_review_art()
+    s.net.transfer = Transfer {}
+    s.net.reopen = item.clone()
+    s.net.feedback = message.clone()
+    s.net.reload = true
+}
+
+fn Transfer.confirm_upload(mut u: Transfer, action: str, legacy: bool) {
+    let .Some(dest) = u.destination(u.library) else { return }
+    let .Some(review) = u.reviewed else { return }
+    if !valid_info(u.title, u.author) || review.existing.is_some() || !safe_item(u.draft) { return }
+    if !legacy && (review.library != .Some(dest.id.clone()) || review.decisionId.is_empty() ||
+        review.title != u.title || review.author != u.author || review.restoring != u.restoring) { return }
+    let name = dest.label()
+    if dest.visibility == "private" {
+        if legacy { return }
+        if action != "keep_private" {
+            let .Some(other) = review.r#match else { return }
+            if action != (if other.duplicate { "open_shared" } else { "share" }) { return }
+            if !u.allows_match(other) { return }
+            name = shared_label(other.name)
+        }
+    } else if dest.visibility != "shared" || action != "publish" { return }
+    let op = Publication { title: u.title.clone(), author: u.author.clone(), library: dest.id.clone(),
+        restoring: u.restoring, action: action.clone(), decisionId: review.decisionId.clone() }
+    u.confirmed = .Some(Confirmed { operation: move op, legacy, draft: u.draft.clone(), destination: move name })
+    u.stage = .Commit
+}
+
+fn sharing_action(action: str) -> bool {
+    action == "share" || action == "move_back" || action == "withdraw" || action == "delete_private"
+}
+
+fn Transfer.confirm_share(mut u: Transfer) {
+    let .Some(p) = u.preview else { return }
+    if !p.canConfirm || !u.accepts_preview(p) { return }
+    let op = Publication { title: "", author: "", restoring: false, library: p.library.clone(),
+        action: p.action.clone(), decisionId: p.decisionId.clone() }
+    let confirmed = Confirmed { draft: "", legacy: false, operation: move op, destination: p.destination_label() }
+    for ed in p.editions {
+        if ed.status == "ready" {
+            confirmed.included.push(ed.item.clone())
+            let format = if ed.kind == "audio" { "Audiobook" } else { "Ebook" }
+            confirmed.subjects.push("${ed.title} ($format)")
+        }
+        else { confirmed.skipped.push(ed.item.clone()) }
+    }
+    if confirmed.included.is_empty() { return }
+    u.confirmed = .Some(move confirmed)
+    u.stage = .Commit
+}
+
+fn Transfer.accepts_preview(u: Transfer, p: SharePreview) -> bool {
+    if p.decisionId.is_empty() || p.action != u.sharing.action || !safe_item(p.library) ||
+        !u.actions.contains(p.action) || p.message.trim().is_empty() || p.editions.is_empty() { return false }
+    if p.action == "share" {
+        let .Some(target) = u.destination(u.sharing.library) else { return false }
+        if p.library != target.id || target.visibility != "shared" || p.name != target.name { return false }
+    }
+    if !u.sharing.item.is_empty() && (p.editions.len() != 1 || p.editions[0].item != u.sharing.item) { return false }
+    let ids = std.Set.new<str>()
+    for ed in p.editions {
+        if !safe_item(ed.item) || !ids.insert(ed.item.clone()) || (ed.kind != "epub" && ed.kind != "audio") ||
+            !(ed.status == "duplicate" || ed.status == "missing" || ed.status == "ready") { return false }
+    }
+    true
+}
+
+// Only keep the local selection and draft for the same authenticated
+// account while replacing the stale catalog. No reviewed choice survives.
+fn State.park_upload(mut s: State) -> bool {
+    let u = s.net.transfer
+    if !s.net.advertised || u.files.is_empty() || u.cancel ||
+        u.stage == .CancelDraft || u.stage == .Closed { return false }
+    // Only the exact durable request may recover an interrupted publication.
+    if u.confirmed is .Some(p) && (u.draft.is_empty() || p.draft != u.draft || !s.net.confirmation_ready()) { return false }
+    if u.stage == .Uncertain && u.confirmed.is_none() { return false }
+    let stage: Stage = if u.sent < u.total { .SelectFiles }
+        else if u.stage == .Inspect || u.retry_stage == .Inspect { .Inspect } else { .EditInfo }
+    s.net.parked_upload = .Some(Transfer { stage, draft: u.draft.clone(), confirmed: u.confirmed.clone(), files: u.files.clone(),
+        order: u.order.clone(), total: u.total, sent: u.sent, part: u.part, offset: u.offset,
+        title: if u.restoring { "" } else { u.title.clone() },
+        author: if u.restoring { "" } else { u.author.clone() } })
+    s.net.clear_review_art()
+    s.net.transfer = Transfer {}
+    true
+}
+
+fn State.resume_upload(mut s: State) {
+    let .Some(draft) = std.mem.replace(mut s.net.parked_upload, .None) else { return }
+    let .Some(a) = s.net.account else { return }
+    draft.destinations = s.net.targets()
+    draft.readable = a.libraries.clone()
+    if draft.confirmed.is_some() {
+        draft.stage = .Uncertain
+        s.net.transfer = move draft
+        return
+    }
+    if !s.net.can_upload() || !s.net.advertised {
+        s.net.notice = "Upload access is no longer available."
+        if !draft.draft.is_empty() {
+            draft.stage = .CancelDraft
+            s.net.transfer = move draft
+        }
+        return
+    }
+    draft.message = "Your library access changed. Choose where to add this book."
+    s.net.transfer = move draft
+}
+
+// Best effort on normal exit. A published or uncertain change is never canceled.
+fn State.abandon_draft(mut s: State) needs { HTTPS } {
+    if s.net.parked_upload is .Some(saved) && s.net.transfer.stage == .Closed {
+        s.net.transfer = saved.clone()
+        s.net.parked_upload = .None
+    }
+    let stage = s.net.transfer.stage
+    if stage == .Start { s.net.transfer.cancel = true; return }
+    if stage == .Commit || stage == .Uncertain || stage == .CancelDraft || s.net.transfer.draft.is_empty() { return }
+    let old = s.net.request
+    s.cancel_transfer()
+    if old != 0 && old != s.net.request { HTTPS.drop(old) }
+}

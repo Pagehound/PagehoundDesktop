@@ -1,0 +1,162 @@
+namespace pagehound_desktop
+
+priv fn narration_sample() -> State {
+    let s = edit_sample()
+    let a = s.books[0].editions[0].clone()
+    a.pair = .Some("e")
+    a.mapId = .Some("matched")
+    a.tied = true
+    a.follow = "together"
+    let e = Edition { kind: "epub", title: "Book", author: "A", id: "e", pair: .Some("a"),
+        generation: std.text.repeat("b", 64), mapId: .Some("matched"), tied: true, follow: "together" }
+    s.books = works(Catalog { items: [e, a] })
+    s.books[0].switchable = true
+    s.books[0].timing = Timing { id: "matched", points: [Point { ms: 23000, until: 29000, row: 0, word: 0 }] }
+    s.panel = .Details
+    s.listen_book()
+    assert s.mode == .Listen && s.books[0].duration == 30 * RATE
+    move s
+}
+
+test "closing partway through a drag saves the last played frame, never the preview" {
+    provide { HTTPS, Media } {
+        let s = narration_sample()
+        let c = ui.Cmds.new<Msg>()
+        s.books[0].frame = 8 * RATE
+        s.player.playing = true
+        assert s.stream_event(.Scrub { kind: .Start, frame: 18 * RATE }, mut c)
+        assert s.stream_event(.Scrub { kind: .Move, frame: 28 * RATE }, mut c)
+        assert s.net.progress.pending.is_none()
+        s.finish_stream()
+        assert s.player.drag.is_none() && s.books[0].frame == 8 * RATE && !s.player.playing
+        let .Some(p) = s.net.progress.pending else { assert false; return }
+        assert p.request.seconds == 8.0 && !p.request.finished && p.later.is_none()
+    }
+}
+
+test "autosave counts playing time across decoder replacement, only advancing on acceptance" {
+    provide { HTTPS, Media } {
+        let s = narration_sample()
+        s.periodic_audio(0)
+        s.periodic_audio(20000000000)
+        assert s.stream.elapsed == 0
+        s.books[0].frame = 11 * RATE
+        s.periodic_audio(31000000000)
+        s.stop_stream()
+        s.periodic_audio(90000000000)
+        assert s.net.progress.pending.is_none()
+        s.books[0].frame = 13 * RATE
+        s.net.progress.changed = true
+        s.periodic_audio(91000000000)
+        assert s.stream.checkpoint == 0 && s.net.progress.pending.is_none()
+        s.net.progress.changed = false
+        s.books[0].frame = 14 * RATE
+        s.periodic_audio(91100000000)
+        assert s.stream.checkpoint == 14 * RATE && s.net.progress.pending.is_some()
+    }
+}
+
+test "a companion position invalidates old audio before a range response or tick" {
+    let s = narration_sample()
+    let .Some(j) = s.books[0].edition_index("a") else { assert false; return }
+    s.stream.item = "a"
+    s.stream.generation = s.books[0].editions[j].generation.clone()
+    assert s.owns_audio()
+    s.stream.generation = "old"
+    assert !s.owns_audio()
+    s.stream.generation = s.books[0].editions[j].generation.clone()
+    s.player.drag = .Some(Scrub { origin: RATE, resume: true })
+    s.stream.elapsed = 11000000000
+    s.books[0].frame = 25 * RATE
+    s.adopt_audio(s.books[0].frame)
+    assert !s.owns_audio() && s.stream.elapsed == 0 && s.player.drag.is_none()
+    s.audio_checkpoint()
+    assert s.net.progress.pending.is_none()
+}
+
+test "switching from Listen to Read Along with five seconds left preserves the active seek" {
+    provide { HTTPS, Media } {
+        let s = narration_sample()
+        let c = ui.Cmds.new<Msg>()
+        assert s.stream_event(.Seek { frame: 25 * RATE }, mut c)
+        s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":25},\"tied\":true}")
+        let switch = Msg.Select { mode: .Along }
+        assert !s.stream_event(switch, mut c)
+        assert s.account_event(switch, mut c)
+        assert s.mode == .Along && !s.stream.replay && s.books[0].frame == 25 * RATE
+        s.panel = .Details
+        s.request_mode(.Listen)
+        assert s.mode == .Listen && s.stream.replay
+    }
+}
+
+test "a delayed seek receipt preserves completion of both editions before replay" {
+    let s = narration_sample()
+    s.books[0].frame = 27 * RATE
+    s.audio_checkpoint()
+    let .Some(first) = s.net.progress.pending else { assert false; return }
+    let issued = first.clone()
+    issued.request.id = "791b4894-a8f4-46d1-8012-1eead75b819a"
+    s.net.progress.pending = .Some(move issued)
+    s.books[0].frame = 30 * RATE
+    s.audio_checkpoint(true)
+    for second in [1u64, 2u64] {
+        s.books[0].frame = second * RATE
+        s.audio_checkpoint()
+    }
+    let .Some(all) = s.net.progress.pending else { assert false; return }
+    let restored = std.json.decode<Pending>(std.json.encode(all))?
+    assert valid_pending(s.books, restored) && restored.replaySeconds == .Some(2.0)
+    assert restored.request.seconds == 27.0 && !restored.request.id.is_empty()
+    s.net.progress.pending = .Some(move restored)
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":27},\"tied\":true}")
+    let .Some(end) = s.net.progress.pending else { assert false; return }
+    assert end.request.finished && end.request.mapId == "matched" && end.request.base == 1
+    assert end.later is .Some(next) && !next.finished && next.seconds == 2.0
+    s.books[0].frame = 3 * RATE
+    s.audio_checkpoint()
+    s.place_result(200, "{\"revision\":2,\"place\":{\"revision\":2,\"seconds\":30,\"finished\":true},\"otherRevision\":1,\"otherPlace\":{\"revision\":1,\"finished\":true},\"tied\":false}")
+    let .Some(again) = s.net.progress.pending else { assert false; return }
+    assert !again.request.finished && again.request.seconds == 3.0 && again.request.mapId.is_empty()
+    assert again.request.base == 2 && again.request.otherBase == 1 && again.later.is_none()
+    s.place_result(200, "{\"revision\":3,\"place\":{\"revision\":3,\"seconds\":3},\"tied\":false}")
+    let .Some(e) = s.books[0].edition_index("e") else { assert false; return }
+    assert s.books[0].editions[e].saved().finished && s.net.progress.pending.is_none()
+}
+
+test "accepting a listening time near the end takes precedence over automatic replay" {
+    for target in [Mode.Listen, .Along] {
+        let s = narration_sample()
+        s.books[0].frame = 25 * RATE
+        s.panel = .Details
+        s.net.handoff.choice = .Some(target)
+        s.choose_place(.Listen)
+        assert s.net.handoff.accepting == .Some(target)
+        s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":25},\"tied\":true}")
+        assert s.panel == .None && s.mode == target && s.books[0].frame == 25 * RATE
+        assert !s.stream.replay && s.net.progress.pending.is_none()
+    }
+}
+
+test "a terminal account response saves the origin of an interrupted seek, excluding revoked access" {
+    for job in [Job.Renew, .Activity] {
+        let s = narration_sample()
+        s.net.job = job
+        s.net.retry = .Activity
+        s.player.drag = .Some(Scrub { origin: 8 * RATE, resume: true })
+        s.books[0].frame = 19 * RATE
+        s.checkpoint_disconnect(403)
+        assert s.player.drag.is_some() && s.net.progress.pending.is_none()
+        s.checkpoint_disconnect(401)
+        assert s.books[0].frame == 8 * RATE && s.player.drag.is_none()
+        assert s.net.progress.pending is .Some(p) && p.request.seconds == 8.0
+    }
+    let s = narration_sample()
+    s.net.job = .Activity
+    s.player.drag = .Some(Scrub { origin: 6 * RATE, resume: true })
+    s.books[0].frame = 10 * RATE
+    s.checkpoint_disconnect(401)
+    assert s.player.drag.is_some() && s.net.progress.pending.is_none()
+    s.checkpoint_disconnect(426)
+    assert s.net.progress.pending is .Some(p) && p.request.seconds == 6.0
+}

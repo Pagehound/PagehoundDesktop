@@ -36,9 +36,12 @@ fn showing_books(b: Browser) -> bool { b.section == .Books || !b.group.is_empty(
 fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
     v.row("toolbar", ui.Box { w: .Hug, min_h: 52.0, align: .Center, gap: 4.0 }) { mut v =>
         if s.browser.filters {
+            if s.filter != .All || s.browser.status != .Any {
+                action(mut v, t, "Clear filters", .Clear)
+            }
             action(mut v, t, "Done", .Filters, true)
-            action(mut v, t, "Clear filters", .Clear)
         } else {
+            if s.net.can_upload() && s.transfer_ready() { action(mut v, t, "Upload", .Upload, false, .None, v.width() >= 520.0) }
             action(mut v, t, "Filters", .Filters)
             if showing_books(s.browser) {
                 v.row("layout", segments(mut v, t)) { mut v =>
@@ -51,6 +54,9 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
 }
 
 fn filter_summary(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    if !s.browser.scope.is_empty() && s.net.account is .Some(a) {
+        account_text(mut v, t, "audience", scope_label(a, s.browser.scope))
+    }
     let filtered = s.filter != .All || s.browser.status != .Any
     let sorted = s.browser.order != .Default
     if !filtered && !sorted { return }
@@ -68,6 +74,7 @@ fn filter_summary(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
 fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current: Msg, width: f32) {
     v.col(title, ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         v.text("label", title, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+        v.describe_heading()
         let cols: u64 = if width >= 860.0 { 6 } else if width >= 485.0 { 3 } else if width >= 334.0 { 2 } else { 1 }
         for r in 0..((items.len() + cols - 1) / cols) {
             v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
@@ -79,7 +86,13 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
                         .Progress { value } => progress_name(value)
                         _ => ""
                     }
-                    choice(mut v, t, label, option, option == current)
+                    let selected = match (option, current) {
+                        (.FilterBy { value: x }, .FilterBy { value: y }) => x == y
+                        (.Order { value: x }, .Order { value: y }) => x == y
+                        (.Progress { value: x }, .Progress { value: y }) => x == y
+                        _ => false
+                    }
+                    choice(mut v, t, label, option, selected)
                 }
             }
         }
@@ -87,6 +100,33 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
 }
 
 fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    if s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1) {
+        v.col("audience", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            let bar = if width >= 285.0 { v.open_row("scope", segments(mut v, t)) } else { v.open_col("scope", segments(mut v, t)) }
+            for value in ["", "shared", "private"] {
+                if !value.is_empty() && !s.net.private_enabled() { continue }
+                choice(mut v, t, scope_label(a, value), .Scope { value: value.clone() }, s.browser.scope == value ||
+                    (value == "shared" && s.browser.scope.starts_with("id:")))
+            }
+            v.end(move bar)
+            if s.net.private_enabled() && (s.browser.scope.is_empty() || s.browser.scope == "private") { return }
+            for lib in a.libraries {
+                if lib.visibility == "private" { continue }
+                let key = "id:${lib.id}"
+                let selected = key == s.browser.scope
+                let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
+                v.row(key, ui.Box { min_h: 44.0, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 7.0),
+                    style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
+                    activate(mut v, .Scope { value: key.clone() }, lib.library_label())
+                    v.describe_radio(selected)
+                    glyph(mut v, "library", .Library, 19.0, t.accent)
+                    v.decorative()
+                    v.text_box("name", lib.library_label(), .Fill, .Hug, v.style(type_style(if selected { t.accent } else { t.ink }, 16.0)))
+                    if selected { glyph(mut v, "selected", .Tick, 18.0, t.accent); v.decorative() }
+                }
+            }
+        }
+    }
     let formats: Vec<Msg> = []
     for value in [Filter.All, .Ebooks, .Audio, .Both, .MissingAudio, .MissingText] {
         formats.push(.FilterBy { value })

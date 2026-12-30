@@ -1,0 +1,107 @@
+"""Seed a handoff map in the test harness's disposable Pagehound only."""
+import contextlib
+import hashlib
+import http.client
+import json
+import re
+from pathlib import Path
+import sqlite3
+import ssl
+import sys
+import time
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+
+root = Path(sys.argv[1]).resolve()
+assert root.parent == Path(".blood").resolve() and root.name.startswith("https.")
+assert (root / "match" / "mail.epub").is_file()
+port = int(sys.argv[2])
+cert = ssl.create_default_context(cafile=str(root / "cert.pem"))
+token = None
+
+
+def call(path, body=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    with contextlib.closing(http.client.HTTPSConnection("localhost", port, context=cert, timeout=5)) as client:
+        client.request("GET" if body is None else "POST", "/v1/" + path,
+                       None if body is None else json.dumps(body), headers)
+        result = client.getresponse()
+        assert result.status == 200, (path, result.status)
+        return json.loads(result.read() or b"{}")
+
+
+session = call("session", {"username": "matched", "password": "sample-local-127"})
+token = session["accessToken"]
+try:
+    items = call("catalog")["items"]
+    ebook = next(row for row in items if row["kind"] == "epub")
+    audio = next(row for row in items if row["kind"] == "audio")
+    if not ebook.get("pair"):
+        call("change", dict(kind="join", id=str(uuid.uuid4()), item=ebook["id"], other=audio["id"],
+                            base=ebook["pairRevision"], otherBase=audio["pairRevision"],
+                            generation=ebook["generation"], otherGeneration=audio["generation"]))
+    ebook = call("items/" + ebook["id"])
+    # The background indexer may still be working through the paginated
+    # library. Compute this ASCII fixture's profile independently of Desktop.
+    with zipfile.ZipFile(root / "match" / "mail.epub") as archive:
+        chapter = ET.fromstring(archive.read("chapter.xhtml"))
+        rows = [re.findall("[a-z0-9]+", p.text.lower()) for p in chapter.findall(".//{*}p")]
+    assert list(map(len, rows)) == [22, 24, 22, 13]
+    words = " ".join(word for row in rows for word in row)
+    spine = [{"words": 81, "sha256": hashlib.sha256(words.encode("ascii")).hexdigest()}]
+    if "textProfile" in ebook:
+        assert ebook["textProfile"]["spine"] == spine
+    job = str(uuid.uuid4())
+    # No analysis job runs. The fixture has four paragraphs of known length.
+    with contextlib.closing(sqlite3.connect(root / "state" / "library.sqlite")) as db, db:
+        db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
+                      VALUES(?,?,?,?,'align','ready',0,0,?,100)""",
+                   (job, session["userId"], audio["id"], ebook["id"], int(time.time() * 1000)))
+        db.execute("INSERT INTO native_maps VALUES(?,?,?,?,?)",
+                   (job, ebook["generation"], audio["generation"], json.dumps(spine), ebook["pairRevision"]))
+        db.executemany("INSERT INTO native_cues VALUES(?,?,?,0,?)",
+                       [(job, ms, word, row) for ms, word, row in [
+                           (0,0,0), (2000,8,0), (4000,16,0), (6000,22,1), (8000,30,1),
+                           (10000,38,1), (12000,46,2), (14000,54,2), (16000,62,2),
+                           (18000,68,3), (20000,72,3)]])
+    call("change", dict(kind="follow", id=str(uuid.uuid4()), item=ebook["id"], mode="together",
+                        generation=ebook["generation"], base=ebook["followRevision"],
+                        otherGeneration=audio["generation"], pairRevision=ebook["pairRevision"]))
+    assert call("items/" + ebook["id"])["mapId"] == job
+    assert call("maps/" + job)["anchors"][6][0] == 12000
+finally:
+    call("logout", {})
+
+token = None
+session = call("session", {"username": "finisher", "password": "sample-local-127"})
+token = session["accessToken"]
+try:
+    copy = call("items/" + ebook["id"])
+    assert copy["mapId"] == job
+    if copy["follow"] != "ask":
+        call("change", dict(kind="follow", id=str(uuid.uuid4()), item=copy["id"], mode="ask",
+                            generation=copy["generation"], base=copy["followRevision"],
+                            otherGeneration=audio["generation"], pairRevision=copy["pairRevision"]))
+    call("change", dict(kind="finishPreference", id=str(uuid.uuid4()), item=session["userId"],
+                        base=0, markRead=True))
+finally:
+    call("logout", {})
+
+# Simulate two independently held listening sessions. Both belong only to
+# this disposable account. Resolve them through the public API in Desktop.
+token = None
+session = call("session", {"username": "decisions", "password": "sample-local-127"})
+token = session["accessToken"]
+try:
+    now = int(time.time() * 1000)
+    with contextlib.closing(sqlite3.connect(root / "state" / "library.sqlite")) as db, db:
+        db.executemany("""INSERT INTO native_held(id,user,item,seconds,updated,revision,source,client_time)
+                          VALUES(?,?,?,?,?,1,?,0)""",
+                       [(str(uuid.uuid4()), session["userId"], audio["id"], seconds, now+i, f"test:{i}")
+                        for i, seconds in enumerate([9, 16])])
+    assert len(call("items/" + audio["id"])["held"]) == 2
+finally:
+    call("logout", {})

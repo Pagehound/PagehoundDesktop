@@ -91,18 +91,18 @@ test "one place follows the book through paragraph selection, seeking and reopen
         let s = State { books: library()? }
         let cmds = ui.Cmds.new<Msg>()
         for i in [0u64, 2u64] {
-            on(mut s, .Open { index: i }, mut cmds)
+            open_sample(mut s, i, mut cmds)
             on(mut s, .ReadAt { paragraph: 3 }, mut cmds)
             assert page_start(s.books[i]) == 2
             on(mut s, .Shelf, mut cmds)
             on(mut s, .FilterBy { value: .Audio }, mut cmds)
-            on(mut s, .Open { index: i }, mut cmds)
+            open_sample(mut s, i, mut cmds)
             assert s.mode == .Listen && s.books[i].frame == s.books[i].cues[3].start
             let middle = RATE * 10 + 37
             on(mut s, .Seek { frame: middle }, mut cmds)
             on(mut s, .Shelf, mut cmds)
             on(mut s, .FilterBy { value: .Ebooks }, mut cmds)
-            on(mut s, .Open { index: i }, mut cmds)
+            open_sample(mut s, i, mut cmds)
             assert s.mode == .Read && page_start(s.books[i]) == 0
             assert passage(s.books[i].cues, s.books[i].frame) == .Some(1)
             on(mut s, .Select { mode: .Along }, mut cmds)
@@ -141,7 +141,7 @@ test "opening from Audio, scrubbing past the end and closing preserves the right
         let s = State { books: library()? }
         let cmds = ui.Cmds.new<Msg>()
         on(mut s, .FilterBy { value: .Audio }, mut cmds)
-        on(mut s, .Open { index: 0 }, mut cmds)
+        open_sample(mut s, 0, mut cmds)
         assert s.mode == .Listen
         s.player.device = Audio.dummy(RATE.to_i32())
         assert s.player.device != 0
@@ -158,8 +158,179 @@ test "opening from Audio, scrubbing past the end and closing preserves the right
         assert s.books[0].frame == paused && !s.player.playing
         on(mut s, .Shelf, mut cmds)
         assert s.player.device == 0 && s.current.is_none()
-        on(mut s, .Open { index: 2 }, mut cmds)
+        open_sample(mut s, 2, mut cmds)
         on(mut s, .Tick, mut cmds)
         assert s.books[2].frame == 0 && s.books[0].frame == paused
     }
+}
+
+test "the eight narration rates change duration without transposing a steady voice" {
+    // A 200 Hz test tone with an incomplete last window.
+    let frames = RATE + 51
+    let pcm: Vec<u8> = []
+    for i in 0..frames {
+        let sample = (std.f64.sin(i.to_f64() * 6.283185307 / 80.0) * 15000.0).to_i32()
+        pcm.push((sample & 255).to_u8())
+        pcm.push(((sample >> 8) & 255).to_u8())
+    }
+    let labels: Vec<str> = []
+    for q in speeds() {
+        labels.push(speed_label(q))
+        let output = stretch(pcm, q)
+        let n = output.len() / 2
+        assert n == (frames * 4 + q - 1) / q
+        if q == 4 { assert pcm == output }
+        let cycles: u64 = 0
+        for i in 1..n {
+            if std.bytes.load_i16_le(output, 2 * i - 2) <= 0 && std.bytes.load_i16_le(output, 2 * i) > 0 {
+                cycles += 1
+            }
+        }
+        assert std.f64.abs(cycles.to_f64() * RATE.to_f64() / n.to_f64() - 200.0) < 5.0
+    }
+    assert labels == ["0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×", "2.5×", "3×"]
+    assert stretch(pcm, 0).is_empty()
+    assert stretch(pcm[0..10], 3).len() == 14
+    assert stretch(Vec.filled<u8>(TEMPO_LIMIT * 2 + 2, 0), 3).is_empty()
+}
+
+test "speed changes, playback, scrubbing and a final partial buffer follow source frames" {
+    provide { std.sys.Host, Audio } {
+        let books = library()?
+        let b = books[0].clone()
+        let p = Player { device: Audio.dummy(RATE.to_i32()) }
+        assert p.device != 0
+        let from = b.chapters[2].frame + 1
+        p.seek(mut b, from)
+        for q in speeds() {
+            p.change_speed(mut b, q)
+            assert p.quarters == q && !p.playing && b.frame == from
+            assert p.queued == (b.frames() * 4 + q - 1) / q - from * 4 / q
+            assert p.queued * 2 == Audio.remaining(p.device).to_u64()
+            assert p.source_frame(p.queued, b.frames()) == from
+            let half = p.source_frame(p.queued / 2, b.frames())
+            assert half >= (b.frames() + from) / 2 && half <= (b.frames() + from) / 2 + 2
+            assert p.source_frame(0, b.frames()) == b.frames()
+        }
+        p.toggle(mut b)
+        wait_for_queue(p.device, (p.queued * 2 - 1).to_u32())
+        p.change_speed(mut b, 5)
+        assert p.playing && b.frame > from && p.anchor == b.frame
+        p.scrub(mut b, .Start, RATE * 5)
+        p.change_speed(mut b, 6)
+        p.scrub(mut b, .End, RATE * 8)
+        assert p.playing && p.anchor == RATE * 8 && p.quarters == 6
+        p.seek(mut b, b.frames() - 1)
+        assert p.playing && p.queued == 1
+        wait_for_queue(p.device, 0)
+        p.sample(mut b)
+        assert !p.playing && b.frame == b.frames()
+        p.toggle(mut b)
+        assert b.frame == 0 && p.playing
+        p.stop(mut b)
+        assert p.rendered.is_empty() && p.device == 0
+    }
+}
+
+test "the transport skips 15 seconds and saves timed bookmarks without pausing" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        open_sample(mut s, 0, mut cmds)
+        on(mut s, .Select { mode: .Listen }, mut cmds)
+        on(mut s, .Skip { forward: false }, mut cmds)
+        assert s.books[0].frame == 0
+        on(mut s, .Skip { forward: true }, mut cmds)
+        assert s.books[0].frame == 15 * RATE
+        on(mut s, .Skip { forward: true }, mut cmds)
+        assert s.books[0].frame == s.books[0].frames()
+        on(mut s, .Skip { forward: false }, mut cmds)
+        assert s.books[0].frame == s.books[0].frames() - 15 * RATE
+        on(mut s, .Seek { frame: s.books[0].chapters[2].frame }, mut cmds)
+        on(mut s, .BookmarkTime, mut cmds)
+        let first = s.player.notice
+        assert s.books[0].marks[0].label == "0:15"
+        assert s.books[0].marks[0].frame == s.books[0].cues[2].start
+        on(mut s, .Speed { quarters: 7 }, mut cmds)
+        s.player.device = Audio.dummy(RATE.to_i32())
+        assert s.player.device != 0
+        on(mut s, .Play, mut cmds)
+        on(mut s, .Select { mode: .Along }, mut cmds)
+        wait_for_queue(s.player.device, (s.player.queued * 2 - 1).to_u32())
+        on(mut s, .BookmarkTime, mut cmds)
+        assert s.player.playing && s.mode == .Along && s.player.quarters == 7
+        let second = s.books[0].marks[1].frame
+        assert second > s.books[0].marks[0].frame && second == s.books[0].frame
+        on(mut s, .ClearNotice { token: first }, mut cmds)
+        assert s.player.saved == .Some(second)
+        on(mut s, .Show { panel: .Marks }, mut cmds)
+        on(mut s, .Jump { index: 1 }, mut cmds)
+        assert s.books[0].frame == second && s.mode == .Along
+        on(mut s, .Select { mode: .Read }, mut cmds)
+        assert s.books[0].frame == second && page_start(s.books[0]) == 2
+    }
+}
+
+test "chapters are independent of text alignment and use precise audio boundaries" {
+    provide { std.sys.Host } {
+        let books = library()?
+        for i in [0u64, 2u64, 3u64] {
+            let b = books[i].clone()
+            if i == 3 { assert b.chapters.len() == 3 && b.cues.is_empty() }
+            else { assert b.chapters.len() == 4 }
+            for j in 0..b.chapters.len() {
+                b.frame = b.chapters[j].frame
+                assert b.current_chapter() == .Some(j)
+                if i != 3 { assert b.cues[j].start == b.frame }
+                if j > 0 {
+                    b.frame -= 1
+                    assert b.current_chapter() == .Some(j - 1)
+                }
+            }
+            b.frame = b.frames()
+            assert b.current_chapter() == .Some(b.chapters.len() - 1)
+        }
+        let empty = AudioSection { start: 0.0, title: " " }
+        assert audio_chapters([empty.clone()], RATE)[0].title == "Chapter 1"
+        for start in [-0.5f64, 0.0, 0.000001, 1.0, 2.0] {
+            assert audio_chapters([empty.clone(), AudioSection { start, title: "End" }], RATE).is_empty()
+        }
+    }
+}
+
+test "a keyboard action replacing a dragged waveform settles the preview and keeps Play usable" {
+    provide { std.sys.Host, Audio } {
+        let s = samples()?
+        let cmds = ui.Cmds.new<Msg>()
+        open_sample(mut s, 0, mut cmds)
+        on(mut s, .Select { mode: .Listen }, mut cmds)
+        s.player.device = Audio.dummy(RATE.to_i32())
+        assert s.player.device != 0
+        let trigger = ui.Id { bits: 71 }
+        for msg in [Msg.SpeedMenu { trigger }, .Select { mode: .Along }, .Select { mode: .Listen }] {
+            on(mut s, .Play, mut cmds)
+            assert s.player.playing
+            on(mut s, .Scrub { kind: .Start, frame: RATE * 7 }, mut cmds)
+            assert s.player.drag.is_some() && !s.player.playing
+            on(mut s, msg.clone(), mut cmds)
+            assert s.player.drag.is_none() && s.player.playing && s.player.anchor == RATE * 7
+            if msg is .SpeedMenu {
+                assert s.player.speed_menu.is_some()
+                on(mut s, .SpeedMenu { trigger }, mut cmds)
+            }
+            on(mut s, .Play, mut cmds)
+            assert !s.player.playing
+        }
+        on(mut s, .Scrub { kind: .Start, frame: RATE * 3 }, mut cmds)
+        on(mut s, .Select { mode: .Along }, mut cmds)
+        assert s.player.drag.is_none() && !s.player.playing && s.books[0].frame == RATE * 3
+        on(mut s, .Shelf, mut cmds)
+    }
+}
+
+test "Listen uses a waveform and Read Along stays quiet for samples and streams" {
+    assert meter_bars(.Listen, 160) == 160
+    assert meter_bars(.Listen, 0) == 96
+    assert meter_bars(.Along, 160) == 0
+    assert meter_bars(.Along, 0) == 0
 }

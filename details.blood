@@ -1,0 +1,265 @@
+namespace pagehound_desktop
+
+// Web's detailbody has a separate back row and a 71rem reading area.
+// Keep the controls with the byline until they need their own row.
+fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let wide = width >= 736.0
+    let inset: f32 = if wide { 16.0 } else { 8.0 }
+    let body = std.num.min<f32>(1136.0, width)
+    let inner = body - 2.0 * inset
+    let cover = if wide { inner * 0.24 } else { std.num.clamp<f32>(inner * 0.34, 92.0, 176.0) }
+    let gap = if wide { inner * 0.09 } else { 16.0 }
+    let room = inner - cover - gap
+    let space: f32 = if wide { if v.height() >= 800.0 { 48.0 } else { 32.0 } } else { 24.0 }
+    v.scroll("details-${b.id()}", ui.Box { h: .Fill, align: .Center,
+        pad: ui.Insets { top: if wide { 24.0 } else { 8.0 }, bottom: space } }) { mut v =>
+        detail_navigation(mut v, s, b, t, width)
+        v.col("body", ui.Box { w: .Fixed { pt: body }, gap: space,
+            pad: ui.Insets { top: if wide { 32.0 } else { 16.0 } } }) { mut v =>
+            v.col("feature", ui.Box { gap: 16.0, pad: ui.Insets.xy(inset, 0.0) }) { mut v =>
+                v.row("summary", ui.Box { gap, align: .Center }) { mut v =>
+                    detail_cover(mut v, b, t, cover)
+                    v.col("metadata", ui.Box { gap: if wide { 16.0 } else { 8.0 } }) { mut v =>
+                        let size = if wide { std.num.clamp<f32>(v.width() * 0.041, 42.0, 57.0) }
+                            else { std.num.clamp<f32>(room * 0.13, 26.0, 36.0) }
+                        panel_title(mut v, b, t, size)
+                        byline(mut v, b, t, room, wide)
+                        if wide { detail_controls(mut v, s, b, t, room, false) }
+                    }
+                }
+                if !wide { detail_controls(mut v, s, b, t, inner, true) }
+            }
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+            book_information(mut v, s, b, t, body)
+        }
+    }
+}
+
+priv fn detail_navigation(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let returning = !s.online() && !s.inspecting
+    v.row("links", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        let name = if returning { "Back to book" } else { "Library" }
+        let back: Msg = if returning { .Show { panel: .None } } else { .Shelf }
+        let link = v.style(type_style(t.accent, 16.0, ui.FACE_MEDIUM))
+        v.row("back", ui.Box { w: .Hug, align: .Center, gap: 6.0, min_h: 44.0,
+            style: detail_target(mut v, t) }) { mut v =>
+            activate(mut v, back, name)
+            v.text("chevron", "‹", v.style(type_style(t.accent, 22.0)))
+            v.decorative()
+            v.text("destination", name, link)
+            v.decorative()
+        }
+        v.space()
+        if !s.online() && b.supports(.Read) {
+            action(mut v, t, "Reading", .Show { panel: .Reading }, false, .None, width >= 440.0)
+        }
+        if !s.net.opening() && !s.net.busy_book(b) {
+            v.row("bookmarks", ui.Box { w: .Hug, min_w: 44.0, min_h: 44.0, align: .Center, justify: .Center,
+                gap: 8.0, style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .Show { panel: .Marks }, "Bookmarks")
+                glyph(mut v, "ribbon", .Bookmark, 20.0, t.accent)
+                v.decorative()
+                if width >= 440.0 || s.online() {
+                    v.text("name", "Bookmarks", link)
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+priv fn detail_target(mut v: ui.View<Msg>, t: Palette) -> ui.StyleId {
+    v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) })
+}
+
+fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
+    let ratio = std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0)
+    let height = width / ratio
+    let jacket = v.style(ui.Style { radius: 6.0, clip_children: true, shadow_blur: 18.0,
+        shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(if t.contrast { t.ink } else { ui.Color.from_rgb(0x20425a, 1.0) }) })
+    v.col("jacket", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: jacket,
+        align: .Center, justify: .Center }) { mut v =>
+        if !b.cover.is_none() {
+            let w = std.num.min(width, height * b.cover_ratio)
+            v.image("image", ui.Size.new(w, w / b.cover_ratio), b.cover)
+            v.describe_image("Cover of ${b.title}")
+        } else {
+            let fg = if t.contrast { t.paper } else { ui.Color.from_rgb(0xffffff, 1.0) }
+            v.col("lettering", ui.Box { h: .Fill, pad: ui.Insets.all(width * 0.1), gap: 8.0 }) { mut v =>
+                v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(fg, width * 0.105, ui.FACE_USER)))
+                v.space()
+                v.text_box("credit", b.author, .Fill, .Hug, v.style(type_style(fg, width * 0.075)))
+            }
+            v.decorative()
+        }
+    }
+}
+
+priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool) {
+    let author = type_style(t.tint(0.76), if wide { 23.0 } else { 17.0 })
+    let names = std.Set.new<str>()
+    let voices: Vec<str> = []
+    v.col("credits", ui.Box { gap: 4.0 }) { mut v =>
+        for ed in b.editions {
+            if !ed.subtitle.trim().is_empty() && ed.title == b.title {
+                v.text_box("subtitle", ed.subtitle, .Fill, .Hug, v.style(type_style(t.ink, if wide { 20.0 } else { 16.0 })))
+                break
+            }
+        }
+        for ed in b.editions {
+            for person in ed.contributors {
+                let name = person.name.trim()
+                let id = identity(person.id, name)
+                if name.is_empty() || !names.insert(std.text.lower(name)) { continue }
+                let label = "$name  ›"
+                let w = std.num.min(width, v.measure_text(label, author.font) + 2.0)
+                v.row_ix(names.len(), ui.Box { w: .Fixed { pt: w }, min_h: 44.0, align: .Center,
+                    style: detail_target(mut v, t) }) { mut v =>
+                    activate(mut v, .ByAuthor { id: id.clone() }, "Books by $name")
+                    v.text_box("author", label, .Fill, .Hug, v.style(author))
+                    v.decorative()
+                }
+            }
+            if ed.kind == "audio" {
+                for n in ed.narrators { if !n.trim().is_empty() && !voices.contains(n) { voices.push(n.clone()) } }
+            }
+        }
+        if names.is_empty() && !b.author.is_empty() { v.text_box("author", b.author, .Fill, .Hug, v.style(author)) }
+        if !voices.is_empty() {
+            v.text_box("narrators", "Narrated by ${std.text.join(voices, " & ")}", .Fill, .Hug,
+                v.style(type_style(t.tint(0.74), if wide { 17.0 } else { 15.0 })))
+        }
+    }
+}
+
+priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32, compact: bool) {
+    v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
+        let ready = !s.online() || s.net.edits.free() || (s.net.edits.pending is .Some(op) && op.kind == "rating" &&
+            !b.editions.is_empty() && b.editions[0].id == op.item && s.net.edits.problem.is_empty())
+        detail_stars(mut v, b, t, !ready || s.net.busy_book(b), width)
+        if s.net.busy_book(b) {
+            if b.check_places && (s.net.decisions.failed || s.net.decisions.checking.is_empty()) {
+                account_text(mut v, t, "check", "Check this book’s saved places before continuing.")
+                action(mut v, t, "Check again", .MoreOptions)
+            } else {
+                account_text(mut v, t, "busy", if s.net.action_pending() { "Saving your change…" } else { "Checking your saved places…" })
+                v.describe_live_polite()
+            }
+            return
+        }
+        if !s.online() {
+            let modes: Vec<Mode> = []
+            for mode in [Mode.Read, .Listen, .Along] { if b.supports(mode) { modes.push(mode) } }
+            if modes.is_empty() { account_text(mut v, t, "missing", "Book unavailable. Restore the sample files and reopen Pagehound.") }
+            else { detail_modes(mut v, modes, s.mode, t, width, compact, false) }
+            return
+        }
+        let read = s.epub_track().is_some()
+        let listen = s.recording(b) > 0
+        let modes: Vec<Mode> = []
+        if read { modes.push(.Read) }
+        if listen { modes.push(.Listen) }
+        if read && listen && !b.map_key().is_empty() { modes.push(.Along) }
+        let more = s.net.edits.free() && !s.net.action_pending() && (s.net.decisions.checking.is_empty() || s.net.decisions.failed) &&
+            s.net.progress.problem.is_empty() && !s.net.opening() && s.net.handoff.choice.is_none()
+        if !modes.is_empty() {
+            if s.net.edits.changing_follow(b) {
+                account_text(mut v, t, "saving", if s.net.edits.problem.is_empty() { "Saving how you switch formats…" } else { "Check the pending change before opening this book." })
+            } else if s.net.handoff.choice is .Some(target) {
+                handoff_choice(mut v, b, t, target)
+            } else if s.net.opening() {
+                v.row("loading", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                    v.text("message", if s.net.after_save.is_some() || s.net.handoff.accepting.is_some() { "Saving your place…" } else { "Opening book…" }, v.style(type_style(t.ink, 16.0)))
+                    v.describe_live_polite()
+                    action(mut v, t, "Cancel", .Shelf)
+                }
+            } else {
+                let primary: Mode = if listen && (!read || s.filter == .Audio || (s.filter != .Ebooks && b.resume == .Listen)) { .Listen } else { .Read }
+                detail_modes(mut v, modes, primary, t, width, compact, true, more)
+            }
+            if !s.net.read_error.is_empty() {
+                account_text(mut v, t, "error", s.net.read_error)
+                v.describe_live_polite()
+            }
+        }
+        if more {
+            if b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && running_job(job.state) {
+                action(mut v, t, job_title(job.state, job.progress), .Show { panel: .Analysis })
+            }
+            if modes.is_empty() { action(mut v, t, "Manage editions", .MoreOptions) }
+            for ed in b.editions {
+                if ed.kind == "audio" && !ed.held.is_empty() {
+                    action(mut v, t, "Review listening times", .MoreOptions)
+                }
+            }
+        }
+        if !read && !b.ebook.is_empty() {
+            let reason = if s.net.account is .Some(a) && !a.download { "Ask your server administrator for download permission to read this book." }
+                else { "This EPUB is unavailable or exceeds the desktop reader limits." }
+            account_text(mut v, t, "availability", reason)
+        }
+        if !listen && !b.audio.is_empty() {
+            account_text(mut v, t, "audio", if s.decoder { "This recording has an unsupported track or format." }
+                else { "Install libmpv 2 and restart Pagehound to listen to server audiobooks." })
+        }
+    }
+}
+
+priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: Palette,
+    total: f32, compact: bool, connected: bool, more: bool = false) {
+    let width = total - (if more { 60.0 } else { 0.0 })
+    let n = modes.len().to_f32()
+    let available = if compact && n > 1.0 { width } else { std.num.min(width, 164.0 * n + 12.0 * (n - 1.0)) }
+    let cell = (available - 12.0 * (n - 1.0)) / n
+    let words = cell >= 152.0 || n == 1.0
+    v.row("modes", ui.Box { gap: 12.0 }) { mut v =>
+        for mode in modes {
+            let primary = mode == preferred
+            let bg = if primary { t.primary() } else { t.tint(0.065) }
+            let ink = if primary { t.paper } else { t.accent }
+            let button = v.style(ui.Style { bg: .Some(bg), radius: 16.0,
+                border_w: if t.contrast { 1.0 } else { 0.0 }, border: .Some(t.ink),
+                hover_bg: .Some(ui.Color.mix_srgb(bg, ink, 0.09)), pressed_bg: .Some(ui.Color.mix_srgb(bg, ink, 0.2)) })
+            let name = mode_name(mode)
+            v.row(name, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 56.0 },
+                align: .Center, justify: .Center, gap: 8.0, style: button }) { mut v =>
+                activate(mut v, if connected { if mode == .Along { .AlongBook } else if mode == .Listen { .ListenBook } else { .ReadBook } } else { .Select { mode } }, name)
+                glyph(mut v, "icon", mode_glyph(mode), if mode == .Along { 32.0 } else { 27.0 }, ink)
+                v.decorative()
+                if words {
+                    v.text("title", name, v.style(type_style(ink, 16.0, ui.FACE_SEMIBOLD)))
+                    v.decorative()
+                }
+            }
+        }
+        if more {
+            v.row("more", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 56.0 }, align: .Center,
+                justify: .Center, style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .MoreOptions, "Manage editions")
+                v.text("dots", "•••", v.style(type_style(t.accent, 19.0, ui.FACE_SEMIBOLD)))
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn detail_stars(mut v: ui.View<Msg>, b: Book, t: Palette, saved: bool, width: f32) {
+    let side: f32 = if saved { 32.0 } else { 44.0 }
+    v.row("stars", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        for n in 1..=5 {
+            let filled = n <= b.rating
+            let style = if saved { ui.StyleId.none() } else { detail_target(mut v, t) }
+            v.row_ix(n, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side },
+                align: .Center, justify: .Center, style }) { mut v =>
+                if !saved {
+                    activate(mut v, .Rate { stars: n }, "Rate $n of 5")
+                    v.describe_radio(n == b.rating)
+                }
+                rating_star(mut v, filled, if filled { t.accent } else { t.tint(0.7) })
+            }
+        }
+        if !saved && b.rating > 0 && width >= 300.0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
+    }
+    if saved { v.describe_image("Your rating, ${b.rating} of 5 stars") }
+    else if b.rating > 0 && width < 300.0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
+}

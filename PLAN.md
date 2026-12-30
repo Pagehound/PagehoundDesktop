@@ -1,6 +1,15 @@
 # Pagehound Desktop
 
-## First experiment
+## First priority: full Pagehound server support
+
+The [parity checklist](docs/Backlog.md) tracks the Web and Mobile audit. The [server checklist](docs/Parity.md#server-support) tracks the native v1 client. Finish connected reading, listening and synced places before expanding the samples. Keep real accounts separate from the sample library. Test with disposable accounts and synthetic books.
+
+1. **Connected library.** Verify sign-in, token renewal, logout, grants, complete snapshots and appearance against a local HTTPS Pagehound server. Exercise permission changes and failed refreshes.
+2. **Connected media.** Extend native EPUB reading with accurate locations, authenticated audio range playback and seeking. Validate server analysis maps before Read Along. Respect the account’s follow setting, book overrides and pending choices.
+3. **Sync and recovery.** Add platform credential storage and an account-scoped receipt journal. Test places, undo, bookmarks, ratings and collections across two devices, including conflicts and restarts.
+4. **Full parity.** Implement incremental refresh, offline access, activity, matching and management according to server permissions. Verify each workflow on all six targets.
+
+## Original experiment
 
 Can a Blood 0.0.26 app open a native library and let readers switch between text and narration without losing their place? Start on Linux. Render the interface and book text natively, without a browser, WebView or web server. Use bundled synthetic data and keep progress in memory.
 
