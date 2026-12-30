@@ -29,7 +29,7 @@ struct WorkRow {
 }
 
 @derive(std.Json)
-struct ActivityFeed { jobs: Vec<WorkRow> }
+struct ActivityFeed { jobs: Vec<WorkRow>, waveforms: Option<WaveReport> = .None }
 
 @derive(std.Json)
 struct AnalysisChange {
@@ -61,6 +61,7 @@ fn AnalysisIntent.matches(p: AnalysisIntent, data: str) -> bool {
 struct JobReceipt { revision: u64, otherRevision: u64, job: str }
 
 struct WorkQueue {
+    monitor: WaveMonitor = WaveMonitor {}
     rows: Vec<WorkRow> = []
     feed: bool = false
     fallback: bool = false
@@ -84,7 +85,7 @@ struct WorkQueue {
 }
 
 fn WorkQueue.free(q: WorkQueue) -> bool {
-    q.pending.is_none() && q.problem.is_empty() && !q.dirty
+    q.monitor.retry.is_none() && q.pending.is_none() && q.problem.is_empty() && !q.dirty
 }
 
 fn WorkQueue.inspect(mut q: WorkQueue, item: str) {
@@ -104,7 +105,7 @@ fn WorkQueue.advance_feed(mut q: WorkQueue) {
 
 fn WorkQueue.leave_feed(mut q: WorkQueue) {
     q.backlog.clear()
-    q.feed = false
+    q.feed = q.monitor.retry.is_some() && q.feed
 }
 
 fn WorkQueue.fetch(q: WorkQueue) -> str {
@@ -116,10 +117,12 @@ fn WorkQueue.next(q: WorkQueue) -> Job {
     if q.pending.is_some() && q.problem.is_empty() && !q.dirty { return .SaveAnalysis }
     if !q.check.is_empty() { return .CheckAnalysis }
     if q.feed { return .Jobs }
+    if q.monitor.retry.is_some() { return .RetryWave }
+    if !q.monitor.probes.is_empty() { return .WaveProbe }
     .Idle
 }
 
-fn work_job(job: Job) -> bool { job == .SaveAnalysis || job == .CheckAnalysis || job == .Jobs }
+fn work_job(job: Job) -> bool { job == .SaveAnalysis || job == .CheckAnalysis || job == .Jobs || job == .RetryWave || job == .WaveProbe }
 
 fn running_job(state: str) -> bool {
     state == "requested" || state == "queued" || state == "running" || state == "stopping" || state == "paused"
@@ -220,7 +223,20 @@ fn AnalysisChange.wire(op: AnalysisChange) -> str {
 
 fn State.work_request(s: State, token: str) -> Option<Request> {
     let q = s.net.work
-    if s.net.job == .Jobs { return .Some(Request { path: "/v1/activity", token: token.clone() }) }
+    if s.net.job == .Jobs { return .Some(Request { path: "/v1/activity", token: token.clone(), limit: 8388608, timeout_ms: 8000 }) }
+    if s.net.job == .WaveProbe {
+        if q.monitor.probes.is_empty() { return .None }
+        let item = q.monitor.probes[0]
+        if !safe_item(item) { return .None }
+        return .Some(Request { path: "/v1/items/$item", token: token.clone(), limit: 8388608, timeout_ms: 8000 })
+    }
+    if s.net.job == .RetryWave {
+        let .Some(item) = q.monitor.retry else { return .None }
+        if !s.wave_retry_allowed(item) { return .None }
+        let values = if item.is_empty() { "" } else { ",\"values\":{\"item\":${std.json.encode(item)}}" }
+        return .Some(Request { method: 1, path: "/v1/manage", token: token.clone(),
+            body: "{\"area\":\"activity\",\"action\":\"retry-waveforms\"$values}" })
+    }
     if s.net.job == .CheckAnalysis {
         let item = q.fetch()
         if !safe_item(item) { return .None }

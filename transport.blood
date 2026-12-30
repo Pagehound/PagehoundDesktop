@@ -123,7 +123,7 @@ fn playback_keys(mut v: ui.View<Msg>, p: Player) {
     }
 }
 
-fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool) {
+priv fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool, reason: str = "", link: bool = false) {
     let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
     playback_keys(mut v, p)
     v.col("player", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
@@ -157,6 +157,9 @@ fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mo
                     v.text("remaining", "−${timestamp(b.frames() - b.frame)}", times)
                 }
             }
+        }
+        if !reason.is_empty() && p.speed_menu.is_none() && !p.changed_recording() {
+            wave_caption(mut v, t, width, reason, link)
         }
         let outer: f32 = if width < 324.0 { 56.0 } else { 68.0 }
         let side: f32 = if mode == .Along || width < 324.0 { 52.0 } else { 64.0 }

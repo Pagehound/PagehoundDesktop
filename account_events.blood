@@ -608,6 +608,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
 
 fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let prior_request = s.net.request
+    if msg is .WaveActivity && s.mini.is_none() && s.wave_owner().is_some() &&
+        s.player_navigation(.Shelf, mut cmds) && s.current.is_none() {
+        msg = .Settings { screen: .Jobs }
+    }
     let navigated = s.player_navigation(msg, mut cmds)
     if prior_request != 0 && prior_request != s.net.request { HTTPS.drop(prior_request) }
     if navigated {

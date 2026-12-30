@@ -45,7 +45,7 @@ fn State.request_for(s: State) -> Option<Request> {
             if c.transfer.stage == .Commit && !c.confirmation_ready() { return .None }
             c.transfer.request(bearer, c.advertised)
         }
-        .SaveAnalysis | .CheckAnalysis | .Jobs => s.work_request(bearer)
+        .SaveAnalysis | .CheckAnalysis | .Jobs | .WaveProbe | .RetryWave => s.work_request(bearer)
         .Conversion => c.conversion.request(s, bearer)
         .SaveEdition => s.curation_request(bearer)
         .SaveCollection => c.collections.request(bearer)
@@ -198,7 +198,11 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = .Personal
     } else if s.net.usage.pending {
         s.net.job = .Activity
-    } else if s.net.work.next() != .Idle && !s.analysis_waits_for_place() {
+    } else if artwork && s.net.work.next() == .WaveProbe && s.net.waves.next is .Some(w) &&
+        s.listening_index() == .Some(w.index) && s.net.waves.received.is_empty() {
+        s.net.job = .Wave
+    } else if s.net.work.next() != .Idle && !s.analysis_waits_for_place() &&
+        (s.net.foreground || s.net.work.next() != .WaveProbe) && (artwork || !work_read(s.net.work.next())) {
         s.net.job = s.net.work.next()
     } else if s.net.get_reading {
         s.net.get_reading = false
@@ -220,11 +224,15 @@ fn State.schedule(mut s: State, artwork: bool = true) {
     }
 }
 
-// The caller owns the live handle. Never cancel a rotation, even one
-// started by the cover. Recheck the route when the picture is picked up.
+// Activity and recording metadata can take seconds on a slow connection.
+// Only disposable reads yield, never a write or token rotation.
+fn work_read(job: Job) -> bool { job == .WaveProbe || job == .Jobs }
+
+fn background_read(job: Job) -> bool { job == .Wave || job == .Cover || work_read(job) }
+
 fn State.yield_cover(mut s: State) -> bool {
     let low = s.net.job
-    if low != .Cover && low != .Wave { return false }
+    if !background_read(low) { return false }
     let retry = std.mem.replace(mut s.net.retry, .Idle)
     s.net.job = .Idle
     s.schedule(false)
@@ -234,7 +242,7 @@ fn State.yield_cover(mut s: State) -> bool {
         s.net.retry = retry
         return false
     }
-    if low == .Wave { return true }
+    if low != .Cover { return true }
     let art = std.mem.replace(mut s.net.target, .None)
     if art != s.net.yielded_cover && !s.picture_path(art).is_empty() && !s.net.covers.contains(art) {
         s.net.yielded_cover = art.clone()
@@ -464,7 +472,10 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         if job == .Conversion && s.net.conversion.page == .Saving {
             s.net.conversion.reload("Your session changed. Review the latest options.")
         }
-        s.net.retry = job
+        if job == .RetryWave {
+            s.wave_retry_result(401, "")
+            s.net.retry = .Jobs
+        } else { s.net.retry = job }
         s.net.job = .Renew
         return
     }
@@ -702,7 +713,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.work.dirty { s.prepare_work() }
     if s.net.curation.page == .Saving && !s.net.curation.ready { s.prepare_curation() }
     if s.net.request != 0 {
-        if !poll && s.net.job != .Cover && s.net.job != .Wave { return }
+        if !poll && !background_read(s.net.job) { return }
         let id = s.net.request
         let status = HTTPS.status(id)
         if status == 0 {
@@ -738,6 +749,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     s.continue_open()
     s.complete_jump()
+    s.watch_wave()
     s.wave_step()
     if s.net.progress.dirty { s.prepare_places() }
     s.schedule()

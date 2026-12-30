@@ -91,7 +91,7 @@ fn deliberate(msg: Msg) -> bool {
             .UploadAuthor { .. } | .SendFiles | .ReviewFiles | .ConfirmUpload { .. } | .RetryTransfer |
             .BackTransfer | .CancelTransfer | .Existing { .. } | .ManageAccess { .. } | .ShareSeries { .. } |
             .ShareAction { .. } | .ConfirmShare | .ReadBook | .ListenBook | .AlongBook | .StartAt { .. } |
-            .KeepPlace | .BrowseText { .. } | .Narrate { .. } | .Rejoin | .Follow { .. } | .RefreshJobs | .OpenJob { .. } |
+            .KeepPlace | .BrowseText { .. } | .Narrate { .. } | .Rejoin | .Follow { .. } | .RefreshJobs | .WaveActivity | .RetryWave { .. } | .OpenJob { .. } |
             .ManageJob { .. } | .ConfirmJob | .CancelJob | .RetryJob | .DiscardJob | .RetryCollection |
             .DiscardCollection | .RetryEdit | .CheckEdit | .DiscardEdit | .UndoMark { .. } | .RetryPlace |
             .UseServer | .Convert { .. } | .Curate { .. } | .MoreOptions | .ManageEdition { .. } | .PreviewAction { .. } | .ConfirmAction | .CancelAction | .Reload |

@@ -43,6 +43,8 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/v1/activity":
+            return self.reply(200, {"jobs": []})  # Earlier server, no waveform pass.
         if self.path == "/ready":
             return self.reply(200 if started.wait(3) else 500)
         if self.path == "/v1/files/missing/1":
@@ -128,6 +130,7 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+assert hits["/v1/activity", "Bearer first"] == 1
 assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
 assert hits["/v1/refresh", None] == 1 and hits[cover, "Bearer first"] == 3
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1

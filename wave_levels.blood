@@ -150,6 +150,10 @@ fn State.install_wave(mut s: State, w: WaveTarget, bytes: [u8], persist: bool) -
         s.net.shelf[w.index].peaks = bars.clone()
     }
     s.books[w.index].peaks = move bars
+    if persist && !s.shapes.root.is_empty() && !s.shapes.ready() {
+        // A freshly installed client may have started with no measurements.
+        if (try std.os.mkdir(s.shapes.root, 448)) is .Err { return true }
+    }
     if persist && s.shapes.ready() {
         s.shapes.forget(w.key)
         if s.shapes.room(bytes.len(), WAVE_BUDGET, std.u64.MAX) &&

@@ -51,7 +51,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, Wave, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, Wave, WaveProbe, RetryWave, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }

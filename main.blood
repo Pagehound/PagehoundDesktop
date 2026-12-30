@@ -53,6 +53,8 @@ enum Msg {
     RevokeOthers { revision: str, sessions: str }
     PollWork
     RefreshJobs
+    RetryWave { item: str }
+    WaveActivity
     OpenJob { id: str }
     ManageJob { action: str, job: str, base: u64 }
     ConfirmJob

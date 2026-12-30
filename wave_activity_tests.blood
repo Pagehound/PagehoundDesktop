@@ -1,0 +1,260 @@
+namespace pagehound_desktop
+
+priv fn report_fixture(n: u64 = 1) -> WaveReport {
+    let r = WaveReport { ready: 13, resting: false, total: 46+n, secondsLeft: .Some(1140), waiting: 33, current: .Some("now"),
+        failed: [], retrying: ["next"], unavailable: ["long"] }
+    for i in 0..n {
+        r.failed.push(WaveFailure { item: if i == 0 { "voice" } else { "book-$i" }, retryAt: 86401000 })
+    }
+    move r
+}
+
+test "waveform news groups conversions and Read Along by book and limits long retry lists" {
+    let q = WorkQueue {}
+    for id in ["long", "voice", "other", "voice", "now"] {
+        q.rows.push(WorkRow { id: "job-${q.rows.len()}", item: id.clone(), kind: "align", state: "queued", progress: 0 })
+    }
+    assert q.order() == ["long", "voice", "other", "now"]
+    let r = report_fixture(3)
+    assert r.valid() && r.summary() == "13 of 49 ready" && r.detail() == "33 left to draw, about 19 min · 3 need attention"
+    q.monitor.report = .Some(r.clone())
+    assert q.order() == ["now", "voice", "book-1", "book-2", "next", "long", "other"]
+    let many = report_fixture(4)
+    many.retrying = ["one","two","three","four"]
+    assert many.valid() && many.detail().contains("4 retrying")
+    q.monitor.report = .Some(many.clone())
+    assert q.order() == ["now", "", "long", "voice", "other"]
+    many.retrying.push("voice")
+    assert !many.valid()
+    r.waiting = 0
+    assert !r.valid()
+}
+
+priv fn waiting_voice() -> State {
+    let s = measured_book()
+    s.books[0].editions[0].waveform = .None
+    s.net.waves.scan = false
+    s.net.foreground = true
+    s.current = .Some(0)
+    s.books[0].duration = 30 * RATE
+    s.books[0].frame = 12 * RATE
+    s.mode = .Listen
+    s.player.playing = true
+    s.net.usage.now = 1000
+    move s
+}
+
+test "waveform polling stops on older servers, in the background and outside analysis hours" {
+    let s = waiting_voice()
+    s.watch_wave()
+    assert s.net.work.feed && s.wave_owner() == .Some(0)
+    s.consume_jobs(200, "{\"jobs\":[]}")
+    assert !s.live_work() && s.wave_reason(s.books[0]).is_empty()
+    s.watch_wave()
+    assert !s.net.work.feed
+    let r = report_fixture(0)
+    r.resting = true
+    r.current = .None
+    s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(r.clone()) }))
+    assert !s.live_work() && s.wave_reason(s.books[0]).contains("analysis hours")
+    r.current = .Some("voice")
+    s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(r.clone()) }))
+    assert s.live_work() && s.wave_reason(s.books[0]).contains("Drawing")
+    s.net.foreground = false
+    assert !s.live_work()
+    s.net.foreground = true
+    r.current = .None
+    r.resting = false
+    r.unavailable.push("voice")
+    s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(r.clone()) }))
+    assert !s.live_work() && s.wave_reason(s.books[0]).contains("too long")
+    s.settings = .Jobs
+    assert s.live_work()
+}
+
+test "waveform retry one and all require analysis permission and never replay a write after renewal" {
+    for count in [1u64, 3, 4] {
+        let s = measured_book()
+        s.books[0].editions[0].waveform = .None
+        s.settings = .Jobs
+        s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(report_fixture(count)) }))
+        let item = if count > 3 { "" } else { "voice" }
+        let c = ui.Cmds.new<Msg>()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.analyze = false
+        s.net.account = .Some(a.clone())
+        assert s.work_event(.RetryWave { item: item.clone() }, mut c) && s.net.work.monitor.retry.is_none()
+        a.analyze = true
+        a.nativeManage = false
+        s.net.account = .Some(a.clone())
+        assert !s.wave_retry_allowed(item)
+        a.nativeManage = true
+        s.net.account = .Some(move a)
+        assert !s.wave_retry_allowed("missing") && s.wave_retry_allowed(item)
+        assert s.wave_retry_allowed("") == (count > 3) && s.wave_retry_allowed("voice") == (count <= 3)
+        assert s.work_event(.RetryWave { item }, mut c)
+        s.schedule()
+        let .Some(req) = s.request_for() else { assert false; return }
+        assert req.method == 1 && req.path == "/v1/manage" && req.body.contains("\"retry-waveforms\"")
+        assert req.body.contains("\"values\":{\"item\":\"voice\"}") == (count <= 3)
+        reply(mut s, 401)
+        assert s.net.job == .Renew && s.net.retry == .Jobs && s.net.work.monitor.retry.is_none()
+    }
+}
+
+// The scratch server measures recordings on its own clock. Drive the
+// same six-second poll as the native window until it publishes this book.
+priv fn wait_for_shape(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..6 {
+        if s.books[0].peaks.len() == WAVE_BARS { return }
+        assert s.live_work()
+        std.time.sleep(std.time.seconds(6))
+        s.poll_work()
+        exchange(mut s)
+    }
+}
+
+test "disposable recorded waveform retry refreshes the mini player while preserving the position" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        assert report_fixture().valid()
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_WAVE_HOME") else { return }
+        let .Some(raw) = std.sys.Env.var("PAGEHOUND_WAVE_PORT") else { assert false; return }
+        let port = std.num.parse_u64(raw)?
+        assert port >= 1024 && port <= 65535 && !root.is_empty()
+        let s = State { books: [], settings: .Account, decoder: true, login: LoginStore { home: "$root/" } }
+        defer HTTPS.drop(s.net.request)
+        defer s.stop_stream()
+        s.net.origin = "https://localhost:$port"
+        s.net.foreground = true
+        s.shapes.root = "$root/first-measurement"
+        login_client(mut s, "reviewer")
+        assert s.net.account is .Some(a) && a.analyze
+        s.sync_art()
+        let c = ui.Cmds.new<Msg>()
+        s.inspect_book(0, ui.Id.none())
+        assert s.account_event(.ListenBook, mut c)
+        assert s.stream_event(.Seek { frame: 12*RATE }, mut c)
+        exchange(mut s)
+        assert s.wave_reason(s.books[0]).contains("Couldn’t") && s.books[0].peaks.is_empty()
+        assert s.player_navigation(.Shelf, mut c)
+        assert s.account_event(.Settings { screen: .Jobs }, mut c)
+        exchange(mut s)
+        let item = s.books[0].audio.clone()
+        assert s.wave_retry_allowed(item)
+        assert s.account_event(.RetryWave { item }, mut c)
+        exchange(mut s)
+        assert s.net.work.monitor.notice.is_empty()
+        wait_for_shape(mut s)
+        assert s.net.work.monitor.report is .Some(r) && r.ready == 1 && r.failed.is_empty()
+        assert s.books[0].peaks.len() == 96 && s.books[0].frame == 12*RATE && s.shapes.bytes > 0
+        assert s.player_navigation(.ReturnAudio, mut c) && s.mode == .Listen && s.books[0].frame == 12*RATE
+        s.net.job = .Logout
+        exchange(mut s)
+    }
+}
+
+priv fn completed_pass() -> WaveReport {
+    WaveReport { ready: 2, total: 2, waiting: 0, resting: false, failed: [], retrying: [], unavailable: [] }
+}
+
+test "waveform retries the first progress read and final item on a timer without replaying or losing position" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = waiting_voice()
+        s.watch_wave()
+        s.schedule()
+        assert s.net.job == .Jobs
+        reply(mut s, -1)
+        assert s.live_work()
+        s.poll_work()
+        s.schedule()
+        assert s.net.job == .Jobs
+        reply(mut s, 200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(completed_pass()) }))
+        assert !s.live_work() && s.wave_reason(s.books[0]).is_empty()
+        s.schedule()
+        assert s.net.job == .WaveProbe
+        reply(mut s, 503)
+        assert s.live_work() && s.net.work.next() == .Idle
+        s.poll_work()
+        s.schedule()
+        assert s.net.job == .WaveProbe
+        let ed = s.books[0].editions[0].clone()
+        ed.waveform = .Some("/v1/waveforms/voice")
+        reply(mut s, 200, std.json.encode(ed))
+        assert s.books[0].wave_ready() && !s.live_work()
+        s.net.work.monitor.probes.push("other")
+        s.wave_step()
+        s.schedule()
+        assert s.net.job == .Wave
+        reply(mut s, 200, std.json.encode(wave_fixture()))
+        s.wave_step()
+        s.watch_wave()
+        assert s.net.work.monitor.probes.is_empty()
+        assert s.books[0].peaks.len() == 96 && s.books[0].frame == 12*RATE && s.player.playing
+    }
+}
+
+test "waveform Activity checks listed jobs even if Listen saw the same summary and drops unrelated reads on exit" {
+    let s = waiting_voice()
+    let other = catalog_edition("other", true, "")
+    other.pair = .None
+    s.books.push(works(Catalog { items: [other] })[0].clone())
+    let job = WorkRow { item: "other", id: "update", state: "complete", kind: "mp3", progress: 100 }
+    let data = std.json.encode(ActivityFeed { jobs: [job], waveforms: .Some(completed_pass()) })
+    s.consume_jobs(200, data)
+    assert s.net.work.monitor.probes == ["voice"]
+    s.settings = .Jobs
+    s.consume_jobs(200, data)
+    assert s.net.work.monitor.probes == ["voice", "other"]
+    s.net.foreground = false
+    s.watch_wave()
+    s.schedule()
+    assert s.net.job == .Idle && s.net.work.monitor.probes == ["voice", "other"]
+    s.net.foreground = true
+    s.watch_wave()
+    s.schedule()
+    assert s.net.job == .WaveProbe
+    s.net.job = .Idle
+    s.settings = .Closed
+    s.watch_wave()
+    assert s.net.work.monitor.probes == ["voice"]
+    let ed = s.books[0].editions[0].clone()
+    ed.generation = test_generation("replacement")
+    ed.waveform = .Some("/v1/waveforms/voice")
+    s.wave_probe_result(200, std.json.encode(ed))
+    assert !s.net.catalog_ready && s.books.is_empty()
+}
+
+test "waveform retries survive a simultaneous refresh and fail closed on lost permissions" {
+    for status in [-1i32, 403, 404, 200] {
+        let s = waiting_voice()
+        s.settings = .Jobs
+        s.current = .None
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.nativeManage = true
+        a.analyze = true
+        s.net.account = .Some(move a)
+        let data = std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(report_fixture()) })
+        s.consume_jobs(200, data)
+        s.net.work.feed = true
+        s.net.job = .Jobs
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.work_event(.RetryWave { item: "voice" }, mut cmds)
+        assert !s.yield_cover() && s.net.job == .Jobs
+        if status == 200 {
+            let r = report_fixture(0)
+            r.retrying.push("voice")
+            reply(mut s, 200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(r) }))
+            assert s.net.work.monitor.retry.is_none() && s.net.work.monitor.notice.is_empty()
+            assert s.net.work.next() == .Idle
+            continue
+        }
+        reply(mut s, 200, data)
+        s.schedule()
+        assert s.net.job == .RetryWave
+        reply(mut s, status)
+        assert s.net.work.monitor.retry.is_none()
+        if status == -1 {
+            assert !s.net.work.monitor.notice.is_empty() && s.net.work.next() == .Jobs
+        } else { assert s.books.is_empty() && !s.net.catalog_ready }
+    }
+}

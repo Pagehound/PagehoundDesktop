@@ -51,38 +51,54 @@ fn jobs_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 action(mut v, t, "Refresh", .RefreshJobs)
             }
             if !q.feed_error.is_empty() { account_text(mut v, t, "error", q.feed_error) }
-            if q.rows.is_empty() && q.feed_error.is_empty() {
+            if !q.monitor.notice.is_empty() { account_text(mut v, t, "wave-notice", q.monitor.notice) }
+            let summary = q.monitor.report is .Some(r) && r.total > 0
+            if q.monitor.report is .Some(r) && r.total > 0 { waveform_summary(mut v, t, r) }
+            if q.rows.is_empty() && !summary && q.feed_error.is_empty() {
                 account_text(mut v, t, "empty", if q.feed { "Loading…" } else { "No recent activity." })
             }
-            for row in q.rows {
-                let .Some(i) = s.record_index(row.item) else { continue }
-                let b = s.books[i]
-                let title = if row.kind == "align" { "Read Along" } else { "${std.text.upper(row.kind)} conversion" }
-                let state = if row.expired { "expired" } else { row.state.clone() }
-                let progress = row.progress
-                if row.kind == "align" && row.state == "failed" && !row.expired {
-                    if row.cause == .Some("mismatch") { state = "mismatch" }
-                    else if b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && job.id == row.id && job.state == row.state {
-                        if job.cause == .Some("mismatch") { state = "mismatch" }
-                    } else { progress = 0 }
+            for item in q.order() {
+                if item.is_empty() {
+                    v.col("wave-failures", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+                        wave_news(mut v, s, t, "", .Failed)
+                    }
+                    continue
                 }
-                let analysis = row.kind == "align"
-                let link = (analysis && !row.expired && row.state != "expired") || s.job_controls(b, row)
-                v.row(row.id, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0),
-                    style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if link { t.tint(0.08) } else { t.paper }) }) }) { mut v =>
-                    if link {
-                        let msg = if analysis { Msg.OpenJob { id: row.id.clone() } }
-                            else { Msg.Convert { event: .Inspect { id: row.id.clone() } } }
-                        activate(mut v, msg, "${b.title}, $title, ${job_title(state, progress, analysis)}")
+                let .Some(i) = s.record_index(item) else { continue }
+                let b = s.books[i]
+                v.col("book-$item", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                    v.text_box("name", b.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+                    v.describe_heading()
+                    if q.monitor.report is .Some(r) { wave_news(mut v, s, t, item, r.state(b)) }
+                }
+                for row in q.rows {
+                    if row.item != item { continue }
+                    let title = if row.kind == "align" { "Read Along" } else { "${std.text.upper(row.kind)} conversion" }
+                    let state = if row.expired { "expired" } else { row.state.clone() }
+                    let progress = row.progress
+                    if row.kind == "align" && row.state == "failed" && !row.expired {
+                        if row.cause == .Some("mismatch") { state = "mismatch" }
+                        else if b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && job.id == row.id && job.state == row.state {
+                            if job.cause == .Some("mismatch") { state = "mismatch" }
+                        } else { progress = 0 }
                     }
-                    glyph(mut v, "kind", if analysis { .Narration } else { .Headphones }, 25.0, t.accent)
-                    v.decorative()
-                    v.col("book", ui.Box { gap: 7.0 }) { mut v =>
-                        v.text_box("name", b.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
-                        v.text("kind", title, v.style(type_style(t.ink, 15.0, ui.FACE_SEMIBOLD)))
-                        job_meter(mut v, t, state, progress, size - 92.0, analysis)
+                    let analysis = row.kind == "align"
+                    let link = (analysis && !row.expired && row.state != "expired") || s.job_controls(b, row)
+                    v.row(row.id, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0),
+                        style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if link { t.tint(0.08) } else { t.paper }) }) }) { mut v =>
+                        if link {
+                            let msg = if analysis { Msg.OpenJob { id: row.id.clone() } }
+                                else { Msg.Convert { event: .Inspect { id: row.id.clone() } } }
+                            activate(mut v, msg, "${b.title}, $title, ${job_title(state, progress, analysis)}")
+                        }
+                        glyph(mut v, "kind", if analysis { .Narration } else { .Headphones }, 25.0, t.accent)
+                        v.decorative()
+                        v.col("book", ui.Box { gap: 7.0 }) { mut v =>
+                            v.text("kind", title, v.style(type_style(t.ink, 15.0, ui.FACE_SEMIBOLD)))
+                            job_meter(mut v, t, state, progress, size - 92.0, analysis)
+                        }
+                        if link { v.text("more", "›", v.style(type_style(t.accent, 23.0))); v.decorative() }
                     }
-                    if link { v.text("more", "›", v.style(type_style(t.accent, 23.0))); v.decorative() }
                 }
             }
         }

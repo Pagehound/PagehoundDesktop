@@ -104,6 +104,10 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         s.login.home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
         assert !s.login.home.is_empty()
         s.pump(false)
+        assert s.net.job == .Jobs && s.net.request != 0
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        assert s.net.work.monitor.loaded && s.net.work.monitor.report.is_none() && !s.live_work()
         assert s.net.job == .Cover && s.net.request != 0
         let ready = HTTPS.request(0, std.bytes.of_str("$origin/ready"), [], [], 32, 4000, 0)
         assert ready != 0

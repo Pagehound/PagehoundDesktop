@@ -43,7 +43,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .ManageEdition { value: .Ebooks } => .Some(.Book)
         .CloseAudio => .Some(.Close)
         .Filters => if label == "Filters" { .Some(.Filter) } else { .None }
-        .Reload | .RetryLibrary => .Some(.Refresh)
+        .WaveActivity => .Some(.Activity)
+        .Reload | .RetryLibrary | .RefreshJobs | .RetryWave { .. } => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
         .LocalLibrary => .Some(.Library)

@@ -61,6 +61,8 @@ fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
         s.net.reauthenticate = true
         return
     }
+    if job == .WaveProbe { s.wave_probe_result(code, data); return }
+    if job == .RetryWave { s.wave_retry_result(code, data); return }
     if job == .Jobs { s.consume_jobs(code, data); return }
     if job == .CheckAnalysis {
         if code == 403 || code == 404 || (code == 200 && !s.same_audience(data)) {
@@ -124,7 +126,10 @@ fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
 fn State.consume_jobs(mut s: State, code: i32, data: str) {
     s.net.work.feed = false
     s.net.work.fallback = code == 404
+    if temporary_outage(code) { s.net.work.monitor.feed_failures += 1 }
+    else { s.net.work.monitor.feed_failures = 0 }
     let rows: Vec<WorkRow> = []
+    let report: Option<WaveReport> = .None
     if code == 404 {
         // Previous servers expose the latest analysis only on each book.
         for b in s.books {
@@ -136,6 +141,7 @@ fn State.consume_jobs(mut s: State, code: i32, data: str) {
         }
     } else if code == 200 && (try std.json.decode<ActivityFeed>(data)) is .Ok(feed) && feed.jobs.len() <= 80 {
         let seen = std.Set.new<str>()
+        report = move feed.waveforms
         for row in feed.jobs {
             if !safe_item(row.id) || !seen.insert(row.id.clone()) || row.progress > 100 { continue }
             let .Some(i) = s.record_index(row.item) else { continue }
@@ -147,6 +153,7 @@ fn State.consume_jobs(mut s: State, code: i32, data: str) {
         }
     } else {
         s.net.work.rows.clear()
+        s.net.work.monitor.retry = .None
         s.net.work.feed_error = "Couldn’t load Activity."
         return
     }
@@ -170,6 +177,10 @@ fn State.consume_jobs(mut s: State, code: i32, data: str) {
         }
     }
     s.net.work.feed_error = ""
+    s.wave_feed(move report, rows)
+    // A retry click during a refresh is conditional on the new report.
+    // Someone else may already have queued the same recording.
+    if s.net.work.monitor.retry is .Some(item) && !s.wave_retry_allowed(item) { s.net.work.monitor.retry = .None }
     s.net.work.rows = move rows
 }
 

@@ -1,0 +1,221 @@
+namespace pagehound_desktop
+
+@derive(std.Json)
+struct WaveFailure { item: str, retryAt: u64 }
+
+@derive(std.Json)
+struct WaveReport {
+    ready: u64
+    total: u64
+    waiting: u64
+    current: Option<str> = .None
+    secondsLeft: Option<u64> = .None
+    resting: bool
+    failed: Vec<WaveFailure>
+    retrying: Vec<str>
+    unavailable: Vec<str>
+}
+
+@derive(Copy, Eq)
+enum WaveState { Ready, Waiting, Drawing, Failed, Unavailable }
+
+fn WaveReport.valid(r: WaveReport) -> bool {
+    if r.total > 1000000 || r.ready > r.total || r.waiting > r.total || r.failed.len() > r.total ||
+        r.total != r.ready+r.waiting+r.failed.len() || r.retrying.len() > r.waiting ||
+        (r.current.is_some() && r.retrying.len() == r.waiting) { return false }
+    let seen = std.Set.new<str>()
+    if r.current is .Some(id) && (!safe_item(id) || !seen.insert(id.clone())) { return false }
+    for f in r.failed { if !safe_item(f.item) || !seen.insert(f.item.clone()) { return false } }
+    for id in r.retrying { if !safe_item(id) || !seen.insert(id.clone()) { return false } }
+    for id in r.unavailable { if !safe_item(id) || !seen.insert(id.clone()) { return false } }
+    true
+}
+
+fn Book.wave_ready(b: Book) -> bool {
+    let .Some(j) = b.edition_index(b.audio) else { return false }
+    b.editions[j].waveform == .Some("/v1/waveforms/${b.audio}")
+}
+
+fn WaveReport.state(r: WaveReport, b: Book) -> WaveState {
+    if b.wave_ready() { return .Ready }
+    if r.unavailable.contains(b.audio) { return .Unavailable }
+    if r.current == .Some(b.audio.clone()) { return .Drawing }
+    for f in r.failed { if f.item == b.audio { return .Failed } }
+    .Waiting
+}
+
+fn WaveReport.poll(r: WaveReport) -> bool {
+    r.current.is_some() || (r.waiting > 0 && !r.resting)
+}
+
+fn WaveReport.summary(r: WaveReport) -> str {
+    if r.total == 1 && r.ready == 1 { return "1 of 1 ready" }
+    if r.total == r.ready { return "All ${r.total} ready" }
+    "${r.ready} of ${r.total} ready"
+}
+
+fn WaveReport.detail(r: WaveReport) -> str {
+    let parts: Vec<str> = []
+    if r.waiting > 0 {
+        let next = "${r.waiting} left to draw"
+        if r.resting && r.current.is_none() { next = "$next, waiting for analysis hours" }
+        else if r.secondsLeft is .Some(seconds) && !r.resting {
+            let minutes = std.num.max<u64>(1, seconds.saturating_add(30)/60)
+            next = "$next, about $minutes min"
+        }
+        parts.push(move next)
+    }
+    if !r.failed.is_empty() && r.failed.len() <= 3 { parts.push(if r.failed.len() == 1 { "1 needs attention" } else { "${r.failed.len()} need attention" }) }
+    if r.retrying.len() > 3 { parts.push("${r.retrying.len()} retrying") }
+    std.text.join(parts, " · ")
+}
+
+struct WaveMonitor {
+    report: Option<WaveReport> = .None
+    loaded: bool = false
+    probes: Vec<str> = []
+    checked: std.Set<str> = std.Set.new<str>()
+    feed_failures: u64 = 0
+    delayed: str = ""
+    retried: str = ""
+    watching: str = ""
+    retry: Option<str> = .None
+    notice: str = ""
+}
+
+fn State.wave_owner(s: State) -> Option<u64> {
+    if s.player.changed_recording() || (s.mini.is_none() && s.settings != .Closed) { return .None }
+    let .Some(i) = s.listening_index() else { return .None }
+    if s.books[i].wave_ready() { return .None }
+    .Some(i)
+}
+
+fn State.wave_reason(s: State, b: Book) -> str {
+    let .Some(r) = s.net.work.monitor.report else { return "" }
+    if s.wave_owner().is_none() { return "" }
+    match r.state(b) {
+        .Ready => ""
+        .Unavailable => "This recording is too long for a waveform."
+        .Drawing => "Drawing this book’s waveform now."
+        .Failed => "Couldn’t draw this book’s waveform."
+        .Waiting => if r.waiting == 0 { "" } else if r.resting { "Waveform waiting for your server’s analysis hours." } else { "Waveform waiting its turn." }
+    }
+}
+
+fn State.wave_poll(s: State) -> bool {
+    let m = s.net.work.monitor
+    if s.wave_owner() is .Some(i) {
+        if m.delayed == s.books[i].audio { return true }
+        if m.feed_failures > 0 && m.feed_failures < 3 { return true }
+    }
+    if !s.net.work.feed_error.is_empty() { return false }
+    let .Some(r) = m.report else { return false }
+    if !r.poll() { return false }
+    if s.settings == .Jobs { return true }
+    let .Some(i) = s.wave_owner() else { return false }
+    let status = r.state(s.books[i])
+    status == .Waiting || status == .Drawing
+}
+
+// Request the first progress report as the player opens. A server without
+// this field needs no more probes. The existing six-second timer owns polls.
+fn State.watch_wave(mut s: State) {
+    if !s.online() || !s.net.catalog_ready || s.net.loading() { return }
+    // Only prune between requests. A renewal still owns the interrupted ID.
+    if s.net.job != .WaveProbe && s.net.retry != .WaveProbe && !s.net.work.monitor.probes.is_empty() &&
+        s.settings != .Jobs {
+        let owner = s.wave_owner()
+        let keep = s.net.foreground && owner is .Some(i) && s.net.work.monitor.probes.contains(s.books[i].audio)
+        s.net.work.monitor.probes.clear()
+        if keep && owner is .Some(i) { s.net.work.monitor.probes.push(s.books[i].audio.clone()) }
+    }
+    if !s.net.foreground { s.net.work.monitor.watching = ""; return }
+    let .Some(i) = s.wave_owner() else { s.net.work.monitor.watching = ""; return }
+    if s.net.work.monitor.watching == s.books[i].audio { return }
+    s.net.work.monitor.watching = s.books[i].audio.clone()
+    let _ = s.net.work.monitor.checked.remove(s.books[i].audio)
+    s.net.work.monitor.delayed = ""
+    s.net.work.monitor.retried = ""
+    s.net.work.monitor.feed_failures = 0
+    if s.net.work.monitor.loaded && s.net.work.monitor.report.is_none() { return }
+    s.net.work.feed = true
+}
+
+// The feed reports readiness counts. Only a validated item response can
+// supply a newly measured recording's route. Never replace the playing
+// edition, its place or the Read Along map with this response.
+fn State.wave_feed(mut s: State, move report: Option<WaveReport>, rows: Vec<WorkRow>) {
+    let first = !s.net.work.monitor.loaded
+    s.net.work.monitor.loaded = true
+    let old = std.mem.replace(mut s.net.work.monitor.report, .None)
+    let .Some(r) = report else { return }
+    if !r.valid() { return }
+    let changed = first || old is .None || (old is .Some(prev) && (prev.ready != r.ready || prev.current != r.current))
+    if changed { s.net.work.monitor.checked.clear() }
+    if r.ready > 0 {
+        if s.wave_owner() is .Some(i) && !s.net.work.monitor.checked.contains(s.books[i].audio) &&
+            r.state(s.books[i]) == .Waiting && !r.retrying.contains(s.books[i].audio) {
+            let item = s.books[i].audio.clone()
+            if !s.net.work.monitor.probes.contains(item) { s.net.work.monitor.probes.push(item) }
+        }
+        if s.settings == .Jobs {
+            for row in rows {
+                if s.net.work.monitor.checked.contains(row.item) { continue }
+                let .Some(i) = s.record_index(row.item) else { continue }
+                if r.state(s.books[i]) == .Waiting && !r.retrying.contains(row.item) && !s.net.work.monitor.probes.contains(row.item) {
+                    s.net.work.monitor.probes.push(row.item.clone())
+                }
+            }
+        }
+    }
+    s.net.work.monitor.report = .Some(move r)
+}
+
+fn State.wave_probe_result(mut s: State, code: i32, data: str) {
+    let .Some(item) = s.net.work.monitor.probes.try_remove(0) else { return }
+    if code == 403 || code == 404 || (code == 200 && !s.same_audience(data)) {
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("Library access changed. Refresh your library.")
+        return
+    }
+    if code != 200 {
+        if temporary_outage(code) && s.wave_owner() is .Some(i) && s.books[i].audio == item &&
+            s.net.work.monitor.retried != item {
+            s.net.work.monitor.delayed = item.clone()
+            s.net.work.monitor.retried = item.clone()
+        }
+        return
+    }
+    let .Ok(ed) = try std.json.decode<Edition>(data) else { return }
+    if ed.id != item || ed.kind != "audio" { return }
+    let _ = s.net.work.monitor.checked.insert(item.clone())
+    if ed.waveform != .Some("/v1/waveforms/$item") { return }
+    let .Some(i) = s.record_index(item) else { return }
+    let .Some(j) = s.books[i].edition_index(item) else { return }
+    s.books[i].editions[j].waveform = ed.waveform.clone()
+    if s.books[i].editions[j].place is .Some(p) && p.active() { s.net.waves.background.push(i) }
+}
+
+fn State.wave_retry_allowed(s: State, item: str) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let .Some(r) = s.net.work.monitor.report else { return false }
+    if !a.nativeManage || !a.analyze || !s.net.catalog_ready || !s.online() || !s.net.work.feed_error.is_empty() { return false }
+    if item.is_empty() { return r.failed.len() > 3 }
+    if r.failed.len() > 3 { return false }
+    let .Some(i) = s.record_index(item) else { return false }
+    r.state(s.books[i]) == .Failed
+}
+
+fn State.wave_retry_result(mut s: State, code: i32, data: str) {
+    s.net.work.monitor.retry = .None
+    if code == 403 || code == 404 {
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("Access changed. Refresh your library.")
+        return
+    }
+    let ok = code == 200 && (try std.json.decode<ConversionResponse>(data)) is .Ok(reply) && reply.changed
+    s.net.work.monitor.notice = if ok { "" } else { "Couldn’t confirm the retry." }
+    s.net.work.feed = true
+}

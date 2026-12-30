@@ -21,6 +21,8 @@ pagehound() { LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/sta
 pagehound init
 pagehound library-add Train "$dir/books"
 printf '%s\n' sample-local-127 | pagehound user-add matched --library Train
+printf '%s\n' sample-local-127 | pagehound user-add reviewer --library Train --download
+pagehound promote-admin reviewer
 pagehound scan
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
@@ -44,4 +46,14 @@ CHECK
 export XDG_DATA_HOME="$dir/storage" PAGEHOUND_WAVE_PORT="$port" PAGEHOUND_WAVE_HOME="$dir/client"
 export SDL_AUDIODRIVER=dummy BLOOD_NO_VERDICT_CACHE=1
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
-    -- tools/blood-linux test -k 'disposable recorded waveform' --timeout 60
+    -- tools/blood-linux test -k 'disposable recorded waveform reaches' --timeout 60
+
+# Mark only the generated recording as having failed. Its first automatic
+# retry is a day away, so the user action below must put it back in line.
+python3 - "$dir/state/library.sqlite" <<'STATUS'
+import sqlite3, sys, time
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute('UPDATE native_waveforms SET levels=NULL, tried=?', (int(time.time()*1000),)).rowcount == 1
+STATUS
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable recorded waveform retry' --timeout 60

@@ -1,0 +1,75 @@
+namespace pagehound_desktop
+
+// The empty key reserves the shared failure entry. Actual edition IDs
+// are nonempty and the old job controls keep their own stable IDs.
+fn WorkQueue.order(q: WorkQueue) -> Vec<str> {
+    let items: Vec<str> = []
+    if q.monitor.report is .Some(r) {
+        if r.current is .Some(id) { items.push(id.clone()) }
+        if r.failed.len() > 3 { items.push("") }
+        else { for f in r.failed { items.push(f.item.clone()) } }
+        if r.retrying.len() <= 3 { for id in r.retrying { items.push(id.clone()) } }
+    }
+    for row in q.rows { if !items.contains(row.item) { items.push(row.item.clone()) } }
+    move items
+}
+
+fn WaveReport.failure_note(r: WaveReport, item: str, now: i64) -> str {
+    if item.is_empty() { return "Eligible for automatic retry after a day." }
+    for f in r.failed {
+        if f.item != item { continue }
+        let ms = f.retryAt.saturating_sub(std.num.max<i64>(0, now).to_u64())
+        if ms == 0 { return "Pagehound can try again when the queue allows." }
+        let hours = ms.saturating_add(3599999)/3600000
+        if hours > 24 || now <= 0 { return "Eligible for automatic retry after a day." }
+        if hours == 1 { return "Eligible for automatic retry within an hour." }
+        return "Eligible for automatic retry in about $hours hours."
+    }
+    ""
+}
+
+fn waveform_summary(mut v: ui.View<Msg>, t: Palette, r: WaveReport) {
+    v.col("waveforms", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+        v.row("count", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("name", "Waveforms", v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+            let font = type_style(t.accent, 15.0, ui.FACE_MEDIUM)
+            v.text_box("ready", r.summary(), .Hug, .Hug, v.style(font))
+        }
+        let text = r.detail()
+        if !text.is_empty() { v.text_box("detail", text, .Fill, .Hug, v.style(type_style(t.tint(0.74), 15.0))) }
+    }
+}
+
+fn wave_news(mut v: ui.View<Msg>, s: State, t: Palette, item: str, status: WaveState) {
+    let .Some(r) = s.net.work.monitor.report else { return }
+    let retry = item.is_empty() || (status == .Failed && r.failed.len() <= 3)
+    let label = if item.is_empty() { "${r.failed.len()} books couldn’t be read" } else { match status {
+        .Ready => "Waveform ready"
+        .Unavailable => "Waveform · Not available"
+        .Drawing => "Waveform · Drawing now"
+        .Failed => if r.failed.len() > 3 { "Waveform · Needs attention" } else { "Couldn’t measure this recording." }
+        .Waiting => if r.retrying.contains(item) { "Waveform · Retry queued" } else { "Waveform · Waiting to start" }
+    } }
+    let ink = if status == .Drawing { t.accent } else { t.tint(0.76) }
+    v.text_box("wave-label", label, .Fill, .Hug, v.style(type_style(ink, 16.0, ui.FACE_MEDIUM)))
+    if !retry { return }
+    let note = r.failure_note(item, s.net.usage.now)
+    v.text_box("retry-at", note, .Fill, .Hug, v.style(type_style(t.tint(0.72), 15.0)))
+    if s.wave_retry_allowed(item) {
+        if s.net.work.monitor.retry == .Some(item.clone()) { account_text(mut v, t, "sending", "Requesting retry…") }
+        else if s.net.work.free() { action(mut v, t, if item.is_empty() { "Try all again" } else { "Try again" }, .RetryWave { item: item.clone() }) }
+    }
+}
+
+fn wave_caption(mut v: ui.View<Msg>, t: Palette, width: f32, reason: str, link: bool) {
+    let style = type_style(t.tint(0.74), 14.0)
+    if link && v.measure_text(reason, style.font) + action_width(mut v, "Activity", .WaveActivity) + 12.0 <= width {
+        v.row("note", ui.Box { justify: .Center, align: .Center, gap: 6.0 }) { mut v =>
+            v.text("reason", reason, v.style(style))
+            action(mut v, t, "Activity", .WaveActivity)
+        }
+    } else {
+        centered_caption(mut v, width, "reason", reason, style)
+        if link { action(mut v, t, "Activity", .WaveActivity) }
+    }
+}
