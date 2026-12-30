@@ -36,7 +36,7 @@ fn State.reading_reply(mut s: State, job: Job, code: i32, data: str) {
     }
 }
 
-fn State.personal_reply(mut s: State, code: i32, data: str) {
+fn State.personal_reply(mut s: State, code: i32, data: str, rejection: bool = false) {
     let task = std.mem.replace(mut s.net.personal.task, .Idle)
     if task == .Idle { return }
     let managed = s.net.managed_settings()
@@ -64,6 +64,9 @@ fn State.personal_reply(mut s: State, code: i32, data: str) {
         s.net.personal.retry = task
         s.net.personal.problem = if task == .CheckSave { "Couldn’t check whether your changes were saved." }
             else if task == .CheckRevoke { "Couldn’t check the other sessions." }
+            else if managed && code == 403 { "This account can’t open these settings." }
+            else if managed && rejection && code == 429 { "Pagehound is busy." }
+            else if managed && rejection && code == 409 { "Your account settings changed." }
             else { "Couldn’t load your account settings." }
         return
     }

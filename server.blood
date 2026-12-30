@@ -11,10 +11,11 @@ extern service HTTPS {
     fn chunk(url: [u8], token: [u8], handle: u64, offset: u64, size: u64) -> u64 = "ph_chunk"
     fn range(url: [u8], token: [u8], digest: [u8], start: u64, total: u64) -> u64 = "ph_range"
     fn preferences(mut out: [u8]) -> u64 = "ph_preferences"
-    fn request(method: i32, url: [u8], token: [u8], body: [u8], limit: u64, timeout_ms: u64) -> u64 = "ph_request"
+    fn request(method: i32, url: [u8], token: [u8], body: [u8], limit: u64, timeout_ms: u64, want_error: i32) -> u64 = "ph_request"
     fn status(id: u64) -> i32 = "ph_status"
     fn server_ms(id: u64) -> u64 = "ph_server_ms"
     fn length(id: u64) -> u64 = "ph_length"
+    fn error_body(id: u64, mut out: [u8]) -> u64 = "ph_error"
     fn copy(id: u64, mut out: [u8]) = "ph_copy"
     fn drop(id: u64) = "ph_drop"
 }
@@ -127,13 +128,18 @@ fn State.request_for(s: State) -> Option<Request> {
         .Cover => {
             let path = s.picture_path(c.target)
             if path.is_empty() { return .None }
-            .Some(Request { path, token: bearer.clone(), limit: 4194304 })
+            .Some(Request { path, token: bearer.clone(), limit: 4194304, timeout_ms: 8000 })
         }
     }
 }
 
-fn State.schedule(mut s: State) {
+fn State.schedule(mut s: State, artwork: bool = true) {
     if s.net.job != .Idle || !s.online() { return }
+    if s.stream.renew && s.stream.token == s.net.tokens.accessToken {
+        s.net.job = .Renew
+        s.net.retry = .NoResume
+        return
+    }
     if s.net.update_pairs && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
         s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
         (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
@@ -189,15 +195,35 @@ fn State.schedule(mut s: State) {
     } else if s.net.update_look && s.preview.is_none() && !s.net.conflict {
         s.net.update_look = false
         s.net.job = .Appearance
-    } else if s.net.next_review_cover() {
+    } else if s.net.image.is_empty() && s.net.next_review_cover() {
         s.net.job = .ShareCover
     } else if s.net.author.pending {
         s.net.author.pending = false
         s.net.job = .Biography
-    } else if s.net.lookup.is_empty() && !s.net.covers.is_empty() {
+    } else if artwork && s.net.image.is_empty() && s.net.lookup.is_empty() && !s.net.covers.is_empty() {
         s.net.target = s.net.covers.pop() ?? .None
         s.net.job = .Cover
     }
+}
+
+// The caller owns the live handle. Never cancel a rotation, even one
+// started by the cover. Recheck the route when the picture is picked up.
+fn State.yield_cover(mut s: State) -> bool {
+    if s.net.job != .Cover { return false }
+    let retry = std.mem.replace(mut s.net.retry, .Idle)
+    s.net.job = .Idle
+    s.schedule(false)
+    if s.net.job == .Idle {
+        s.net.job = .Cover
+        s.net.retry = retry
+        return false
+    }
+    let art = std.mem.replace(mut s.net.target, .None)
+    if art != s.net.yielded_cover && !s.picture_path(art).is_empty() && !s.net.covers.contains(art) {
+        s.net.yielded_cover = art.clone()
+        s.net.covers.push(move art)
+    }
+    true
 }
 
 fn State.network_error(mut s: State, reason: str) {
@@ -413,7 +439,7 @@ fn State.checkpoint_disconnect(mut s: State, status: i32) {
 
 // Only the request owned by the current connection reaches this function.
 // retry holds the exact interrupted operation across one token rotation.
-fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) {
+fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, rejection: bool = false) {
     let job = s.net.job
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
@@ -526,7 +552,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
     if edit_job(job) { s.edit_result(job, code, bytes.to_str() ?? ""); return }
     if checks_position(job) { s.checked_place(job, code, bytes.to_str() ?? ""); return }
     if job == .SavePlace { s.place_result(code, bytes.to_str() ?? ""); return }
-    if job == .Personal { s.personal_reply(code, bytes.to_str() ?? ""); return }
+    if job == .Personal { s.personal_reply(code, bytes.to_str() ?? "", rejection); return }
     if job == .Reading || job == .SaveMarker { s.reading_reply(job, code, bytes.to_str() ?? ""); return }
     if job == .Activity {
         s.net.usage.result(code, bytes.to_str() ?? "")
@@ -564,6 +590,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
         return
     }
     if job == .Cover {
+        s.net.yielded_cover = .None
         if code == 200 { s.net.image_target = s.net.target.clone(); s.net.image = move bytes }
         else if code == 404 || code == 410 { s.missing_picture(s.net.target.clone()) }
         return
@@ -620,6 +647,22 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0) 
     } else if job == .Catalog { s.accept_page(data) }
 }
 
+@derive(std.Json)
+struct ServerError { code: i32, message: str }
+
+// Only the matching status selects local copy. Never display server-provided
+// prose, feed it to a success decoder or let it authorize a change.
+fn server_error(id: u64, status: i32) -> Option<ServerError> needs { HTTPS } {
+    if status < 400 || status > 599 { return .None }
+    let data = Vec.filled<u8>(8192, 0)
+    let count = HTTPS.error_body(id, mut data)
+    if count == 0 || count > data.len() { return .None }
+    let .Ok(body) = try data[0..count].to_str() else { return .None }
+    let .Ok(error) = try std.json.decode<ServerError>(body) else { return .None }
+    if error.code != status || error.message.trim().is_empty() { return .None }
+    .Some(move error)
+}
+
 fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     s.net.usage.now = wall_ms()
     if s.net.progress.dirty { s.prepare_places() }
@@ -627,21 +670,27 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.collections.dirty { s.prepare_collections() }
     if s.net.work.dirty { s.prepare_work() }
     if s.net.request != 0 {
-        if !poll { return }
+        if !poll && s.net.job != .Cover { return }
         let id = s.net.request
         let status = HTTPS.status(id)
-        if status == 0 { return }
-        let bytes: Vec<u8> = []
-        if status == 200 {
-            if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
-            bytes = Vec.filled<u8>(HTTPS.length(id), 0)
-            HTTPS.copy(id, mut bytes)
+        if status == 0 {
+            if !s.yield_cover() { return }
+            HTTPS.drop(id)
+            s.net.request = 0
+        } else {
+            let bytes: Vec<u8> = []
+            if status == 200 {
+                if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
+                bytes = Vec.filled<u8>(HTTPS.length(id), 0)
+                HTTPS.copy(id, mut bytes)
+            }
+            let rejection = s.net.job == .Personal && s.net.managed_settings() && server_error(id, status).is_some()
+            HTTPS.drop(id)
+            s.net.request = 0
+            s.checkpoint_disconnect(status)
+            if s.net.progress.dirty { s.prepare_places() }
+            s.receive(status, move bytes, std.sys.Clock.now() / 1000000, rejection)
         }
-        HTTPS.drop(id)
-        s.net.request = 0
-        s.checkpoint_disconnect(status)
-        if s.net.progress.dirty { s.prepare_places() }
-        s.receive(status, move bytes, std.sys.Clock.now() / 1000000)
     }
     s.prepare_places()
     s.prepare_edits()
@@ -684,7 +733,8 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
             HTTPS.range(std.bytes.of_str(url), std.bytes.of_str(req.token), std.bytes.of_str(r.tag), r.next, r.total)
         }
         else { HTTPS.request(req.method, std.bytes.of_str(url), std.bytes.of_str(req.token),
-            std.bytes.of_str(req.body), req.limit, req.timeout_ms) }
+            std.bytes.of_str(req.body), req.limit, req.timeout_ms,
+            if s.net.job == .Personal && s.net.personal.task == .Load && s.net.managed_settings() { 1 } else { 0 }) }
     if s.net.job == .SavePlace && s.net.request != 0 && s.net.progress.pending is .Some(p) {
         s.net.progress.sent = p.request.id.clone()
     }

@@ -38,7 +38,7 @@ The packages include SDL2 and [PagehoundAudio](../stream.c). The build compiles 
 
 Automatic sign-in uses macOS Keychain, Windows Credential Manager or an unlocked Secret Service provider on Linux. Without a working store, you can sign in for the current session.
 
-On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. It uses Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
+On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. Run [tools/test-network](../tools/test-network) for artwork, audio, session renewal and error responses. The network test also uses FFmpeg to generate silent audio. Both use Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
 
 ## Linux
 

@@ -160,6 +160,7 @@ fn State.invalidate_cover(mut s: State) {
     s.net.covers.clear()
     s.net.lookup.clear()
     s.net.target = .None
+    s.net.yielded_cover = .None
     s.net.visible.clear()
 }
 

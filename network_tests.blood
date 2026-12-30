@@ -1,0 +1,182 @@
+namespace pagehound_desktop
+
+priv fn art_sample() -> State {
+    let s = edit_sample()
+    s.net.job = .Idle
+    s.net.usage = SessionUse {}
+    s.net.get_reading = false
+    s.net.update_look = false
+    s.books[0].editions[0].cover = "/v1/covers/a"
+    s.net.visible = [0]
+    s.net.covers = [.Jacket { index: 0 }]
+    s.panel = .Details
+    s.listen_book()
+    move s
+}
+
+test "a pending picture yields once per queue and never cancels rotation or survives a scope change" {
+    let s = art_sample()
+    s.schedule()
+    assert s.net.job == .Cover && !s.yield_cover()
+    assert s.net.job == .Cover && s.net.covers.is_empty()
+    s.stream.token = s.net.tokens.accessToken.clone()
+    s.stream.renew = true
+    assert s.yield_cover() && s.net.job == .Renew && s.net.retry == .NoResume
+    assert s.net.covers.len() == 1 && !s.yield_cover()
+    s.net.tokens.accessToken = "second"
+    s.net.job = .Idle
+    s.net.retry = .Idle
+    s.schedule()
+    assert s.net.job == .Cover && s.net.covers.is_empty()
+    s.net.get_reading = true
+    assert s.yield_cover() && s.net.job == .Reading && s.net.covers.is_empty()
+    s.net.job = .Idle
+    s.invalidate_cover()
+    s.queue_jacket(0)
+    s.schedule()
+    s.net.get_reading = true
+    assert s.yield_cover() && s.net.covers.len() == 1
+    s.invalidate_cover()
+    assert s.net.covers.is_empty() && s.net.target == .None && s.net.yielded_cover == .None
+}
+
+test "each share preview stays scheduled until its cover has had a frame to display" {
+    let s = art_sample()
+    s.net.covers.clear()
+    let editions: Vec<ShareEdition> = []
+    for id in ["one", "two", "three"] {
+        editions.push(ShareEdition { item: id.clone(), title: "Book", author: "Anne", kind: "epub", status: "ready",
+            bytes: 45, audienceRevision: 1, cover: "/v1/sharing/cover/$id" })
+        s.net.review_art.push(ReviewArt {})
+    }
+    s.net.transfer = Transfer { stage: .ConfirmShare, preview: .Some(SharePreview { name: "Household", library: "home",
+        action: "share", decisionId: "key", canConfirm: true, message: "", editions }) }
+    for i in 0..3 {
+        assert s.net.review_waiting()
+        s.schedule()
+        assert s.net.job == .ShareCover && s.net.review_next == i
+        reply(mut s, 200, "art")
+        s.schedule()
+        assert s.net.job == .Idle && s.net.image_target == .Review { index: i }
+        s.net.image.clear()
+        s.net.image_target = .None
+    }
+    s.schedule()
+    assert !s.net.review_waiting() && s.net.job == .Idle
+}
+
+priv fn check_error_cases(origin: str) needs { HTTPS, std.sys.Clock } {
+    for kind in ["400", "409", "410", "limit", "duplicate", "wrong", "oversize", "short", "html", "corrupt", "blank", "slow", "bypass", "401", "403"] {
+        let url = if kind == "bypass" { "$origin/v1/files/missing/1" } else { "$origin/$kind" }
+        let id = HTTPS.request(0, std.bytes.of_str(url), [], [], 4, if kind == "slow" { 800 } else { 8000 },
+            if kind == "bypass" { 0 } else { 1 })
+        assert id != 0
+        wait_for_reply(id)
+        let status = HTTPS.status(id)
+        let expected = if kind == "bypass" { 404 } else { std.num.parse_i32(kind) ?? 409 }
+        assert status == expected && HTTPS.length(id) == 0
+        let rejection = server_error(id, status)
+        if kind == "400" || kind == "409" || kind == "410" || kind == "limit" {
+            assert rejection is .Some(e) && e.code == expected && e.message == "test"
+        } else { assert rejection.is_none() }
+        HTTPS.drop(id)
+    }
+}
+
+priv fn await_stream_rejection(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..500 {
+        s.stream_step(false)
+        if s.stream.renew { return }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
+test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = art_sample()
+        assert s.mode == .Listen && s.books[0].duration == 30 * RATE
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_NETWORK_PORT") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535
+        let origin = "https://localhost:$n"
+        check_error_cases(origin)
+        s.net.origin = origin.clone()
+        s.login.home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+        assert !s.login.home.is_empty()
+        s.pump(false)
+        assert s.net.job == .Cover && s.net.request != 0
+        let ready = HTTPS.request(0, std.bytes.of_str("$origin/ready"), [], [], 32, 4000, 0)
+        assert ready != 0
+        wait_for_reply(ready)
+        assert HTTPS.status(ready) == 200 && HTTPS.status(s.net.request) == 0
+        HTTPS.drop(ready)
+        s.books[0].frame = RATE * 4
+        assert s.queue_observation(false)
+        s.pump(false)
+        assert s.net.job == .SavePlace && s.net.request != 0 && s.net.covers.len() == 1
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        assert s.net.progress.pending.is_none() && s.books[0].editions[0].saved().seconds == 4.0
+        assert s.net.job == .Cover && s.net.request != 0
+        wait_for_reply(s.net.request)
+        // A second cover cannot replace the pending image between a focus
+        // event and the next draw. An ordinary poll still has to wait.
+        let another = s.books[0].clone()
+        another.audio = "b"
+        another.editions[0].id = "b"
+        another.editions[0].cover = "/v1/covers/b"
+        s.books.push(move another)
+        s.queue_jacket(1)
+        s.pump(false)
+        s.pump(true)
+        assert s.net.image.to_str()? == "resumed" && s.net.covers.len() == 1 && s.net.request == 0
+        assert s.net.image_target == .Jacket { index: 0 }
+        s.net.image.clear()
+        s.pump(false)
+        assert s.net.job == .Cover && s.net.request != 0
+        wait_for_reply(s.net.request)
+        s.pump(false)
+        assert s.net.image.to_str()? == "next" && s.net.image_target == .Jacket { index: 1 }
+        s.net.image.clear()
+
+        // Artwork and the decoder both see a 401 on the old access token.
+        // Keep the completed response, rotate once, retry each with the new one.
+        s.stream.silent = true
+        s.books[0].frame = 0
+        s.books[0].editions[0].tracks[0].bytes = std.num.parse_u64(std.sys.Env.var("PAGEHOUND_NETWORK_BYTES") ?? "")?
+        s.net.covers = [.Jacket { index: 0 }]
+        s.pump(false)
+        assert s.net.job == .Cover && s.net.request != 0
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 401
+        let c = ui.Cmds.new<Msg>()
+        assert s.stream_event(.Play, mut c)
+        await_stream_rejection(mut s)
+        assert s.stream.renew && s.net.job == .Cover
+        s.pump(false)
+        assert s.net.job == .Renew && s.net.retry == .Cover && s.net.request != 0
+        advance_stream(mut s, RATE / 2)
+        assert s.net.tokens.accessToken == "second" && s.books[0].frame > 0
+        s.stop_stream()
+        exchange(mut s)
+        assert s.net.image.to_str()? == "rotated"
+
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.nativeManage = true
+        s.net.account = .Some(move a)
+        s.net.personal = PersonalSettings { task: .Load }
+        exchange(mut s)
+        assert s.net.personal.problem == "Pagehound is busy."
+        assert s.net.personal.retry == .Load
+        s.settings = .Defaults
+        assert s.account_event(.RecheckSettings, mut c)
+        assert s.net.personal.problem.is_empty() && s.net.personal.task == .Load
+        exchange(mut s)
+        assert s.net.personal.problem == "Couldn’t load your account settings."
+        s.net.personal.task = .Save
+        s.personal_reply(429, "", true)
+        assert s.net.personal.task == .CheckSave
+        s.personal_reply(429, "", true)
+        assert s.net.personal.retry == .CheckSave && s.net.personal.problem.contains("whether")
+    }
+}

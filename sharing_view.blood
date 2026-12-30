@@ -43,9 +43,12 @@ fn Connection.review_cover(c: Connection) -> str {
     if ed.cover.is_empty() { "" } else { move path }
 }
 
+fn Connection.review_waiting(c: Connection) -> bool {
+    (c.transfer.stage == .ConfirmShare || c.transfer.stage == .Decide) && c.review_next < c.review_art.len()
+}
+
 fn Connection.next_review_cover(mut c: Connection) -> bool {
-    if c.transfer.stage != .ConfirmShare && c.transfer.stage != .Decide { return false }
-    while c.review_next < c.review_art.len() {
+    while c.review_waiting() {
         if !c.review_cover().is_empty() { return true }
         c.review_next += 1
     }

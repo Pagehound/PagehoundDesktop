@@ -39,7 +39,7 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     settings_look(mut v, s.appearance, t, width)
                 }
                 if !s.online() || !s.net.look_supported {
-                    account_text(mut v, t, "scope", "Changes last until you quit Pagehound.")
+                    account_text(mut v, t, "scope", "Appearance changes last until you quit Pagehound.")
                 } else if s.net.save.is_some() && !s.net.conflict { account_text(mut v, t, "scope", "Saving appearance…") }
                 if s.net.confirm_logout { logout_confirmation(mut v, s, t) }
                 else {

@@ -190,7 +190,8 @@ fn personal_screen(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 v.describe_live_polite()
             } else if !q.problem.is_empty() {
                 account_text(mut v, t, "error", q.problem)
-                action(mut v, t, "Check again", .RecheckSettings)
+                v.describe_live_polite()
+                action(mut v, t, if q.retry == .Load { "Try again" } else { "Check again" }, .RecheckSettings)
             } else if q.page is .Some(p) {
                 if profile { profile_info(mut v, s, p, t, width) }
                 else { defaults_form(mut v, s, p, t, width) }

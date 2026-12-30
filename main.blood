@@ -247,7 +247,8 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
+    if !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
+        !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
     if s.online() && s.panel == .Marks && s.current is .Some(i) {

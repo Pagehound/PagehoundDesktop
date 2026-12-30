@@ -16,7 +16,8 @@
 enum { RANGE_RETRY = -3, RANGE_INVALID = -4 };
 
 typedef struct {
-    SDL_atomic_t refs, cancelled, status;
+    SDL_atomic_t refs, cancelled, status, rejection;
+    int want_error, json_type, error_complete;
     char *url, *auth, *body;
     size_t length, capacity, limit;
     unsigned char *data;
@@ -70,6 +71,23 @@ static int append(Transfer *r, const void *bytes, size_t n) {
     if (n) memcpy(r->data + r->length, bytes, n);
     r->length += n;
     return 1;
+}
+
+// Rejections have their own budget and are never successful file bytes.
+// Authentication and access changes must not wait on a response body.
+enum { ERROR_CAP = 8192 };
+static int collect_error(Transfer *r, int code) {
+    return code >= 400 && code <= 599 && code != 401 && code != 403 && code != 426 &&
+           r->want_error && r->json_type == 1;
+}
+
+static int json_type(const char *v, size_t len) {
+    const size_t n = sizeof("application/json") - 1;
+    while (len && (*v == ' ' || *v == '\t')) { ++v; --len; }
+    if (len < n || SDL_strncasecmp(v, "application/json", n)) return 0;
+    size_t i = n;
+    while (i < len && (v[i] == ' ' || v[i] == '\t')) ++i;
+    return i == len || v[i] == ';';
 }
 
 #ifdef _WIN32
@@ -136,6 +154,32 @@ static int fetch(Transfer *r) {
         status = win_failure(r);
         goto end;
     }
+    if (code >= 400 && code <= 599) {
+        status = (int)code;
+        SDL_AtomicSet(&r->rejection, status);
+        WCHAR type_name[256];
+        char value[512];
+        DWORD index = 0;
+        size = sizeof type_name;
+        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_TYPE, NULL, type_name, &size, &index) ||
+            !WideCharToMultiByte(CP_UTF8, 0, type_name, -1, value, sizeof value, NULL, NULL)) goto end;
+        size = sizeof type_name;
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_TYPE, NULL, type_name, &size, &index) ||
+            GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND) goto end;
+        r->json_type = json_type(value, strlen(value));
+        if (!collect_error(r, status)) goto end;
+        r->limit = ERROR_CAP;
+        DWORD expected = 0;
+        size = sizeof expected;
+        int known = WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                        NULL, &expected, &size, NULL);
+        if (known ? expected > ERROR_CAP : GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND) goto end;
+        do {
+            if (expired(r) || !WinHttpReadData(req, block, ERROR_CAP + 1, &n) || !append(r, block, n)) goto end;
+        } while (n);
+        r->error_complete = !known || r->length == expected;
+        goto end;
+    }
     if (code == 200 && r->method == 1) {
         SYSTEMTIME date;
         FILETIME utc;
@@ -188,13 +232,28 @@ static size_t response_header(char *line, size_t size, size_t n, void *ctx) {
     size_t len = size * n, m = len;
     while (m && (line[m-1] == '\r' || line[m-1] == '\n' || line[m-1] == ' ')) --m;
     if (m >= 5 && !memcmp(line, "HTTP/", 5)) {
-        r->span_ok = r->tag_ok = 0;
+        r->span_ok = r->tag_ok = r->json_type = 0;
         r->server_ms = 0;
+        const char *p = memchr(line, ' ', m);
+        int code = 0;
+        if (p && line + m - p >= 4 && (p[1] == '4' || p[1] == '5') &&
+            p[2] >= '0' && p[2] <= '9' && p[3] >= '0' && p[3] <= '9') {
+            code = 100*(p[1]-'0') + 10*(p[2]-'0') + (p[3]-'0');
+        }
+        SDL_AtomicSet(&r->rejection, code);
+        return len;
+    }
+    int rejection = SDL_AtomicGet(&r->rejection);
+    if (!m && rejection) {
+        if (!collect_error(r, rejection)) return 0;
+        r->limit = ERROR_CAP;
     }
     const char *colon = memchr(line, ':', m);
     if (!colon) return len;
     size_t key = (size_t)(colon - line), i = key + 1;
     while (i < m && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (key == 12 && !SDL_strncasecmp(line, "Content-Type", key))
+        r->json_type = !r->json_type && json_type(line + i, m - i) ? 1 : -1;
     if (r->method == 1 && key == 4 && !SDL_strncasecmp(line, "Date", key) && m-i == 29) {
         char date[30] = {0};
         memcpy(date, line+i, 29);
@@ -236,10 +295,8 @@ static int fetch(Transfer *r) {
         headers = next;
         SET(RANGE, r->range);
     }
-    if (*r->range || r->method == 1) {
-        SET(HEADERFUNCTION, response_header);
-        SET(HEADERDATA, r);
-    }
+    SET(HEADERFUNCTION, response_header);
+    SET(HEADERDATA, r);
     SET(URL, r->url);
     SET(PROXY, "");
     SET(FOLLOWLOCATION, 0L);
@@ -261,22 +318,22 @@ static int fetch(Transfer *r) {
     }
 #undef SET
     CURLcode result = curl_easy_perform(c);
-    if (*r->range && result != CURLE_OK) {
-        long code = 0;
-        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-        if (code >= 400) status = code;
-        else if (code == 200 || (code == 206 && (r->span_ok < 0 || r->tag_ok < 0 ||
+    long http = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http);
+    if (http >= 400 && http <= 599) {
+        status = http;
+        r->error_complete = result == CURLE_OK && collect_error(r, (int)http) &&
+                            SDL_AtomicGet(&r->rejection) == http && r->length <= ERROR_CAP;
+    } else if (*r->range && result != CURLE_OK) {
+        if (http == 200 || (http == 206 && (r->span_ok < 0 || r->tag_ok < 0 ||
                  (result == CURLE_WRITE_ERROR && !expired(r))))) status = RANGE_INVALID;
         else if (result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT ||
                  result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR ||
                  result == CURLE_SEND_ERROR || result == CURLE_PARTIAL_FILE ||
                  result == CURLE_HTTP2 || result == CURLE_HTTP2_STREAM ||
                  result == CURLE_GOT_NOTHING || expired(r)) status = RANGE_RETRY;
-    } else if (result == CURLE_OK || (result == CURLE_WRITE_ERROR && !expired(r))) {
-        // A rejection body may exceed the requested file's size. Preserve
-        // its HTTP error, but never treat a truncated 200 as a complete file.
-        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-        if (result != CURLE_OK && (status == 200 || status == 206)) status = -1;
+    } else if (result == CURLE_OK || (result == CURLE_WRITE_ERROR && http >= 300 && http < 400)) {
+        status = http;
     }
 end:
     curl_easy_cleanup(c);
@@ -316,7 +373,7 @@ static char *copy_string(const char *prefix, const char *src, size_t n) {
 }
 
 static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const char *token, size_t nt,
-                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file) {
+                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file, int want_error) {
     if (nu < 9 || nu >= 8192 || memcmp(url, "https://", 8) || nt > 4096 ||
         nb > (file ? 8388608 : 524288) || limit > 32*1024*1024 || method < 0 || method > 2 ||
         !timeout_ms || timeout_ms > (file ? 1800000 : 180000)) return 0;
@@ -332,6 +389,7 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
         snprintf(r->tag, sizeof r->tag, "\"%.64s\"", digest);
     }
     r->method = method;
+    r->want_error = want_error;
     r->timeout_ms = timeout_ms;
     r->limit = (size_t)limit;
     r->url = copy_string("", url, nu);
@@ -355,14 +413,14 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
 }
 
 uint64_t ph_request(int32_t method, const char *url, size_t nu, const char *token, size_t nt,
-                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms) {
-    return start_transfer(method, url, nu, token, nt, body, nb, limit, timeout_ms, NULL, 0, 0, 0);
+                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, int32_t want_error) {
+    return start_transfer(method, url, nu, token, nt, body, nb, limit, timeout_ms, NULL, 0, 0, 0, want_error);
 }
 
 uint64_t ph_chunk(const char *url, size_t nu, const char *token, size_t nt,
                   uint64_t file, uint64_t offset, uint64_t size) {
     if (!nt || !file || !size || size > 8388608) return 0;
-    return start_transfer(1, url, nu, token, nt, NULL, (size_t)size, 65536, 1800000, NULL, offset, 0, file);
+    return start_transfer(1, url, nu, token, nt, NULL, (size_t)size, 65536, 1800000, NULL, offset, 0, file, 0);
 }
 
 uint64_t ph_range(const char *url, size_t nu, const char *token, size_t nt, const char *digest, size_t nd,
@@ -371,13 +429,24 @@ uint64_t ph_range(const char *url, size_t nu, const char *token, size_t nt, cons
     for (size_t i = 0; i < nd; ++i)
         if (!digest[i] || !strchr("0123456789abcdef", digest[i])) return 0;
     uint64_t n = total - start;
-    return start_transfer(0, url, nu, token, nt, "", 0, n < 262144 ? n : 262144, 20000, digest, start, total, 0);
+    return start_transfer(0, url, nu, token, nt, "", 0, n < 262144 ? n : 262144, 20000, digest, start, total, 0, 0);
 }
 
 int32_t ph_status(uint64_t id) {
     Transfer *r = (Transfer *)(uintptr_t)id;
     int status = SDL_AtomicGet(&r->status);
-    return !status && expired(r) ? (*r->range ? RANGE_RETRY : -1) : status;
+    if (status || !expired(r)) return status;
+    int rejection = SDL_AtomicGet(&r->rejection);
+    return rejection ? rejection : (*r->range ? RANGE_RETRY : -1);
+}
+
+uint64_t ph_error(uint64_t id, unsigned char *out, size_t capacity) {
+    Transfer *r = (Transfer *)(uintptr_t)id;
+    int code = SDL_AtomicGet(&r->status);
+    if (code < 400 || code > 599 || !r->error_complete ||
+        !r->length || r->length > capacity || r->length > ERROR_CAP) return 0;
+    memcpy(out, r->data, r->length);
+    return r->length;
 }
 
 uint64_t ph_server_ms(uint64_t id) {
