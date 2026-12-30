@@ -16,6 +16,13 @@ Choose a file from [GitHub Releases](https://github.com/Pagehound/PagehoundDeskt
 
 The release includes `SHA256SUMS.txt`. Compare your file’s digest with the matching line using `shasum -a 256` on macOS, `Get-FileHash` in PowerShell or `sha256sum` on Linux.
 
+### First launch
+
+If your computer warns that the publisher is unknown, check the download source and checksum before proceeding. Stop if the file differs or your computer reports malware.
+
+- **macOS** may ask for confirmation after you try to open the app. For a copy you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under System Settings → Privacy & Security → Open Anyway.
+- **Windows** may show a [SmartScreen warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/publish-first-app). For a trusted installer, choose More info → Run anyway if your device policy permits it.
+
 ## Build from source
 
 Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and put `blood` on your `PATH`. Run the commands for your platform from the repository root.
@@ -79,13 +86,13 @@ The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. 
 
 | Platform | x86-64 | ARM64 |
 | --- | --- | --- |
-| Linux | Ran on X11 | Ran under QEMU |
-| macOS | Ran under Rosetta | Ran on Apple Silicon |
-| Windows | Rendered offscreen on Windows 10 | Built only |
+| Linux | Launched AppImage on X11 | Launched AppImage on X11 |
+| macOS | Launched DMG on Intel | Launched DMG on Apple Silicon |
+| Windows | Installed and launched on Windows Server 2025 | Installed and launched on Windows 11 |
 
-- **Linux** runs used Xvfb and Mesa’s software Vulkan driver. The ARM64 cross-build used an Ubuntu 24.04 ARM64 sysroot with SDL2 and wgpu-native. Wayland and physical ARM64 hardware still need testing.
-- **macOS** tests used macOS 26.6.2 and Apple Clang 21. Both architectures opened the relocated app with the source files and build tools set aside. Intel hardware and macOS 15 still need testing.
-- **Windows** couldn’t open an interactive window in the SSH session. An earlier headless build rendered the library, reader and player with Direct3D 12 and exercised playback and seeking. The current x64 and ARM64 packages passed the build and archive checks. Both still need an interactive Windows run with the server client.
+- **Linux** runs used Xvfb and Mesa’s software Vulkan driver. Both architectures ran natively on Ubuntu 24.04 GitHub runners. Wayland remains untested.
+- **macOS** local tests used macOS 26.6.2 and Apple Clang 21. Both architectures opened the relocated app with the source files and build tools set aside. The deployment target is macOS 15. The hosted launch tests use macOS 26 on Apple silicon and macOS 15 on Intel. macOS 15 on Apple silicon remains untested.
+- **Windows** runners installed each package twice, opened a native window, checked protection against reinstalling while open, then uninstalled the app. The tests do not cover a connected account on Windows.
 
 The sample player tests used SDL’s silent driver. The [streaming tests](../tools/test-server) ran with libmpv’s null output on Linux x86-64. A separate macOS test harness ran the [range recovery cases](../range_tests.blood) on Apple Silicon and under Rosetta with libmpv 2 from IINA 1.5.2 in a temporary Frameworks folder. Only that harness trusted the temporary loopback certificate. The app package still requires a separate libmpv installation. Speaker output remains unverified.
 
