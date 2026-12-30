@@ -1,0 +1,70 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum LoginField { None, Server, User, Password }
+
+// Only text entered on the sign-in screen may omit HTTPS. Saved sessions
+// must still contain the exact canonical origin that issued their tokens.
+fn login_origin(text: str) -> Option<str> {
+    let raw = text.trim()
+    if raw.is_empty() || raw.len() > 512 { return .None }
+    if !raw.contains("://") { return server_origin("https://$raw") }
+    server_origin(std.text.ascii_lower_str(raw))
+}
+
+fn login_target(field: LoginField) -> ui.Id {
+    let form = ui.key("window").child("page").child("connection").child("form")
+    match field {
+        .Server => form.child("server").child("origin")
+        .User => form.child("user").child("username")
+        .Password => form.child("pass").child("password")
+        .None => form.child("recovery").child("Retry library")
+    }
+}
+
+fn Connection.validate_login(mut c: Connection, through: LoginField) -> bool {
+    c.invalid = .None
+    c.notice = ""
+    if login_origin(c.origin).is_none() {
+        c.invalid = .Server
+        c.notice = "Enter a server name or HTTPS address without a path."
+    } else if through != .Server && (c.username.trim().is_empty() || c.username.trim().len() > 512) {
+        c.invalid = .User
+        c.notice = if c.username.trim().is_empty() { "Enter your username." } else { "That username is too long." }
+    } else if through == .Password && c.password.is_empty() {
+        c.invalid = .Password
+        c.notice = "Enter your password."
+    }
+    c.invalid == .None
+}
+
+fn Connection.editing(mut c: Connection, field: LoginField) {
+    if c.invalid == field || c.invalid == .None {
+        c.invalid = .None
+        c.notice = ""
+    }
+}
+
+fn State.unsynced(s: State) -> bool {
+    let c = s.net
+    if !c.catalog_ready || s.player.playing || s.flow.dirty || c.progress.pending.is_some() || c.progress.dirty ||
+        !c.progress.problem.is_empty() || c.conflict ||
+        !c.edits.free() || !c.collections.free() || !c.work.free() ||
+        c.personal_busy() || c.personal.changed() || c.save.is_some() ||
+        c.transfer.stage != .Closed || c.parked_upload.is_some() || c.confirm_clear { return true }
+    if s.audio_index() is .Some(i) && i < s.books.len() && s.audio_mode() != .Read &&
+        s.books[i].duration > 0 && s.books[i].frame != s.stream.checkpoint { return true }
+    false
+}
+
+fn Connection.transfer_logout(c: Connection) -> bool {
+    c.transfer.stage == .Uncertain && c.confirm_clear
+}
+
+fn Connection.logout_action(c: Connection, label: str) -> ui.Id {
+    let page = ui.key("window").child("page")
+    if c.transfer_logout() {
+        return page.child("transfer").child("stage-Uncertain").child("footer").child(label)
+    }
+    page.child("settings").child("appearance").child("footer").child(label)
+}

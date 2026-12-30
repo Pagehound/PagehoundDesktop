@@ -1,17 +1,12 @@
 namespace pagehound_desktop
 
 fn State.begin_login(mut s: State) {
-    if s.settings != .Account || s.net.job != .Idle || s.online() { return }
-    let .Some(origin) = server_origin(s.net.origin) else {
-        s.net.notice = "Enter an HTTPS server address without a path."
-        return
-    }
+    if s.settings != .Account || s.net.loading() || s.net.job != .Idle || s.online() ||
+        s.net.walk.paused || s.net.saved || s.net.delete_failed || !s.net.validate_login(.Password) { return }
+    let .Some(origin) = login_origin(s.net.origin) else { return }
     s.login.failed = false
     s.net.username = s.net.username.trim()
-    if s.net.username.is_empty() || s.net.username.len() > 512 || s.net.password.is_empty() {
-        s.net.notice = "Enter your username and password."
-        return
-    }
+    s.net.walk = CatalogWalk {}
     s.net.origin = move origin
     s.net.notice = ""
     s.net.server = .None
@@ -25,6 +20,10 @@ fn State.begin_login(mut s: State) {
 }
 
 fn State.leave_account(mut s: State) {
+    // A refresh in flight can already have retired the old token. Let its
+    // reply finish solely for logout, even after the local account clears.
+    let rotating = s.net.job == .Renew && s.net.request != 0
+    let request = s.net.request
     let tokens = std.mem.replace(mut s.net.tokens, Tokens { accessToken: "", refreshToken: "" })
     let account = std.mem.replace(mut s.net.account, .None)
     let server = std.mem.replace(mut s.net.server, .None)
@@ -33,7 +32,11 @@ fn State.leave_account(mut s: State) {
         s.net.tokens = move tokens
         s.net.account = move account
         s.net.server = move server
-        s.net.job = .Logout
+        if rotating {
+            s.net.request = request
+            s.net.job = .Renew
+            s.net.retry = .Logout
+        } else { s.net.job = .Logout }
     }
 }
 
@@ -127,23 +130,49 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
     if msg is .SearchFocus { id } { cmds.focus(id); return true }
     if msg is .Quit { return false }
+    if msg is .StopRestore {
+        if s.net.restoring && s.net.job == .Catalog { s.restore_error("") }
+        return true
+    }
+    if msg is .SignOut {
+        if s.net.job != .Logout && s.net.retry != .Logout { s.leave_account() }
+        return true
+    }
+    if s.net.walk.paused {
+        if msg is .RetryLibrary && !s.online() && s.net.job == .Idle && s.settings == .Account {
+            s.net.walk = CatalogWalk {}
+            s.net.restarted = false
+            s.net.notice = ""
+            s.net.job = .Catalog
+        }
+        return true
+    }
     if msg is .ForgetLogin {
         if !s.online() && !s.net.loading() { s.disconnect("") }
         return true
     }
-    if msg is .SignOut {
-        if s.net.job != .Logout { s.leave_account() }
-        return true
-    }
     if s.net.loading() || s.net.reload || !s.net.check_media.is_empty() { return true }
     if s.settings == .Account && !s.online() {
+        if s.net.saved || s.net.delete_failed { return true }
         match msg {
-            .Address { text } => s.net.origin = text.clone()
-            .Username { text } => s.net.username = text.clone()
-            .Password { change } => s.net.edit_password(change.clone())
-            .SignIn => s.begin_login()
+            .Address { text } => { s.net.editing(.Server); s.net.origin = text.clone() }
+            .Username { text } => { s.net.editing(.User); s.net.username = text.clone() }
+            .Password { change } => {
+                if !(change.operation is .Select) { s.net.editing(.Password) }
+                s.net.edit_password(change.clone())
+            }
+            .LoginNext { field } => {
+                if s.net.validate_login(field) {
+                    cmds.focus(login_target(if field == .Server { .User } else { .Password }))
+                } else { cmds.focus(login_target(s.net.invalid)) }
+            }
+            .SignIn => {
+                s.begin_login()
+                if s.net.invalid != .None { cmds.focus(login_target(s.net.invalid)) }
+            }
             .Settings { screen: _ } => {
                 s.net.clear_password()
+                s.net.invalid = .None
                 s.net.notice = ""
                 return false
             }
@@ -406,6 +435,22 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // Confirm before dispatch can stop playback, clear drafts or close a session.
+    if msg is .AskSignOut {
+        if !s.online() || (s.settings != .Appearance && !s.net.transfer_logout()) { return }
+        if s.unsynced() {
+            s.net.confirm_logout = true
+            cmds.focus(s.net.logout_action("Cancel"))
+            return
+        }
+        msg = .SignOut
+    }
+    if msg is .CancelSignOut {
+        s.net.confirm_logout = false
+        cmds.focus(s.net.logout_action("Sign out"))
+        return
+    }
+    if msg is .Settings { .. } { s.net.confirm_logout = false }
     if msg is .BookView { target } {
         let previous = s.book_page
         s.change_book_page(target, mut cmds)
@@ -479,7 +524,12 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let starting = msg is .Play && s.reader_controls && s.along_index().is_some() && !s.player.playing &&
         s.player.drag.is_none() && s.player.speed_menu.is_none()
     let prior = s.options
+    let loading_login = !s.online() && s.net.loading()
     s.dispatch(move msg, mut cmds)
+    if loading_login && !s.online() && !s.net.loading() && s.settings == .Account {
+        if s.net.walk.paused || s.net.invalid != .None { cmds.focus(login_target(s.net.invalid)) }
+    }
+    if s.settings != .Appearance && !s.net.transfer_logout() { s.net.confirm_logout = false }
     if s.panel != .Details { s.book_page = .Summary }
     if text && s.panel == .Reading { s.reading_tab = .Text }
     if s.reader_controls && !s.reading_page() {
@@ -586,4 +636,23 @@ fn evict_candidate(visible: Vec<u64>, books: Vec<Book>) -> Option<u64> {
         }
     }
     .None
+}
+
+// A first login isn't stored until its catalog is complete. If the window
+// closes earlier, revoke that temporary session, with a bounded wait. A
+// saved sign-in being restored belongs to the next launch as well.
+fn State.close_login(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.online() || s.net.restoring || s.net.tokens.accessToken.is_empty() { return }
+    if s.net.job != .Logout && s.net.retry != .Logout {
+        let request = s.net.request
+        s.leave_account()
+        if request != 0 && request != s.net.request { HTTPS.drop(request) }
+    }
+    for _ in 0..100 {
+        s.pump(true)
+        if s.net.job != .Logout && s.net.retry != .Logout { return }
+        std.time.sleep(std.time.millis(10))
+    }
+    HTTPS.drop(s.net.request)
+    s.disconnect("")
 }

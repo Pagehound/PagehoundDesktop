@@ -72,7 +72,7 @@ test "stage pages, encode cursors, restart once and isolate accounts from sample
         let .Some(next) = s.request_for() else { assert false; return }
         assert next.path == "/v1/catalog?cursor=a%26b%2Bc" && next.token == "first"
         reply(mut s, 410)
-        assert s.net.pages.is_empty() && s.net.job == .Catalog && s.net.restarted
+        assert s.net.pages.is_empty() && s.net.job == .Catalog && s.net.walk.attempts == 1 && !s.net.restarted
         reply(mut s, 200, first)
         reply(mut s, 200, empty_page().replace("\"collections\":[],", ""))
         assert s.online() && s.books.len() == 1 && s.books[0].text.is_empty()
@@ -109,6 +109,9 @@ test "scope drift, changing grants and repeated expiry never publish partial dat
     reply(mut s, 200, empty_page().replace("true", "false"))
     assert s.net.restarted && s.net.job == .Catalog && !s.online()
     reply(mut s, 410)
+    assert s.net.restarted && s.net.walk.attempts == 1 && !s.online()
+    reply(mut s, 200, empty_page().replace("null", "\"later\"").replace("true", "false"))
+    reply(mut s, 200, empty_page())
     assert s.net.job == .Logout && !s.online()
     reply(mut s, 200)
     fake_login(mut s)
@@ -173,7 +176,10 @@ test "401 rotates once and retries only the interrupted operation" {
     fake_login(mut s)
     reply(mut s, 401)
     reply(mut s, -1)
-    assert s.net.job == .Idle && s.net.tokens.refreshToken.is_empty()
+    assert s.net.job == .Idle && s.net.walk.paused && s.net.tokens.refreshToken == "rotate"
+    s.leave_account()
+    reply(mut s, 200)
+    assert s.net.tokens.refreshToken.is_empty()
 }
 
 test "server and mobile block digest vector, EPUB bounds and proof of authorization" {
@@ -253,7 +259,7 @@ priv fn wait_for_reply(request: u64) needs { HTTPS, std.sys.Clock } {
 fn exchange(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     s.pump(false)
     for _ in 0..1500 {
-        if s.net.request == 0 { break }
+        if s.net.request == 0 && s.net.job != .Catalog { break }
         std.time.sleep(std.time.millis(10))
         s.pump(true)
         if !s.net.image.is_empty() { s.net.covers.clear() }

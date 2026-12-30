@@ -38,6 +38,8 @@ The packages include SDL2 and [PagehoundAudio](../stream.c). The build compiles 
 
 Automatic sign-in uses macOS Keychain, Windows Credential Manager or an unlocked Secret Service provider on Linux. Without a working store, you can sign in for the current session.
 
+On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. It uses Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
+
 ## Linux
 
 Use a Vulkan-capable desktop. The native upload chooser uses GTK 3. On Ubuntu 24.04 or Linux Mint 22, install the build tools, desktop headers and audio runtime.

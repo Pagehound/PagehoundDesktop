@@ -72,6 +72,11 @@ enum Msg {
     ConfirmAction
     CancelAction
     SignIn
+    LoginNext { field: LoginField }
+    RetryLibrary
+    StopRestore
+    AskSignOut
+    CancelSignOut
     RestoreLogin
     ForgetLogin
     LocalLibrary
@@ -563,6 +568,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        state.close_login()
         if !state.online() && state.local.loaded {
             state.finish_stream()
             state.device_checkpoint(true)

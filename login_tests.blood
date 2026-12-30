@@ -1,0 +1,190 @@
+namespace pagehound_desktop
+
+test "typed addresses allow a missing scheme while saved origins stay strict" {
+    for text in [" books.example.org:8080/ ", "HTTPS://Books.example.org:8080"] {
+        assert login_origin(text) == .Some("https://books.example.org:8080")
+        assert server_origin(text).is_none()
+    }
+    assert login_origin("[::1]:8080") == .Some("https://[::1]:8080")
+    for text in ["", "http://host", "http:host", "file:///tmp", "//host", "a@b", "a/b", "a?x", "a#x", "a:90000", "a\\b", "a%2fb"] {
+        assert login_origin(text).is_none()
+    }
+    let c = ui.Cmds.new<Msg>()
+    let s = State { books: [], settings: .Account }
+    assert s.account_event(.LoginNext { field: .Server }, mut c) && s.net.invalid == .Server
+    assert s.account_event(.Address { text: "books.example.org:8080" }, mut c) && s.net.invalid == .None
+    assert s.account_event(.SignIn, mut c) && s.net.invalid == .User
+    assert s.account_event(.Username { text: " reader " }, mut c)
+    assert s.account_event(.SignIn, mut c) && s.net.invalid == .Password
+    s.net.password = "fixture"
+    assert s.account_event(.SignIn, mut c) && s.net.job == .Discover
+    assert s.net.origin == "https://books.example.org:8080" && s.net.username == "reader"
+}
+
+test "a busy catalog retries only complete walks and retains only the verified login" {
+    let s = State { books: [] }
+    let c = ui.Cmds.new<Msg>()
+    fake_login(mut s)
+    let at = 500u64
+    assert s.net.walk.ready(at)
+    for delay in [300u64, 600, 1200, 2400] {
+        reply(mut s, 200, empty_page().replace("null", "\"stale\""))
+        s.receive(410, [], at)
+        assert s.net.pages.is_empty() && s.net.bytes == 0 && !s.net.restarted && s.net.loading()
+        at += delay
+        assert !s.net.walk.ready(at - 1) && s.net.walk.ready(at)
+        let .Some(request) = s.request_for() else { assert false; return }
+        assert request.path == "/v1/catalog" && request.token == "first"
+    }
+    s.receive(410, [], at)
+    assert !s.online() && s.net.job == .Idle && !s.net.loading() && s.net.walk.paused
+    assert s.login.record.is_none() && s.net.password.is_empty() && !s.may_switch()
+    let origin = s.net.origin.clone()
+    assert s.account_event(.Address { text: "other.example.org" }, mut c)
+    assert s.account_event(.SignIn, mut c) && s.net.origin == origin && s.net.walk.paused
+    assert s.account_event(.RetryLibrary, mut c) && s.net.walk.attempts == 0
+    let .Some(retry) = s.request_for() else { assert false; return }
+    assert retry.token == "first" && retry.path == "/v1/catalog"
+    reply(mut s, 200, empty_page())
+    assert s.online() && s.net.catalog_ready && !s.net.walk.paused
+    let limit = CatalogWalk {}
+    assert limit.ready(0) && !limit.retry(14700)
+    assert limit.retry(14699) && !limit.ready(14998)
+    assert limit.overdue(15000) && !limit.overdue(14999) && limit.ready(14999)
+}
+
+test "stopping restore preserves the vault and retry stays on the original server" {
+    let c = ui.Cmds.new<Msg>()
+    let s = State { books: [] }
+    restoring_fixture(mut s)
+    reply(mut s, 200, empty_page())
+    reply(mut s, 410)
+    assert s.net.restoring && s.net.loading()
+    assert s.account_event(.StopRestore, mut c)
+    assert s.net.saved && !s.login.forget && !s.online() && s.net.job == .Idle
+    assert s.net.tokens.accessToken.is_empty() && s.login.record.is_some()
+    let fresh = State { books: [] }
+    fake_login(mut fresh)
+    reply(mut fresh, 503)
+    assert fresh.net.walk.paused && fresh.account_event(.SignOut, mut c)
+    assert fresh.net.job == .Logout && !fresh.net.walk.paused
+    reply(mut fresh, 200)
+    assert fresh.net.tokens.refreshToken.is_empty()
+}
+
+test "logout rotates the bearer once even with private libraries or an in-flight refresh" {
+    for private in [true, false] {
+        for rotating in [true, false] {
+            let s = State { books: [] }
+            let page = if private { mixed_login(mut s) } else { fake_login(mut s); empty_page() }
+            reply(mut s, 200, page)
+            assert s.online()
+            if rotating {
+                s.net.job = .Renew
+                s.net.request = 74
+                s.net.retry = .Catalog
+            }
+            s.leave_account()
+            assert s.login.forget && !s.online()
+            if rotating {
+                assert s.net.request == 74
+                s.net.request = 0
+            } else {
+                assert s.net.job == .Logout
+                reply(mut s, 401)
+            }
+            assert s.net.job == .Renew && s.net.retry == .Logout
+            reply(mut s, 200, page.replace("\"product\":", "\"accessToken\":\"fresh\",\"refreshToken\":\"renewed\",\"product\":"))
+            let .Some(req) = s.request_for() else { assert false; return }
+            assert req.path == "/v1/logout" && req.token == "fresh" && s.login.forget && !s.online()
+            reply(mut s, 401)
+            assert !s.online() && s.net.job == .Idle && s.net.tokens.refreshToken.is_empty()
+        }
+    }
+}
+
+test "canceling sign-out keeps pending changes and the current player untouched" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Desktop, Audio } {
+        let c = ui.Cmds.new<Msg>()
+        let s = edit_sample()
+        s.panel = .Details
+        s.listen_book()
+        s.player.playing = true
+        assert s.player_navigation(.Shelf, mut c)
+        s.settings = .Appearance
+        s.update_client(.AskSignOut, mut c)
+        assert s.net.confirm_logout && s.player.playing && s.mini.is_some()
+        s.update_client(.CancelSignOut, mut c)
+        assert !s.net.confirm_logout && s.player.playing && s.online()
+        s.player.playing = false
+        s.net.edits.dirty = true
+        s.update_client(.AskSignOut, mut c)
+        assert s.net.confirm_logout && s.net.edits.dirty && !s.login.forget
+    }
+}
+
+// tools/test-login supplies a disposable HTTPS server that expires the
+// catalog for seven seconds, then expires the access token on logout.
+test "disposable busy library" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        assert login_origin("localhost:8443") == .Some("https://localhost:8443")
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_BUSY_PORT") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535
+        let s = State { books: [], settings: .Account }
+        defer HTTPS.drop(s.net.request)
+        s.net.origin = "localhost:$n"
+        s.net.username = "reader"
+        s.net.password = "sample"
+        s.begin_login()
+        exchange(mut s)
+        assert s.net.walk.paused && !s.online() && s.net.password.is_empty() && s.login.record.is_none()
+        let c = ui.Cmds.new<Msg>()
+        assert s.account_event(.RetryLibrary, mut c)
+        exchange(mut s)
+        assert s.online() && s.net.catalog_ready && !s.net.walk.paused
+        s.leave_account()
+        exchange(mut s)
+        assert !s.online() && s.net.tokens.refreshToken.is_empty() && s.net.notice.is_empty()
+    }
+}
+
+test "a gone cursor suspends the old shelf until a complete catalog replaces it" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Desktop, Audio } {
+        let s = edit_sample()
+        let c = ui.Cmds.new<Msg>()
+        s.net.job = .Catalog
+        assert s.online() && s.net.catalog_ready && !s.books.is_empty()
+        reply(mut s, 410)
+        assert s.online() && !s.net.catalog_ready && s.books.is_empty() && s.current.is_none() && s.artwork.purge
+        assert s.net.job == .Catalog && s.net.walk.attempts == 1
+        reply(mut s, 503)
+        assert s.online() && !s.net.catalog_ready && s.books.is_empty() && s.settings == .Appearance
+        s.update_client(.AskSignOut, mut c)
+        assert s.net.confirm_logout && s.online()
+        s.update_client(.CancelSignOut, mut c)
+        assert s.account_event(.Reload, mut c) && s.net.job == .Catalog
+        reply(mut s, 200, empty_page().replace("null", "\"next\""))
+        assert !s.net.catalog_ready && s.books.is_empty()
+        reply(mut s, 200, empty_page().replace("\"collections\":[],", ""))
+        assert s.net.catalog_ready && s.online() && !s.net.confirm_logout && !s.unsynced()
+    }
+}
+
+test "canceling sign-out preserves a transfer whose saved request could not be cleared" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Desktop, Audio } {
+        let s = edit_sample()
+        let c = ui.Cmds.new<Msg>()
+        s.net.transfer = Transfer { stage: .Uncertain }
+        s.net.confirm_clear = true
+        s.net.confirm_stored = "receipt"
+        s.update_client(.AskSignOut, mut c)
+        assert s.net.confirm_logout && s.online() && s.net.transfer_logout()
+        s.update_client(.CancelSignOut, mut c)
+        assert !s.net.confirm_logout && s.online() && s.net.transfer_logout()
+        assert s.net.confirm_stored == "receipt" && !s.login.forget
+        s.update_client(.AskSignOut, mut c)
+        assert s.net.confirm_logout && s.account_event(.SignOut, mut c)
+        assert !s.online() && s.net.job == .Logout && s.login.forget
+    }
+}

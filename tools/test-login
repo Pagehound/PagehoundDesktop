@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Exercise busy-library recovery and expired logout on disposable HTTPS."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic
+import json
+import os
+import ssl
+import subprocess
+
+info = dict(product="Pagehound", version=1, generation=1, instance="temporary")
+account = dict(info, userId="a", username="reader", libraries=[], download=True)
+catalog = []
+events = []
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data=None):
+        body = json.dumps(data).encode() if data else b""
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/v1/info":
+            return self.reply(200, info)
+        if self.path == "/v1/catalog" and self.headers.get("Authorization") == "Bearer first":
+            catalog.append(monotonic())
+            if catalog[-1] - catalog[0] < 7:
+                return self.reply(410)
+            return self.reply(200, dict(account, snapshot="s", cursor=None, collections=[], items=[]))
+        self.reply(404)
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        token = self.headers.get("Authorization")
+        events.append((self.path, token))
+        if self.path == "/v1/session" and data == {"username": "reader", "password": "sample"}:
+            return self.reply(200, dict(account, accessToken="first", refreshToken="rotate"))
+        if self.path == "/v1/refresh" and data == {"refreshToken": "rotate"}:
+            return self.reply(200, dict(account, accessToken="second", refreshToken="rotated"))
+        if self.path == "/v1/logout":
+            return self.reply(200 if token == "Bearer second" else 401)
+        self.reply(404)
+
+
+os.chdir(Path(__file__).resolve().parents[1])
+with TemporaryDirectory(dir=".blood") as folder:
+    root = Path(folder).resolve()
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        Thread(target=server.serve_forever, daemon=True).start()
+        env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
+                   PAGEHOUND_BUSY_PORT=str(server.server_port))
+        subprocess.run(["bwrap", "--bind", "/", "/", "--dev", "/dev", "--ro-bind", cert,
+                        "/etc/ssl/certs/ca-certificates.crt", "--", "tools/blood-linux",
+                        "test", "-k", "disposable busy library", "--timeout", "35"], env=env, check=True)
+        server.shutdown()
+
+assert events == [("/v1/session", None), ("/v1/logout", "Bearer first"),
+                  ("/v1/refresh", None), ("/v1/logout", "Bearer second")], events
+times = [round(t - catalog[0], 3) for t in catalog]
+assert 6 <= len(times) <= 10 and times[4] < 7 <= times[-1], times
+for start in (0, 5):
+    for a, b, delay in zip(times[start:], times[start + 1:], (.3, .6, 1.2, 2.4)):
+        assert b - a >= delay - .02, times
+print("Catalog request times (s)", times)
+print("Verified one login, one rotation and revocation with the rotated session.")

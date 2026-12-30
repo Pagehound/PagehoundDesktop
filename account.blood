@@ -107,6 +107,9 @@ struct Connection {
     job: Job = .Idle
     retry: Job = .Idle
     restarted: bool = false
+    walk: CatalogWalk = CatalogWalk {}
+    invalid: LoginField = .None
+    confirm_logout: bool = false
     catalog_ready: bool = false
     refresh_view: Option<RefreshView> = .None
     pages: Vec<Catalog> = []
@@ -354,6 +357,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.net.notice = ""
     s.net.pages.clear()
     s.net.restarted = false
+    s.net.walk = CatalogWalk {}
     s.net.get_reading = true
     s.net.job = .Appearance
     s.net.notice = std.mem.take(mut s.net.feedback)

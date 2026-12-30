@@ -83,7 +83,7 @@ fn State.focus_changed(mut s: State, focused: bool, now: i64) {
 // Keep this exhaustive so new timers require an explicit decision.
 fn deliberate(msg: Msg) -> bool {
     match msg {
-        .Address { .. } | .Username { .. } | .Password { .. } | .PollWork | .RestoreLogin | .ForgetLogin | .LocalLibrary | .AddBooks | .RemoveLocal | .ConfirmRemove | .SignIn | .SignOut | .Poll |
+        .Address { .. } | .Username { .. } | .Password { .. } | .PollWork | .RestoreLogin | .ForgetLogin | .LocalLibrary | .AddBooks | .RemoveLocal | .ConfirmRemove | .SignIn | .SignOut | .AskSignOut | .CancelSignOut | .StopRestore | .RetryLibrary | .LoginNext { .. } | .Poll |
             .RefreshAccount | .SearchFocus { .. } | .RefreshLook | .ClearNotice { .. } | .Tick | .Quit => false
         .SwitchDefault { .. } | .HighlightDefault | .FinishDefault | .SaveDefaults | .ReviewDefaults { .. } |
             .RecheckSettings | .LeaveDefaults { .. } | .AskRevoke | .CancelRevoke | .RevokeOthers { .. } |

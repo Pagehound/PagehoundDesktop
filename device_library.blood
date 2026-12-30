@@ -128,7 +128,7 @@ fn State.save_device(mut s: State) needs { std.sys.Fs, std.os.Libc } {
 }
 
 fn State.may_switch(s: State) -> bool {
-    s.current.is_none() && !s.net.loading() && s.login.worker == 0 && !s.login.forget &&
+    s.current.is_none() && !s.net.walk.paused && !s.net.loading() && s.login.worker == 0 && !s.login.forget &&
         !s.net.reload && !s.net.conflict && s.net.transfer.stage == .Closed &&
         (s.net.job == .Idle || s.net.job == .Cover || s.net.job == .Biography) && s.can_refresh_library()
 }
@@ -143,6 +143,7 @@ fn State.open_device(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     }
     s.from_login = false
     s.net.clear_password()
+    s.net.invalid = .None
     s.net.notice = ""
     s.settings = .Closed
     s.local.active = true

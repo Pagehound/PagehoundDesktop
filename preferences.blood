@@ -41,11 +41,27 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 if !s.online() || !s.net.look_supported {
                     account_text(mut v, t, "scope", "Changes last until you quit Pagehound.")
                 } else if s.net.save.is_some() && !s.net.conflict { account_text(mut v, t, "scope", "Saving appearance…") }
-                v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                    action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
-                    if s.online() { action(mut v, t, "Sign out", .SignOut) }
+                if s.net.confirm_logout { logout_confirmation(mut v, s, t) }
+                else {
+                    v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                        action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
+                        if s.online() { action(mut v, t, "Sign out", .AskSignOut) }
+                    }
                 }
             }
         }
+    }
+}
+
+fn logout_confirmation(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let warning = if s.net.transfer_logout() { "This request will still need review when you sign in again." }
+        else if !s.net.catalog_ready { "Couldn’t check for unsynced changes. Sign out anyway?" }
+        else if s.player.playing { "Playback will stop. Your latest position may not have synced." }
+        else { "Some changes haven’t synced. Sign out anyway?" }
+    account_text(mut v, t, "warning", warning)
+    v.describe_live_polite()
+    v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        action(mut v, t, "Cancel", .CancelSignOut, true)
+        action(mut v, t, "Sign out", .SignOut)
     }
 }

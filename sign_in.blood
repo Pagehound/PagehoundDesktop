@@ -5,6 +5,13 @@ fn account_text(mut v: ui.View<Msg>, t: Palette, key: str, value: str) {
     v.text_box(key, value, .Fill, .Hug, v.style(type_style(t.tint(0.8), 16.0)))
 }
 
+priv fn login_error(mut v: ui.View<Msg>, c: Connection, t: Palette, field: LoginField) {
+    if c.invalid == field && !c.notice.is_empty() {
+        account_text(mut v, t, "error", c.notice)
+        v.describe_live_polite()
+    }
+}
+
 fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
     let column = std.num.min(width, 420.0)
     let top = std.num.clamp<f32>((v.height() - 560.0) / 2.0, 20.0, 112.0)
@@ -14,16 +21,29 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
             v.text("heading", "Sign in", v.style(type_style(t.ink, 36.0, ui.FACE_USER)))
             v.describe_heading()
             if c.loading() {
-                let text = match c.job {
+                let text = if c.retry == .Logout { "Signing out…" } else { match c.job {
                     .Idle => "Opening saved sign-in…"
                     .Discover => "Checking the server…"
                     .Login => "Signing in…"
                     .Logout => "Signing out…"
                     _ => "Loading your library…"
-                }
+                } }
                 account_text(mut v, t, "progress", text)
                 v.describe_live_polite()
-                if c.job != .Logout { action(mut v, t, if c.restoring || c.opening_store { "Forget sign-in" } else { "Cancel" }, .SignOut) }
+                if c.restoring && c.job == .Catalog { action(mut v, t, "Stop loading", .StopRestore) }
+                else if c.job != .Logout && c.retry != .Logout {
+                    action(mut v, t, if c.restoring || c.opening_store { "Forget sign-in" } else { "Cancel" }, .SignOut)
+                }
+                return
+            }
+            if c.walk.paused {
+                account_text(mut v, t, "server", c.origin)
+                account_text(mut v, t, "error", c.notice)
+                v.describe_live_polite()
+                v.row("recovery", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Sign out", .SignOut)
+                    action(mut v, t, "Retry library", .RetryLibrary, true)
+                }
                 return
             }
             if c.delete_failed {
@@ -36,7 +56,7 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
                 account_text(mut v, t, "error", c.notice)
                 v.row("recovery", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                     action(mut v, t, "Forget sign-in", .ForgetLogin)
-                    action(mut v, t, "Try again", .RestoreLogin, true)
+                    action(mut v, t, "Reconnect", .RestoreLogin, true)
                 }
                 return
             }
@@ -46,22 +66,24 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
                 v.text("label", "Server address", label)
                 v.field("origin", "https://books.example.com", c.origin, spec, |move x| { .Address { text: move x } })
                 v.describe_label("Server address")
+                v.on_key(.Enter, ui.Mods {}, .LoginNext { field: .Server })
+                login_error(mut v, c, t, .Server)
             }
             v.col("user", ui.Box { gap: 6.0 }) { mut v =>
                 v.text("label", "Username", label)
                 v.field("username", "", c.username, spec, |move x| { .Username { text: move x } })
                 v.describe_label("Username")
+                v.on_key(.Enter, ui.Mods {}, .LoginNext { field: .User })
+                login_error(mut v, c, t, .User)
             }
             v.col("pass", ui.Box { gap: 6.0 }) { mut v =>
                 v.text("label", "Password", label)
                 v.text_field("password", "", c.masked, spec, |move change| { .Password { change: move change } })
                 v.describe_label("Password")
                 v.on_key(.Enter, ui.Mods {}, .SignIn)
+                login_error(mut v, c, t, .Password)
             }
-            if !c.notice.is_empty() {
-                account_text(mut v, t, "error", c.notice)
-                v.describe_live_polite()
-            }
+            login_error(mut v, c, t, .None)
             v.row("buttons", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                 action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
                 action(mut v, t, "Sign in", .SignIn, true)

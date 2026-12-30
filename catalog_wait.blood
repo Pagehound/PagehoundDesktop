@@ -1,0 +1,75 @@
+namespace pagehound_desktop
+
+// Monotonic milliseconds for one catalog load, including page changes and
+// token rotation. Grant changes have their own restart guard.
+@derive(Copy)
+struct CatalogWalk {
+    started: Option<u64> = .None
+    due: u64 = 0
+    attempts: u64 = 0
+    paused: bool = false
+}
+
+fn CatalogWalk.ready(mut walk: CatalogWalk, now: u64) -> bool {
+    if walk.paused || now < walk.due { return false }
+    if walk.started.is_none() { walk.started = .Some(now) }
+    walk.due = 0
+    true
+}
+
+fn CatalogWalk.overdue(walk: CatalogWalk, now: u64) -> bool {
+    if walk.due == 0 { return false }
+    let start = walk.started ?? now
+    now < start || now - start >= 15000
+}
+
+fn CatalogWalk.retry(mut walk: CatalogWalk, now: u64) -> bool {
+    let delays = [300u64, 600, 1200, 2400]
+    if walk.attempts >= delays.len() { return false }
+    let start = walk.started ?? now
+    let delay = delays[walk.attempts]
+    if now < start || now - start >= 15000 - delay { return false }
+    walk.due = now.saturating_add(delay)
+    walk.attempts += 1
+    true
+}
+
+fn State.catalog_unavailable(mut s: State, reason: str) {
+    // A restore already has a verified login record. A first login only
+    // has the in-memory session until we publish the complete catalog.
+    if s.online() || s.net.restoring || s.net.account.is_none() || s.net.tokens.accessToken.is_empty() {
+        s.network_error(reason)
+        return
+    }
+    s.net.clear_password()
+    s.net.pages.clear()
+    s.net.bytes = 0
+    s.net.retry = .Idle
+    s.net.job = .Idle
+    s.net.walk = CatalogWalk { paused: true }
+    s.net.notice = reason.clone()
+    s.settings = .Account
+}
+
+// A gone cursor may mean a grant was revoked. Keep only the current
+// view selection and any same-account settings draft for the next walk.
+fn State.suspend_catalog(mut s: State, purge: bool) {
+    if !s.net.keep_settings { s.await_catalog(purge); return }
+    let form = std.mem.replace(mut s.net.personal, PersonalSettings {})
+    s.await_catalog(purge)
+    s.net.personal = move form
+    s.net.keep_settings = true
+}
+
+fn State.catalog_expired(mut s: State, now: u64) {
+    if s.online() && s.net.catalog_ready { s.suspend_catalog(true) }
+    s.net.pages.clear()
+    s.net.bytes = 0
+    if s.net.walk.retry(now) {
+        s.net.job = .Catalog
+    } else { s.catalog_unavailable("The library is still updating. Try again shortly.") }
+}
+
+fn temporary_outage(code: i32) -> bool {
+    code < 1 || code == 408 || code == 429 || code >= 500
+}

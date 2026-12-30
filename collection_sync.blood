@@ -117,6 +117,7 @@ fn State.refresh_collections(mut s: State, code: i32, data: str) {
         s.clear_remote()
         s.net.account = .Some(move account)
         s.net.restarted = false
+        s.net.walk = CatalogWalk {}
         s.restart_snapshot()
         return
     }

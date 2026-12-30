@@ -41,10 +41,11 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .ManageEdition { value: .Ebooks } => .Some(.Book)
         .CloseAudio => .Some(.Close)
         .Filters => if label == "Filters" { .Some(.Filter) } else { .None }
-        .Reload => .Some(.Refresh)
+        .Reload | .RetryLibrary => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
-        .LocalLibrary | .RestoreLogin => .Some(.Library)
+        .LocalLibrary => .Some(.Library)
+        .RestoreLogin => .Some(if label == "Reconnect" { .Refresh } else { .Library })
         .Shelf => .Some(.Library)
         .Show { panel: .Marks } | .Edit { task: .AddMark } => .Some(.Bookmark)
         .Show { panel: .Analysis } => .Some(.Narration)
@@ -105,7 +106,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     let dims = button_size(v.width(), msg)
     if msg is .PreviewAction { dims.pad = 0.0 }
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
-    if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut))) { dims.pad = 0.0 }
+    if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut || msg is .AskSignOut))) { dims.pad = 0.0 }
     let bg = if primary { t.primary() }
         else if selected && filter { ui.Color.mix_srgb(t.paper, t.accent, 0.16) }
         else if selected { t.raised() } else { ui.Color.clear() }
@@ -288,6 +289,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         }
     }
     let back: Msg = if s.preview.is_some() { .FinishLook { apply: false } }
+        else if s.net.confirm_logout { .CancelSignOut }
         else if s.net.transfer.stage != .Closed { .BackTransfer }
         else if s.player.speed_menu is .Some(trigger) { .SpeedMenu { trigger } }
         else if s.settings == .Profile && s.net.personal.confirming { .CancelRevoke }
@@ -506,7 +508,7 @@ priv fn masthead(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 action(mut v, t, "Style", style, false, .None, words)
                 action(mut v, t, "Settings", settings, false, .None, show_settings)
             } else if s.settings == .Account {
-                if !s.net.loading() { action(mut v, t, "On this device", .LocalLibrary, false, .None, room >= library_width + 70.0) }
+                if !s.net.loading() && !s.net.walk.paused { action(mut v, t, "On this device", .LocalLibrary, false, .None, room >= library_width + 70.0) }
             } else { action(mut v, t, "Library", .Settings { screen: .Closed }, false, .None, room >= library_width) }
         }
     }

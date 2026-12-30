@@ -17,7 +17,9 @@ Pagehound keeps an ebook and its audiobook together under one cover. Sign in to 
 
 ### Connect to your library
 
-Enter the HTTPS address of your [Pagehound Server](https://github.com/Pagehound/PagehoundServer), including the port if needed. Use the server root, such as `https://books.example.com:8080`. Sign in with your Pagehound username and password. The certificate must be trusted on your computer.
+Enter your [Pagehound Server](https://github.com/Pagehound/PagehoundServer) address, such as `books.example.com:8080`. Desktop uses HTTPS and requires a certificate your computer trusts. Press Enter to move to your username, then your password, then sign in.
+
+If the library is updating, Desktop tries again automatically. Choose **Retry library** if it takes longer. You won’t need to enter your password again.
 
 **Home** opens with your most recent unfinished book. Choose **Read** or **Listen** to continue, or select the cover for book details. **See all** beside **Recently added** opens the library by date added.
 

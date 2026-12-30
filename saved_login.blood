@@ -29,6 +29,8 @@ fn LoginRecord.valid(r: LoginRecord, marker: str) -> bool {
 
 fn State.restore_login(mut s: State) needs { HTTPS } {
     if s.login.home.is_empty() || s.login.worker != 0 || s.login.forget { return }
+    if s.net.walk.paused { return }
+    s.net.walk = CatalogWalk {}
     s.settings = .Account
     s.net.notice = ""
     if s.login.record is .Some(saved) {
