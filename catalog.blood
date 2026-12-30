@@ -78,6 +78,12 @@ struct Place {
 @derive(std.Json)
 struct AudioSection { start: f64, title: str }
 
+@derive(std.Json)
+struct EditionAlias { source: str, id: str }
+
+@derive(std.Json, Eq)
+struct MigrationHold { id: str, first: str }
+
 // A work retains both original editions.
 @derive(std.Json)
 struct Edition {
@@ -91,6 +97,9 @@ struct Edition {
     pairRevision: u64 = 0
     followRevision: u64 = 0
     tied: bool = false
+    aliases: Vec<EditionAlias> = []
+    metadataRevision: u64 = 0
+    migrationHold: Option<MigrationHold> = .None
     migrationHeld: bool = false
     listeningHeld: bool = false
     held: Vec<Held> = []
@@ -157,11 +166,32 @@ struct Catalog {
     convert: bool = false
     nativeManage: bool = false
     bookmarkNotes: bool = false
+    privateLibrariesV1: bool = false
+    progressActionsV1: bool = false
+    tools: bool = false
+    markRead: bool = false
+    finishRevision: u64 = 0
     removed: Vec<str> = []
     snapshot: str = ""
     cursor: Option<str> = .None
     collections: Option<Vec<Collection>> = .None
     items: Vec<Edition>
+}
+
+// Match Mobile's staging checks. A listener may receive an EPUB with no
+// download path. Validate routes, generations and codecs again when opening.
+fn Edition.catalog_tracks(ed: Edition) -> bool {
+    if ed.generation.is_empty() || ed.tracks.is_empty() || (ed.kind != "epub" && ed.kind != "audio") { return false }
+    let offset: f64 = 0.0
+    for track in ed.tracks {
+        if track.bytes == 0 || !edition_tag(track.sha256) || !std.f64.is_finite(track.seconds) ||
+            track.seconds < 0.0 || (ed.kind == "audio" && track.seconds == 0.0) ||
+            !std.f64.is_finite(track.offset) || track.offset < 0.0 ||
+            std.f64.abs(track.offset - offset) > 0.01 { return false }
+        offset += track.seconds
+        if !std.f64.is_finite(offset) { return false }
+    }
+    true
 }
 
 // Accept a complete, ordered set of v1 responses. No partial updates or deltas.
@@ -172,9 +202,11 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
         first.generation == 0 || first.userId.is_empty() || first.snapshot.is_empty() ||
         first.collections.is_none() { return .None }
     let result = first.clone()
+    result.markRead = pages[pages.len() - 1].markRead
+    result.finishRevision = pages[pages.len() - 1].finishRevision
     result.items.clear()
     result.cursor = .None
-    let ids = std.Set.new<str>()
+    let ids = Map.new<str, u64>()
     let cursors = std.Set.new<str>()
     let lists = std.Set.new<str>()
     if first.collections is .Some(rows) {
@@ -191,7 +223,8 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
             page.manage != first.manage || page.metadata != first.metadata ||
             page.upload != first.upload || page.invite != first.invite ||
             page.install != first.install || page.convert != first.convert ||
-            page.bookmarkNotes != first.bookmarkNotes ||
+            page.privateLibrariesV1 != first.privateLibrariesV1 || page.progressActionsV1 != first.progressActionsV1 ||
+            page.bookmarkNotes != first.bookmarkNotes || page.tools != first.tools ||
             page.nativeManage != first.nativeManage || !page.removed.is_empty() ||
             page.download != first.download || page.libraries != first.libraries ||
             (i > 0 && page.collections.is_some()) ||
@@ -200,9 +233,18 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
             if next.is_empty() || !cursors.insert(next.clone()) { return .None }
         }
         for item in page.items {
-            if item.id.is_empty() || !ids.insert(item.id.clone()) { return .None }
+            if !safe_item(item.id) || ids.lookup(item.id).is_some() ||
+                (item.kind != "audio" && item.kind != "epub") { return .None }
+            ids.insert(item.id.clone(), result.items.len())
             result.items.push(item.clone())
         }
+    }
+    // A companion can live on another page and in another library.
+    for item in result.items {
+        let .Some(id) = item.pair else { continue }
+        let .Some(index) = ids.lookup(id) else { return .None }
+        let mate = result.items[index]
+        if item.kind == mate.kind || mate.pair != .Some(item.id.clone()) { return .None }
     }
     .Some(move result)
 }

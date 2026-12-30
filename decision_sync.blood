@@ -159,6 +159,7 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
                 if previous.pair != .Some(ed.id.clone()) || id != previous.id || previous.id == ed.id ||
                     ed.progressActionsV1 != previous.progressActionsV1 || ed.tied != previous.tied || ed.mapId != previous.mapId || ed.follow != previous.follow ||
                     ed.followRevision != previous.followRevision || previous.migrationHeld != ed.migrationHeld ||
+                    previous.migrationHold != ed.migrationHold ||
                     (ed.kind == "epub" && ed.listeningHeld != !previous.held.is_empty()) ||
                     (ed.kind == "audio" && previous.listeningHeld != !ed.held.is_empty()) { return false }
                 s.books[i].editions[j] = previous.clone()

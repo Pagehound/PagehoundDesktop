@@ -265,7 +265,7 @@ fn State.authenticated(mut s: State, data: str) {
     if s.net.account is .Some(old) {
         if old.userId != account.userId { s.disconnect(invalid); return }
         let targets_changed = s.net.transfer.stage != .Closed && previous != s.net.targets()
-        if old != account || targets_changed {
+        if !old.same_access(account) || targets_changed {
             // Cancellation is still bound to this login. Finish it before
             // replacing the catalog, even when the old target disappeared.
             if s.net.transfer.stage == .CancelDraft && safe_item(s.net.transfer.draft) {
@@ -310,7 +310,7 @@ fn State.accept_page(mut s: State, data: str) {
     }
     if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
     if s.net.restoring && s.net.pages.is_empty() { s.net.account = .Some(grants.clone()) }
-    else if account != grants {
+    else if !account.same_access(grants) {
         s.await_catalog(true)
         s.net.account = .Some(grants.clone())
         // The first page following a 410 already starts a fresh snapshot.
@@ -324,6 +324,9 @@ fn State.accept_page(mut s: State, data: str) {
     let .Ok(page) = try std.json.decode<Catalog>(data) else { s.network_error(invalid); return }
     for ed in page.items {
         if !s.net.permitted(grants, ed) { s.disconnect("Unable to verify the library for this edition. Sign in again."); return }
+    }
+    for ed in page.items {
+        if !ed.catalog_tracks() { s.network_error(invalid); return }
     }
     if page.snapshot.is_empty() || page.items.len() > 50 || !page.removed.is_empty() ||
         page.collections.is_some() != s.net.pages.is_empty() ||
@@ -342,6 +345,8 @@ fn State.accept_page(mut s: State, data: str) {
     s.net.pages.push(move page)
     if more { s.net.job = .Catalog; return }
     let .Some(full) = snapshot(s.net.pages) else { s.network_error(invalid); return }
+    // Commit the staged settings only after validating the last page.
+    s.net.account = .Some(move grants)
     s.publish(full)
 }
 

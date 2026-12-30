@@ -1,7 +1,11 @@
 namespace pagehound_desktop
 
+@derive(std.Json, Copy)
+struct AnalysisCheckpoint { cursor: u64, progress: u64 }
+
 @derive(std.Json)
 struct Analysis {
+    checkpoint: Option<AnalysisCheckpoint> = .None
     id: str
     revision: u64
     state: str

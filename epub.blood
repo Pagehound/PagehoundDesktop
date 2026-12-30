@@ -6,6 +6,8 @@ struct Track { path: str, mime: str, bytes: u64, sha256: str, seconds: f64 = 0.0
 @derive(std.Json)
 struct SavedMark {
     added: u64 = 0
+    revision: u64 = 0
+    anchor: Option<KnownAnchor> = .None
     id: str
     label: str = ""
     seconds: f64 = 0.0
@@ -20,7 +22,7 @@ fn State.epub_track(s: State) -> Option<Track> {
     s.books[i].epub_file()
 }
 
-priv fn edition_tag(tag: str) -> bool {
+fn edition_tag(tag: str) -> bool {
     if tag.len() != 64 { return false }
     for c in tag.chars() {
         if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }

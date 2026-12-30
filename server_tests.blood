@@ -65,8 +65,9 @@ test "stage pages, encode cursors, restart once and isolate accounts from sample
         let cmds = ui.Cmds.new<Msg>()
         let sample = s.books[0].title.clone()
         fake_login(mut s)
-        let first = empty_page().replace("null", "\"a&b+c\"").replace("\"items\":[]",
-            "\"items\":[{\"id\":\"mail\",\"kind\":\"epub\",\"title\":\"Online\",\"author\":\"A\",\"pair\":null}]")
+        let book = Edition { id: "mail", kind: "epub", title: "Online", author: "A", pair: .None,
+            generation: test_generation("mail"), tracks: [catalog_track("mail", false)] }
+        let first = empty_page().replace("null", "\"a&b+c\"").replace("\"items\":[]", "\"items\":[${std.json.encode(book)}]")
         reply(mut s, 200, first)
         assert s.books.len() == 4 && !s.online()
         let .Some(next) = s.request_for() else { assert false; return }

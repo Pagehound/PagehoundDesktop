@@ -13,10 +13,10 @@ priv fn mixed_login(mut s: State) -> str {
     let page = empty_page().replace("\"libraries\":[]", audience)
     reply(mut s, 200, page.replace("\"items\":[]", "\"accessToken\":\"first\",\"refreshToken\":\"second\""))
     assert s.net.job == .Catalog
-    let private_book = Edition { id: "e", libraryId: "mine", visibility: "private", audienceRevision: .Some(2),
+    let private_book = Edition { id: "e", generation: test_generation("e"), tracks: [catalog_track("e", false)], libraryId: "mine", visibility: "private", audienceRevision: .Some(2),
         title: "Secret Letter", author: "Elise", genres: ["Personal"], kind: "epub", pair: .Some("a"),
         cover: "/v1/covers/e", place: .Some(Place { updated: 80, spine: .Some(1), revision: 2 }) }
-    let shared = Edition { id: "a", libraryId: "home", visibility: "shared", audienceRevision: .Some(0),
+    let shared = Edition { id: "a", generation: test_generation("a"), tracks: [catalog_track("a", true)], libraryId: "home", visibility: "shared", audienceRevision: .Some(0),
         title: "House Audio", author: "June", genres: ["Mystery"], kind: "audio", pair: .Some("e"),
         cover: "/v1/covers/a", place: .Some(Place { seconds: 9.0, updated: 12, revision: 2 }) }
     page.replace("\"items\":[]", "\"items\":${std.json.encode<Vec<Edition>>([private_book, shared])}")

@@ -64,7 +64,14 @@ test "related pictures and Continue use only editions visible in the selected li
     let pair = s.books[0].clone()
     pair.ebook = "x"
     pair.audio = "y"
+    // Distinct files in each format, so neither is collapsed as a duplicate.
     pair.editions[0].id = "x"
+    pair.editions[0].generation = test_generation("x")
+    pair.editions[0].tracks = [catalog_track("x", false)]
+    pair.editions[0].pair = .Some("y")
+    pair.editions[1].generation = test_generation("y")
+    pair.editions[1].tracks = [catalog_track("y", true)]
+    pair.editions[1].pair = .Some("x")
     pair.editions[0].cover = "/v1/covers/x"
     pair.editions[1].id = "y"
     pair.editions[1].cover = "/v1/covers/y"

@@ -27,6 +27,15 @@ struct Account {
     convert: bool = false
     nativeManage: bool = false
     bookmarkNotes: bool = false
+    tools: bool = false
+    markRead: bool = false
+    finishRevision: u64 = 0
+}
+
+// Finishing preferences may change on a different client during a session.
+// Keep every actual grant in the derived comparison, including future ones.
+fn Account.same_access(a: Account, other: Account) -> bool {
+    a == Account { markRead: a.markRead, finishRevision: a.finishRevision, ..other.clone() }
 }
 
 @derive(std.Json)

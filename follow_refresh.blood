@@ -43,6 +43,7 @@ priv fn State.merge_follow_check(mut s: State, data: str) -> bool {
         if ed.pair.is_none() || ed.pair != old.pair || ed.generation != old.generation ||
             ed.kind != old.kind || ed.revision() != old.revision() || ed.pairRevision != old.pairRevision ||
             ed.mapId != old.mapId || ed.followRevision < old.followRevision || ed.migrationHeld != old.migrationHeld ||
+            ed.migrationHold != old.migrationHold ||
             ed.listeningHeld != old.listeningHeld || std.json.encode(ed.held) != std.json.encode(old.held) { return false }
         let .Some(first) = s.net.follow_refresh.first else {
             if j != k || ed.revision() != op.base || ed.generation != op.generation || ed.pairRevision != op.pairRevision { return false }

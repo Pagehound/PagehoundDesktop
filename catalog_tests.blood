@@ -1,0 +1,129 @@
+namespace pagehound_desktop
+
+fn test_digest(id: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(id)))
+}
+
+fn test_generation(id: str) -> str {
+    test_digest(test_digest(id))
+}
+
+fn catalog_track(id: str, audio: bool) -> Track {
+    Track { path: "/v1/files/$id/1", sha256: test_digest(id), bytes: 200,
+        mime: if audio { "audio/mpeg" } else { "application/epub+zip" }, seconds: if audio { 30.0 } else { 0.0 } }
+}
+
+priv fn catalog_edition(id: str, audio: bool, mate: str) -> Edition {
+    Edition { id: id.clone(), title: "Station", author: "Clare", kind: if audio { "audio" } else { "epub" },
+        generation: test_generation(id), tracks: [catalog_track(id, audio)], pair: .Some(mate.clone()) }
+}
+
+priv fn split_page(move item: Edition, first: bool, revision: u64 = 0) -> str {
+    let page = empty_page().replace("\"items\":[]", "\"markRead\":true,\"finishRevision\":$revision,\"items\":[${std.json.encode(item)}]")
+    if first { page.replace("\"cursor\":null", "\"cursor\":\"next\"") }
+    else { page.replace("\"collections\":[],", "") }
+}
+
+test "catalog keeps exact revisions, holds, checkpoints and bookmark coordinates without locator text" {
+    let page = std.json.decode<Catalog>(empty_page())?
+    let text = catalog_edition("text", false, "voice")
+    let big: u64 = 9007199254740993
+    page.tools = true
+    page.markRead = true
+    page.finishRevision = big
+    text.metadataRevision = big
+    text.aliases = [EditionAlias { source: "epub", id: "station" }]
+    text.migrationHeld = true
+    text.migrationHold = .Some(MigrationHold { id: "wait", first: "voice" })
+    text.analysis = .Some(Analysis { id: "job", state: "paused", progress: 49, revision: big, cause: .Some("paused"),
+        checkpoint: .Some(AnalysisCheckpoint { cursor: big, progress: 49 }) })
+    text.textProfile = .Some(TextProfile { version: 1, spine: [Fingerprint { words: 4, sha256: test_digest("four") }] })
+    text.bookmarksRevision = big
+    let mark = "{\"id\":\"here\",\"spine\":2,\"paragraph\":3,\"anchor\":{\"word\":44,\"version\":1,\"context\":\"private excerpt\"},\"added\":$big,\"revision\":$big}"
+    text.bookmarks = [std.json.decode<SavedMark>(mark)?]
+    text.previous = .Some(PriorPlace { place: Place { revision: big }, otherPlace: .Some(Place { seconds: 1.2 }), tied: true })
+    let voice = catalog_edition("voice", true, "text")
+    voice.held = [Held { id: "hold", seconds: 1.2, revision: big, updated: big }]
+    page.items = [text, voice]
+    let raw = std.json.encode(page)
+    assert !raw.contains("private excerpt")
+    let .Some(joined) = snapshot([std.json.decode<Catalog>(raw)?]) else { assert false; return }
+    assert joined.tools && joined.markRead && joined.generation == big && joined.finishRevision == big
+    let b = works(joined)
+    assert b.len() == 1 && b[0].editions.len() == 2
+    let ed = b[0].editions[0]
+    assert ed.metadataRevision == big && ed.aliases[0].source == "epub" && ed.aliases[0].id == "station"
+    assert ed.migrationHeld && ed.migrationHold is .Some(m) && m.first == "voice" && m.id == "wait"
+    assert ed.analysis is .Some(a) && a.cause == .Some("paused") && a.checkpoint is .Some(p) && p.cursor == big && p.progress == 49
+    assert ed.previous is .Some(prior) && prior.tied && prior.place.revision == big && prior.otherPlace.is_some()
+    assert ed.textProfile is .Some(profile) && profile.spine[0].words == 4
+    assert ed.bookmarks[0].anchor is .Some(anchor) && anchor.word == .Some(44)
+    assert ed.bookmarks[0].revision == big && ed.bookmarks[0].added == big
+    assert b[0].editions[1].held[0].updated == big
+    let legacy = std.json.decode<Edition>("{\"id\":\"old\",\"title\":\"Legacy\",\"author\":\"\",\"kind\":\"epub\",\"pair\":null,\"bookmarks\":[{\"id\":\"here\"}]}")?
+    assert legacy.metadataRevision == 0 && legacy.migrationHold.is_none() && legacy.aliases.is_empty()
+    assert legacy.bookmarks[0].anchor.is_none() && legacy.bookmarks[0].revision == 0
+}
+
+test "catalog validates media before publication without requiring ebook download permission" {
+    let e = catalog_edition("text", false, "voice")
+    e.tracks[0].path = ""
+    assert e.catalog_tracks()
+    let a = catalog_edition("voice", true, "text")
+    let t = catalog_track("voice", true)
+    t.offset = 30.005
+    a.tracks.push(move t)
+    assert a.catalog_tracks()
+    a.tracks[1].offset = 30.02
+    assert !a.catalog_tracks()
+    a.tracks[1].offset = 30.0
+    a.tracks[1].seconds = 0.0
+    assert !a.catalog_tracks()
+    a.tracks[1].seconds = 2.0
+    a.tracks[1].sha256 = std.text.repeat("z", 64)
+    assert !a.catalog_tracks()
+    e.tracks[0].bytes = 0
+    assert !e.catalog_tracks()
+    e.tracks.clear()
+    assert !e.catalog_tracks()
+}
+
+test "a bad last page preserves the visible shelf and staged preferences until both editions validate" {
+    for error in ["offset", "missing", "wrong", "one-way", "same", "none"] {
+        let s = reader_sample(1, 0)
+        let c = ui.Cmds.new<Msg>()
+        assert s.account_event(.Shelf, mut c)
+        s.net.job = .Catalog
+        reply(mut s, 200, split_page(catalog_edition("book", false, "audio"), true, 2))
+        assert s.net.pages.len() == 1 && s.books[0].ebook == "e"
+        assert s.net.account is .Some(old) && !old.markRead && old.finishRevision == 0
+        let a = catalog_edition("audio", true, "book")
+        if error == "offset" { a.tracks[0].offset = 10.0 }
+        if error == "missing" { a.id = "other" }
+        if error == "wrong" { a.pair = .Some("self") }
+        if error == "one-way" { a.pair = .None }
+        if error == "same" { a.kind = "epub" }
+        reply(mut s, 200, split_page(move a, false, 3))
+        assert s.online() && s.books.len() == 1 && s.net.pages.is_empty()
+        if error == "none" {
+            assert s.books[0].ebook == "book" && s.books[0].audio == "audio"
+            assert s.net.account is .Some(updated) && updated.markRead && updated.finishRevision == 3
+        } else {
+            assert s.books[0].ebook == "e" && !s.net.notice.is_empty()
+            assert s.net.account is .Some(previous) && previous.finishRevision == 0
+        }
+    }
+}
+
+test "rotating a session and refreshing collections can update finish settings without replacing the shelf" {
+    let s = reader_sample(1, 0)
+    s.net.job = .Renew
+    s.net.retry = .Appearance
+    reply(mut s, 200, empty_page().replace("\"items\":[]", "\"accessToken\":\"second\",\"refreshToken\":\"renew\",\"markRead\":true,\"finishRevision\":4"))
+    assert s.net.job == .Appearance && s.net.account is .Some(a) && a.markRead && a.finishRevision == 4
+    assert s.books.len() == 1 && s.books[0].ebook == "e" && !s.net.restarted
+    s.net.job = .RefreshLists
+    reply(mut s, 200, empty_page().replace("\"items\":[]", "\"items\":[],\"finishRevision\":5"))
+    assert s.net.account is .Some(b) && !b.markRead && b.finishRevision == 5
+    assert s.books.len() == 1 && s.books[0].ebook == "e" && !s.net.restarted
+}

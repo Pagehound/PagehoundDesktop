@@ -43,6 +43,10 @@ Returning from a book keeps the search and filters. When a save moves a book in 
 
 ## What the catalog test proves
 
+The [catalog reader](../catalog.blood) stages all pages before replacing the library. It checks track sizes, block digest format, ordered offsets and positive audio durations. A listen-only account can see an ebook with an empty download path. After the last page arrives, every linked ebook and recording must point back to each other, even across libraries. A malformed link or track leaves an existing library in place. An access change clears it until a new snapshot confirms the grants.
+
+[Catalog tests](../catalog_tests.blood) cover revisions above 2⁵³, aliases, migration and listening holds, previous places, text profiles, job checkpoints and bookmark coordinates. Desktop keeps the supported numeric anchor fields and reset flag. It discards locator text. A change to the account’s finish preference leaves access intact. The native Linux **Refresh** action kept the query and matching book in a 56-book library on a disposable server.
+
 The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Read Along** filter tests format availability. Synchronized playback also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.
 
 The [player](../listen.blood) reads chapter times from the audio edition, including on books without an ebook. Listen marks chapter starts above the waveform and keeps every chapter in the list, even when the dots would overlap. Both timelines support drag, one-second arrow steps and Home and End. The accessibility label names the current chapter and the range uses seconds. The [native decoder](../stream.c) changes tempo without transposing the narration. The compact player holds the active recording independently of the selected book. [Playback tests](../stream_tests.blood) exercise track changes, seeking and a continuous clock while browsing.
