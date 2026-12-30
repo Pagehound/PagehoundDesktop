@@ -76,14 +76,15 @@ fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.Sty
 }
 
 fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
-    action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true)
+    if b.blocked_section.is_none() { action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true) }
     for j in 0..b.marks.len() {
         let mark = b.marks[j]
         let location = if mark.mode == .Read { "Page ${mark.paragraph / 2 + 1}" } else { timestamp(mark.frame) }
         v.col_ix(j, ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("label", mark.label, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
             v.row("change", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                action(mut v, t, "Go to $location", .Jump { index: j })
+                if mark.available(b) { action(mut v, t, "Go to $location", .Jump { index: j }) }
+                else { v.text("missing", "Unavailable", v.style(type_style(t.tint(0.76), 15.0))) }
                 if width > 410.0 { v.space() }
                 action(mut v, t, "Edit", .Edit { task: .Note { index: j } })
                 action(mut v, t, "Delete", .Edit { task: .RemoveMark { index: j } })
@@ -103,7 +104,7 @@ fn State.find_passages(mut s: State, query: str) {
     if needle.is_empty() { return }
     let b = s.books[i]
     let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
-    let part = if s.online() && !s.whole_book { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
+    let part = if !b.positions.is_empty() && b.blocked_section.is_none() && !s.whole_book { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
     for j in part.start..part.end {
         if std.text.lower(b.text[j]).contains(needle) { s.hits.push(j) }
     }
@@ -126,19 +127,22 @@ fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     else if !s.online() || s.net.reading.is_some() || s.net.no_reading {
         setting_toggle(mut v, t, "marker", "Paragraph marker", .Marker, s.options.marker)
     }
-    if !s.online() { passage_search(mut v, s, b, t) }
+    if b.positions.is_empty() { passage_search(mut v, s, b, t) }
 }
 
 fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let st = v.style(type_style(t.ink, 17.0))
     v.field("find", if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
-    if s.online() && b.sections > 1 {
+    if b.sections > 1 && b.blocked_section.is_none() {
         v.row("scope", segments(mut v, t)) { mut v =>
             choice(mut v, t, "This section", .SearchBook { whole: false }, !s.whole_book)
             choice(mut v, t, "Whole book", .SearchBook { whole: true }, s.whole_book)
         }
     }
     if s.query.trim().is_empty() { return }
+    if !b.unreadable.is_empty() && (s.whole_book || b.blocked_section.is_some()) {
+        account_text(mut v, t, "partial", "Search skipped unavailable sections.")
+    }
     if s.hits.is_empty() { v.text("none", "No matching passages.", st); return }
     let end = std.num.min(s.hits.len(), s.hit_start + PASSAGE_BATCH)
     if s.hits.len() > PASSAGE_BATCH {
@@ -155,8 +159,8 @@ fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             v.on_click(.Passage { paragraph: i })
             v.on_key(.Space, ui.Mods {}, .Passage { paragraph: i })
             v.on_key(.Enter, ui.Mods {}, .Passage { paragraph: i })
-            v.describe_click_label(if s.online() { location(false, 0.0, .Some(b.positions[i].spine), b.positions[i].paragraph) } else { "Read paragraph ${i + 1}" })
-            if s.online() {
+            v.describe_click_label(if !b.positions.is_empty() { location(false, 0.0, .Some(b.positions[i].spine), b.positions[i].paragraph) } else { "Read paragraph ${i + 1}" })
+            if !b.positions.is_empty() {
                 v.col("hit", ui.Box { gap: 4.0 }) { mut v =>
                     if s.whole_book {
                         v.text("section", "Section ${b.positions[i].spine + 1}", v.style(type_style(t.accent, 15.0)))
@@ -178,6 +182,10 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
         let key = if s.panel == .Collections { "collections-${b.id()}" } else { "book-${b.id()}-${s.panel}" }
         v.scroll(key, ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
             h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            if s.panel == .Reading && !b.positions.is_empty() {
+                reading_tools(mut v, s, b, t)
+                return
+            }
             if s.online() {
                 if s.panel == .Actions { progress_options(mut v, s, b, t, width) }
                 else if s.panel == .Analysis { analysis_panel(mut v, s, b, t, width) }
@@ -187,9 +195,7 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
                     if !(s.edit is .None) { editor(mut v, s, t) }
                     else { memberships(mut v, s, visible, t, v.style(type_style(t.tint(0.78), 16.0))) }
                 }
-                else if s.panel == .Reading {
-                    online_reading(mut v, s, b, t)
-                } else { server_bookmarks(mut v, s, b, t, width) }
+                else { server_bookmarks(mut v, s, b, t, width) }
                 return
             }
             if !(s.edit is .None) {

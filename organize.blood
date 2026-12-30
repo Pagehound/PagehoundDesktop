@@ -72,6 +72,13 @@ struct Bookmark {
     mode: Mode
     frame: u64
     paragraph: u64
+    position: Option<Position> = .None
+    unlocated: bool = false
+}
+
+fn Bookmark.available(m: Bookmark, b: Book) -> bool {
+    if m.mode != .Read || b.source.is_none() { return true }
+    !m.unlocated && m.paragraph < b.positions.len() && (m.position.is_none() || m.position == .Some(b.positions[m.paragraph]))
 }
 
 fn Book.remember(mut b: Book, mode: Mode, clock: u64) {
@@ -171,7 +178,9 @@ fn State.save_edit(mut s: State) {
         }
         .AddMark => {
             let .Some(i) = s.current else { return }
-            let mark = Bookmark { label: text.clone(), mode: s.mode, frame: s.books[i].frame, paragraph: reading_paragraph(s.books[i]) }
+            if s.mode == .Read && s.books[i].blocked_section.is_some() { return }
+            let mark = Bookmark { label: text.clone(), mode: s.mode, frame: s.books[i].frame,
+                paragraph: reading_paragraph(s.books[i]), position: s.books[i].device_position() }
             s.books[i].marks.push(move mark)
         }
         .Note { index } | .RemoveMark { index } => {
@@ -188,10 +197,10 @@ fn State.save_edit(mut s: State) {
 fn State.jump(mut s: State, i: u64, index: u64) needs { Audio } {
     if index >= s.books[i].marks.len() { return }
     let mark = s.books[i].marks[index].clone()
-    if !s.books[i].supports(mark.mode) { return }
+    if !s.books[i].supports(mark.mode) || !mark.available(s.books[i]) { return }
     s.player.stop(mut s.books[i])
     if mark.mode == .Read && !s.books[i].supports(.Along) {
-        s.books[i].unmapped_paragraph = mark.paragraph
+        s.books[i].select_row(mark.paragraph)
     } else {
         s.player.seek(mut s.books[i], mark.frame)
     }

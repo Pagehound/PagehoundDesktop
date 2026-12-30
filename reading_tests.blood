@@ -22,7 +22,7 @@ priv fn reader_sample(count: u64, at: u64) -> State {
 }
 
 priv fn turn_text(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    assert msg is .ScrollText || msg is .ReadAt || msg is .Poll || msg is .Tick || msg is .FinishText
+    assert msg is .ScrollText || msg is .ReadAt || msg is .SectionGap || msg is .Poll || msg is .Tick || msg is .FinishText
     assert s.account_event(msg, mut cmds)
     s.align_reader()
     move cmds

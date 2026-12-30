@@ -108,11 +108,8 @@ priv fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.current is .Some(i) {
         s.books[i].timing = Timing {}
         s.books[i].detached = .None
-        s.books[i].text.clear()
-        s.books[i].positions.clear()
-        s.books[i].toc.clear()
+        s.books[i].release_text()
         s.books[i].text_waiting = false
-        s.books[i].sections = 0
         s.books[i].switchable = false
         s.books[i].duration = 0
         s.books[i].chapters.clear()
@@ -151,6 +148,17 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
                 return false
             }
             _ => {}
+        }
+        return true
+    }
+    if msg is .SectionGap { spine } {
+        if s.reading_index() is .Some(i) && s.books[i].unreadable.contains(spine) {
+            if s.online() { s.flush_text_place() }
+            if !s.online() || !s.books[i].text_waiting {
+                if !s.online() { s.books[i].local_place = s.books[i].device_position() }
+                s.books[i].blocked_section = .Some(spine)
+                s.flow = ReadingFlow {}
+            }
         }
         return true
     }
@@ -292,7 +300,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         if panel == .Reading && s.books[i].supports(.Read) && s.panel == .None && !s.net.opening() {
             if !s.net.no_reading && s.net.reading.is_none() { s.net.get_reading = true }
             s.reading_tab = .Contents
-            s.whole_book = false
+            s.whole_book = s.books[i].blocked_section.is_some()
             s.find_passages("")
             s.panel = panel
             return true
@@ -327,7 +335,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             }
             s.mode = .Read
             s.panel = .None
-            s.books[i].unmapped_paragraph = paragraph
+            s.books[i].select_row(paragraph)
             s.queue_text(i)
             return true
         }
@@ -358,9 +366,9 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     }
     if msg is .ReadAt { paragraph } {
         if s.current is .Some(i) && s.panel == .None && s.mode == .Read && paragraph < s.books[i].positions.len() {
-            if paragraph == s.books[i].unmapped_paragraph { s.flow.rows.anchor.within = 0 }
+            if paragraph == s.books[i].unmapped_paragraph && s.books[i].blocked_section.is_none() { s.flow.rows.anchor.within = 0 }
             else {
-                s.books[i].unmapped_paragraph = paragraph
+                s.books[i].select_row(paragraph)
                 s.queue_text(i)
             }
         }
@@ -448,9 +456,7 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     if cancel { s.appearance = move prior }
     if !s.online() && s.local.loaded {
         if leaving && was_open is .Some(i) && i < s.books.len() {
-            s.books[i].text.clear()
-            s.books[i].positions.clear()
-            s.books[i].toc.clear()
+            s.books[i].release_text()
         }
         if was_playing && !s.player.playing { s.device_checkpoint(true) }
         else if !poll && (persist || s.current.is_some() || s.mini.is_some()) { s.device_checkpoint(persist) }

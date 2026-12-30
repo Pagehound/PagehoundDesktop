@@ -29,6 +29,17 @@ priv fn flush_text(mut rows: Vec<str>, mut line: str) {
     line.clear()
 }
 
+// Web tolerates one extra closing div on its own line inside an image
+// cover. Never repair a section containing prose or another mismatched tag.
+priv fn stray_div(data: [u8], token: xml.Token) -> bool {
+    if (data[token.start..token.end].to_str() ?? "") != "</div>" { return false }
+    let start = token.start
+    while start > 0 && data[start - 1] != 10 { start -= 1 }
+    let end = token.end
+    while end < data.len() && data[end] != 10 { end += 1 }
+    (data[start..end].to_str() ?? "").trim() == "</div>"
+}
+
 // Coordinates use the server's media.rs chapter() and Mobile reader.go
 // paragraphs() boundaries. A section with no visible lines still occupies a spine slot.
 fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
@@ -40,11 +51,15 @@ fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
     let stack: Vec<str> = []
     let body: u64 = 0
     let hidden: u64 = 0
+    let cover = false
+    let image = false
+    let repaired = false
     for _ in 0..125000 {
         let .Token { token } = scanner.next()? else { return .None }
         let buf = scanner.buffer()
         if token.kind == .Declaration && (token.content(buf).to_str() ?? "").contains("[") { return .None }
         if token.kind == .Text || token.kind == .Cdata {
+            if body != 0 && cover && !(token.content(buf).to_str() ?? "").trim().is_empty() { cover = false }
             if body != 0 && hidden == 0 {
                 let .Ok(text) = try token.content(buf).to_str() else { return .None }
                 line.push(if token.kind == .Text { html.decode_entities(text) } else { text.clone() })
@@ -55,9 +70,14 @@ fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
         let tag = token.local(buf).to_str() ?? ""
         if body == 0 && (tag == "meta" || tag == "link") { continue }
         if token.kind != .EndTag {
-            if stack.len() >= 80 || tag.is_empty() { return .None }
+            if stack.len() >= 80 { fail .TooLarge { at: token.start, cap: 80 } }
+            if tag.is_empty() { return .None }
             stack.push(tag.clone())
-            if tag == "body" && body == 0 { body = stack.len() }
+            if tag == "body" && body == 0 {
+                body = stack.len()
+                cover = attr(token, buf, "class") == "cover"
+            }
+            if body != 0 && tag == "img" { image = true }
             if body != 0 && hidden == 0 && (token.attr(buf, "hidden").is_some() ||
                 (tag == "script" || tag == "style" || tag == "svg" || tag == "math" || tag == "template" || tag == "iframe" || tag == "object" || tag == "form" || tag == "audio" || tag == "video" || tag == "noscript")) {
                 hidden = stack.len()
@@ -68,13 +88,50 @@ fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
         }
         if token.kind != .StartTag {
             let depth = stack.len()
+            if depth == body && cover && !repaired && tag == "div" && stray_div(buf, token) {
+                repaired = true
+                continue
+            }
             if (stack.pop() ?? "") != tag { return .None }
             if depth == hidden { hidden = 0 }
             if depth == body {
+                if repaired && (!cover || !image) { return .None }
                 flush_text(mut rows, mut line)
                 return .Some(move rows)
             }
         }
     }
+    fail .TooLarge { at: data.len(), cap: 125000 }
+}
+
+// These are spine numbers, not row indexes. Empty and image-only sections
+// occupy numbers but do not need a recovery screen.
+fn Book.gap_between(b: Book, start: u64, end: u64) -> Option<u64> {
+    for n in b.unreadable {
+        if n >= end { break }
+        if n >= start { return .Some(n) }
+    }
     .None
+}
+
+fn Book.has_ending(b: Book) -> bool {
+    !b.positions.is_empty() && b.blocked_section.is_none() &&
+        b.gap_between(b.positions[b.positions.len() - 1].spine + 1, b.sections).is_none()
+}
+
+fn Book.release_text(mut b: Book) {
+    if b.source.is_some() { b.local_place = b.device_position() }
+    b.text.clear()
+    b.positions.clear()
+    b.toc.clear()
+    b.unreadable.clear()
+    b.blocked_section = .None
+    b.sections = 0
+}
+
+fn Book.select_row(mut b: Book, row: u64) {
+    b.blocked_section = .None
+    b.local_place = .None
+    b.unlocated = false
+    b.unmapped_paragraph = row
 }

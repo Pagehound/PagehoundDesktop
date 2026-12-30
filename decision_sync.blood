@@ -190,11 +190,8 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
 fn Book.forget_position(mut b: Book) {
     b.timing = Timing {}
     b.detached = .None
-    b.text.clear()
-    b.positions.clear()
-    b.toc.clear()
+    b.release_text()
     b.text_waiting = false
-    b.sections = 0
     b.duration = 0
     b.chapters.clear()
     b.frame = 0

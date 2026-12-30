@@ -48,7 +48,7 @@ fn server_bookmarks(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
     if s.net.from_book {
         let commands = if width >= 376.0 { v.open_row("commands", ui.Box { gap: 8.0 }) }
             else { v.open_col("commands", ui.Box { gap: 4.0 }) }
-        if free { action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true) }
+        if free && (s.mode != .Read || b.blocked_section.is_none()) { action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true) }
         action(mut v, t, "Back to book", .Show { panel: .None })
         v.end(move commands)
     }

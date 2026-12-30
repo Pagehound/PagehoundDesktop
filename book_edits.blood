@@ -233,11 +233,8 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         // server can have moved either place or finished matching meanwhile.
         s.books[i].timing = Timing {}
         s.books[i].detached = .None
-        s.books[i].positions.clear()
-        s.books[i].toc.clear()
+        s.books[i].release_text()
         s.books[i].text_waiting = false
-        s.books[i].text.clear()
-        s.books[i].sections = 0
         s.books[i].index_metadata()
         s.refresh_projection(i)
         if s.current == .Some(i) { s.net.handoff = Handoff {} }

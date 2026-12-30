@@ -493,6 +493,15 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         if s.net.handoff.preparing.is_some() {
             s.panel = .Details
             if !s.net.read_error.is_empty() { s.failed_timing() }
+            else if s.current is .Some(i) && !s.books[i].unreadable.is_empty() &&
+                s.net.handoff.preparing is .Some(target) {
+                s.net.handoff = Handoff {}
+                if target == .Along { s.net.read_error = "Read Along needs a complete ebook. Try Read or Listen." }
+                else {
+                    s.enter_mode(target)
+                    s.net.notice = "Part of the ebook is unavailable. Only this edition’s place will update."
+                }
+            }
         }
         return
     }

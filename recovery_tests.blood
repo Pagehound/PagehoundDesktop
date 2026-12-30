@@ -1,0 +1,295 @@
+namespace pagehound_desktop
+
+// One OPF slot per argument. An empty string omits the ZIP member.
+priv fn section_archive(bodies: Vec<str>, compress: bool = false) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    z.put("META-INF/container.xml", std.bytes.of_str("<container><rootfile full-path='package.opf'/></container>"), .Stored)?
+    let manifest = "<package><metadata><title>Station</title></metadata><manifest>"
+    let spine = "<spine>"
+    for j in 0..bodies.len() {
+        let href = if bodies[j].starts_with("outside") { "../chapter.xhtml" } else { "$j.xhtml" }
+        if bodies[j] != "undefined" {
+            let mime = if bodies[j] == "outside-image" { "image/jpeg" } else { "application/xhtml+xml" }
+            manifest.push("<item id='s$j' href='$href' media-type='$mime'/>")
+        }
+        spine.push("<itemref idref='s$j'/>")
+        if !bodies[j].is_empty() && bodies[j] != "undefined" && !bodies[j].starts_with("outside") {
+            z.put(href, std.bytes.of_str("<html><body>${bodies[j]}</body></html>"), if compress { .Deflated } else { .Stored })?
+        }
+    }
+    z.put("package.opf", std.bytes.of_str("$manifest</manifest>$spine</spine></package>"), .Stored)?
+    z.to_bytes()
+}
+
+priv fn broken_copy(mut s: State, data: [u8], move place: Option<Place>) {
+    let hash = track_digest(data)
+    s.books[0].editions[0].tracks[0].bytes = data.len()
+    s.books[0].editions[0].tracks[0].sha256 = hash.clone()
+    s.books[0].editions[0].generation = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(hash)))
+    s.books[0].editions[0].place = place
+    s.books[0].release_text()
+    s.panel = .Details
+    s.net.job = .Ebook
+    s.receive(200, data.to_vec())
+    s.align_reader()
+}
+
+test "EPUB recovery keeps missing, malformed and empty sections distinct, with original coordinates" {
+    let s = reader_sample(1, 0)
+    let data = section_archive(["", "undefined", "<svg/>", "<p>Lost</p><div>", "<p>A</p><p>B</p>", "<p><", "<p>C</p>"])?
+    broken_copy(mut s, data, .None)
+    let b = s.books[0]
+    assert b.text == ["A", "B", "C"] && b.sections == 7 && b.unreadable == [0u64, 1, 3, 5]
+    assert b.positions[1] == Position { spine: 4, paragraph: 1 } && b.positions[2] == Position { spine: 6, paragraph: 0 }
+    assert b.blocked_section == .Some(0) && s.reading_index().is_none()
+    broken_copy(mut s, data, .Some(Place { revision: 1, spine: .Some(2) }))
+    assert s.reading_index() == .Some(0) && s.books[0].unmapped_paragraph == 0 && s.net.progress.pending.is_none()
+    broken_copy(mut s, data, .Some(Place { revision: 1, spine: .Some(6) }))
+    assert s.books[0].unmapped_paragraph == 2 && s.books[0].has_ending()
+}
+
+test "EPUB recovery fails closed on invalid paths, archive budgets and books with no readable sections" {
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    assert !b.load_epub(section_archive(["", "<p>A", "<svg/>"])?)?
+    assert !b.load_epub(section_archive(["outside", "Safe"])?)?
+    assert !b.load_epub(section_archive(["outside-image", "Safe"])?)?
+    // Decrease the stored size in both the local and central ZIP records.
+    let wrong = section_archive(["Wrong", "Safe"])?
+    let edited: u64 = 0
+    for j in 46..wrong.len()-7 {
+        if (wrong[j..j+7].to_str() ?? "") != "0.xhtml" { continue }
+        if wrong[j-30] == 80 && wrong[j-29] == 75 { wrong[j-8] = 1 }
+        else if wrong[j-46] == 80 && wrong[j-45] == 75 { wrong[j-22] = 1 }
+        else { continue }
+        edited += 1
+    }
+    let archive = zip.Archive.from_bytes(wrong)?
+    let .Some(index) = archive.find("0.xhtml") else { assert false; return }
+    assert edited == 2 && (try archive.bytes_at(index, zip.Options {})) is .Err(.SizeMismatch)
+    assert !(b.load_epub(wrong) ?? false)
+    assert !b.load_epub(section_archive(["Safe", std.text.repeat("x", 65537)])?)?
+    let many = std.text.repeat("<p>line</p>", 25000)
+    assert !b.load_epub(section_archive(["Safe", many.clone(), many])?)?
+    let near = std.text.repeat(" ", 4140000)
+    assert b.load_epub(section_archive(["Safe", near.clone(), near], true)?)?
+    b.release_text()
+    let huge = std.text.repeat(" ", 4194304)
+    assert !b.load_epub(section_archive(["Safe", "$huge<p>", huge])?)?
+    assert b.text.is_empty() && b.positions.is_empty()
+}
+
+test "EPUB recovery isolates a broken deflate stream between readable chapters" {
+    let data = section_archive(["First", "Damaged", "Last"], true)?
+    // Set the reserved DEFLATE block type in the second local member.
+    for j in 30..data.len()-7 {
+        if data[j-30] == 80 && data[j-29] == 75 && (data[j..j+7].to_str() ?? "") == "1.xhtml" {
+            data[j+7] = 7
+            break
+        }
+    }
+    let archive = zip.Archive.from_bytes(data)?
+    assert (try archive.bytes("1.xhtml", zip.Options {})) is .Err(.Malformed)
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    assert b.load_epub(data)? && b.unreadable == [1u64] && b.text == ["First", "Last"]
+    assert b.positions[1].spine == 2
+}
+
+test "EPUB recovery repairs a lone closing div only on an image cover" {
+    let doc = "<html>\r\n<body class='cover'><div><img/></div>\r\n</div>\r\n<a/></body></html>"
+    assert linear_section(std.bytes.of_str(doc))? == .Some([])
+    for bad in [doc.replace("cover", "text"), doc.replace("<img/>", ""), doc.replace("<a/>", "Words"),
+        doc.replace("<img/>", "Words<img/>"), doc.replace("<a/>", "</div>"), doc.replace("\r\n</div>", "</div>")] {
+        assert linear_section(std.bytes.of_str(bad))?.is_none()
+    }
+}
+
+test "EPUB recovery never writes an unavailable saved place until the reader selects real text" {
+    provide { std.sys.Host } {
+        let data = section_archive(["A", "<p>Lost</p><p>", "<p>C</p><p>D</p>"])?
+        for paragraph in [0u64, 15] {
+            let s = reader_sample(1, 0)
+            let c = ui.Cmds.new<Msg>()
+            broken_copy(mut s, data, .Some(Place { revision: 12, spine: .Some(1), paragraph }))
+            assert s.panel == .None && s.books[0].blocked_section == .Some(1)
+            assert s.account_event(.Show { panel: .Details }, mut c)
+            assert s.account_event(.ReadBook, mut c)
+            s.align_reader()
+            assert s.panel == .None && s.reading_index().is_none()
+            s.scroll_text(180.0, 25)
+            s.observe_place()
+            s.finish_text()
+            assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none() && !s.flow.dirty
+            for width in [320.0f32, 1080.0] {
+                let scene = ui.Scene.new<Msg>(width, 720.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let (nodes, names) = controls(scene)
+                let labels = names.to_str()?
+                assert !nodes.is_empty() && labels.contains("Next section") && labels.contains("Previous section")
+                assert !labels.contains("Finish book")
+                scene.close()
+            }
+            assert s.account_event(.Show { panel: .Reading }, mut c) && s.whole_book
+            s.find_passages("Lost")
+            assert s.hits.is_empty()
+            assert s.account_event(.Show { panel: .None }, mut c)
+            assert s.net.progress.pending.is_none() && s.books[0].editions[0].revision() == 12
+            let scene = ui.Scene.new<Msg>(320.0, 720.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Key { key: if paragraph == 0 { .Right } else { .Left } }, draw_book_window, turn_text)
+            scene.close()
+            let .Some(op) = s.net.progress.pending else { assert false; return }
+            assert op.request.spine == (if paragraph == 0 { 2 } else { 0 }) && op.request.paragraph == 0
+            assert op.request.base == 12 && op.later.is_none() && s.books[0].blocked_section.is_none()
+        }
+    }
+}
+
+test "EPUB recovery prevents premature completion and exact bookmarks can bypass a damaged saved section" {
+    provide { std.sys.Host } {
+        let s = reader_sample(1, 0)
+        let data = section_archive(["A", "", "C", "<p>"])?
+        let cmds = ui.Cmds.new<Msg>()
+        broken_copy(mut s, data, .Some(Place { revision: 2, spine: .Some(1) }))
+        let gen = s.books[0].editions[0].generation.clone()
+        s.net.jump = .Some(RemoteJump { item: "e", generation: gen.clone(), mark: SavedMark { id: "gap", spine: .Some(1) } })
+        s.complete_jump()
+        assert s.panel == .Details && s.net.progress.pending.is_none() && s.books[0].blocked_section == .Some(1)
+        s.enter_mode(.Read)
+        s.net.jump = .Some(RemoteJump { item: "e", generation: gen, mark: SavedMark { id: "good", spine: .Some(2) } })
+        s.complete_jump()
+        s.align_reader()
+        assert s.books[0].unmapped_paragraph == 1 && s.books[0].blocked_section.is_none()
+        let scene = ui.Scene.new<Msg>(320.0, 720.0)
+        layout_text(mut s, mut scene)
+        let (_, names) = controls(scene)
+        assert !names.to_str()?.contains("Finish book") && s.flow.at_end()
+        s.finish_text()
+        assert s.net.progress.pending is .Some(op) && op.request.spine == 2 && !op.request.finished && op.later.is_none()
+        scene.input_with(mut s, .Key { key: .Right }, draw_book_window, turn_text)
+        assert s.books[0].blocked_section == .Some(3) && s.reading_index().is_none()
+        scene.close()
+        assert s.account_event(.ReadAt { paragraph: 1 }, mut cmds)
+    }
+}
+
+test "EPUB recovery refuses timing on a partial edition and accepts an audio receipt inside a gap" {
+    let data = section_archive(["A", "", "C"])?
+    for mode in [Mode.Read, .Listen, .Along] {
+        let s = text_with_audio()
+        s.net.handoff.preparing = .Some(mode)
+        broken_copy(mut s, data, .Some(Place { revision: 1, spine: .Some(1) }))
+        assert s.books[0].timing.id.is_empty() && s.books[0].map_key().is_empty() && !s.net.opening()
+        if mode == .Along { assert s.panel == .Details && !s.net.read_error.is_empty() }
+        else { assert s.panel == .None && s.mode == mode && s.net.notice.contains("Only this edition") }
+    }
+    let s = text_with_audio()
+    s.mode = .Listen
+    s.observe_place()
+    s.books[0].unreadable = [1]
+    s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":12},\"otherRevision\":1,\"otherPlace\":{\"revision\":1,\"spine\":1,\"paragraph\":3},\"tied\":true}")
+    assert s.books[0].blocked_section == .Some(1) && s.books[0].editions[0].revision() == 1
+    assert s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+}
+
+test "EPUB recovery tracks device places and bookmarks across a repaired or missing chapter" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}story.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        let damaged = section_archive(["A", "", "<p>C</p><p>D</p>", ""])?
+        std.sys.Fs.write(path, damaged)?
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        s.open_device()
+        assert s.add_device_file(path)
+        s.prepare_device(0)
+        s.current = .Some(0)
+        s.mode = .Read
+        s.books[0].select_row(2)
+        s.draft = "Last paragraph"
+        s.edit = .AddMark
+        s.save_edit()
+        s.align_reader()
+        s.flow.height = 840.0
+        let c = ui.Cmds.new<Msg>()
+        assert !s.device_event(.FinishText, mut c)
+        assert !s.books[0].finished
+        s.books[0].release_text()
+        s.save_device()
+        let next = State { books: [], login: LoginStore { home: root.clone() } }
+        next.open_device()
+        assert next.books[0].local_place == .Some(Position { spine: 2, paragraph: 1 })
+        std.sys.Fs.write(path, section_archive(["A", "<p>B</p><p>More</p>", "<p>C</p><p>D</p>", "End"])?)?
+        assert next.add_device_file(path)
+        next.prepare_device(0)
+        assert next.books[0].unmapped_paragraph == 4 && next.books[0].marks[0].paragraph == 4
+        next.books[0].release_text()
+        std.sys.Fs.write(path, section_archive(["A", "B", "", "End"])?)?
+        assert next.add_device_file(path)
+        next.prepare_device(0)
+        assert next.books[0].blocked_section == .Some(2) && !next.books[0].marks[0].available(next.books[0])
+        next.save_device()
+        let index = std.json.decode<DeviceIndex>(next.local.saved)?
+        assert index.entries[0].position == .Some(Position { spine: 2, paragraph: 1 })
+        assert index.entries[0].marks[0].position == index.entries[0].position
+    }
+}
+
+test "EPUB recovery preserves unresolved legacy device records and row zero across a gap" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}story.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        std.sys.Fs.write(path, section_archive(["A", "B", "C", "D"])?)?
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        s.open_device()
+        assert s.add_device_file(path)
+        s.books[0].unmapped_paragraph = 2
+        s.books[0].marks.push(Bookmark { label: "C", paragraph: 2, frame: 0, mode: .Read })
+        std.sys.Fs.write(path, section_archive(["", "B", "C", "D"])?)?
+        assert s.add_device_file(path)
+        s.prepare_device(0)
+        s.save_device()
+        let next = State { books: [], login: LoginStore { home: root.clone() } }
+        next.open_device()
+        next.prepare_device(0)
+        next.current = .Some(0)
+        next.mode = .Read
+        assert next.books[0].blocked_section == .Some(4) && next.books[0].device_position().is_none()
+        assert !next.books[0].marks[0].available(next.books[0]) && next.books[0].marks[0].paragraph == 2
+        let scene = ui.Scene.new<Msg>(320.0, 720.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(next, mut shell, ui.OutlineText {}, draw_book_window)
+        let (_, names) = controls(scene)
+        assert names.to_str()?.contains("Start at beginning") && !names.to_str()?.contains("Previous section")
+        scene.close()
+        let cmds = ui.Cmds.new<Msg>()
+        next.books[0].select_row(0)
+        assert next.account_event(.SectionGap { spine: 0 }, mut cmds) && next.books[0].blocked_section == .Some(0)
+        next.books[0].release_text()
+        next.prepare_device(0)
+        assert next.books[0].blocked_section.is_none() && next.books[0].unmapped_paragraph == 0
+        assert next.books[0].device_position() == .Some(Position { spine: 1, paragraph: 0 })
+    }
+}
+
+test "EPUB recovery keeps a waiting scroll visible during a conflict" {
+    provide { std.sys.Host } {
+        let s = reader_sample(1, 0)
+        broken_copy(mut s, section_archive(["A", "", "C"])?, .None)
+        s.books[0].text_waiting = true
+        s.net.progress.conflict = true
+        let scene = ui.Scene.new<Msg>(1080.0, 720.0)
+        layout_text(mut s, mut scene)
+        let (_, names) = controls(scene)
+        assert s.flow.at_end() && !names.to_str()?.contains("Next section")
+        scene.input_with(mut s, .Key { key: .Right }, draw_book_window, turn_text)
+        assert s.books[0].blocked_section.is_none() && s.books[0].text_waiting
+        scene.close()
+    }
+}

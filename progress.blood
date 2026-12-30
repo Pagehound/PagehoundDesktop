@@ -105,7 +105,7 @@ fn observation(b: Book, mode: Mode, finished: bool) -> Option<PlaceChange> {
         }
     }
     if mode == .Read {
-        if b.unmapped_paragraph >= b.positions.len() { return .None }
+        if b.blocked_section.is_some() || b.unmapped_paragraph >= b.positions.len() { return .None }
         let row = b.positions[b.unmapped_paragraph]
         draft.spine = row.spine
         draft.paragraph = row.paragraph
@@ -131,6 +131,7 @@ fn State.queue_observation(mut s: State, finished: bool) -> bool {
 
 fn State.queue_for(mut s: State, i: u64, mode: Mode, finished: bool) -> bool {
     if !s.online() || s.net.progress.changed || i >= s.books.len() || s.player.drag.is_some() { return false }
+    if mode == .Read && s.books[i].blocked_section.is_some() { return false }
     let .Some(next) = observation(s.books[i], mode, finished) else {
         s.net.progress.reject("This edition changed. Reload your library before saving a new place.")
         return false
@@ -237,14 +238,17 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
                 return
             }
             if mate.kind == "epub" && !s.books[i].positions.is_empty() {
-                let .Some(row) = find_position(s.books[i].positions, other, s.books[i].sections) else {
+                // Accept the server revision even when a damaged chapter cannot
+                // be shown. A newer local jump still owns the reader position.
+                let update = op.consent || !s.books[i].text_waiting
+                if other.spine is .Some(n) && s.books[i].unreadable.contains(n) {
+                    if update { s.books[i].blocked_section = .Some(n) }
+                } else if find_position(s.books[i].positions, other, s.books[i].sections) is .Some(row) {
+                    if update { s.books[i].select_row(row) }
+                } else {
                     s.net.progress.reject(conflict)
                     return
                 }
-                // A newer Contents/Find jump can precede the last audio
-                // receipt. Take its revisions below, but leave the locally
-                // selected paragraph in place for the next observation.
-                if op.consent || !s.books[i].text_waiting { s.books[i].unmapped_paragraph = row }
             }
             if mate.kind == "audio" && s.books[i].duration > 0 {
                 if !std.f64.is_finite(other.seconds) || other.seconds < 0.0 || to_frame(other.seconds) > s.books[i].duration {

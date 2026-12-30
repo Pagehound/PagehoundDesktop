@@ -52,7 +52,10 @@ fn State.enter_mode(mut s: State, mode: Mode) {
         if s.books[i].edition_index(s.books[i].ebook) is .Some(j) {
             let ed = s.books[i].editions[j]
             if ed.progressActionsV1 && ed.place is .Some(p) && p.finished && !p.manual {
-                s.books[i].unmapped_paragraph = 0
+                s.books[i].select_row(0)
+                if !s.books[i].positions.is_empty() {
+                    s.books[i].blocked_section = s.books[i].gap_between(0, s.books[i].positions[0].spine)
+                }
             }
         }
         s.mode = .Read

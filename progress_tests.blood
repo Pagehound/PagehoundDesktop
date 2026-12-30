@@ -10,7 +10,7 @@ test "empty spine slots preserve server positions and invalid ones never become 
     let doc = "<html><head><meta charset='utf-8'><link href='x'></head><body><h1>Two</h1></body></html>"
     assert linear_section(std.bytes.of_str(doc))? == .Some(["Two"])
     let opf = "<package><manifest><item id='one' media-type='image/svg+xml' href='cover.svg'/><item id='two' media-type='text/html' href='book.html'/></manifest><spine><itemref idref='one'/><itemref idref='one' linear='no'/><itemref idref='two'/></spine></package>"
-    assert reading_order(std.bytes.of_str(opf))? == ["", "book.html"]
+    assert reading_order(std.bytes.of_str(opf))? == [SpineItem { href: "cover.svg", image: true }, SpineItem { href: "book.html" }]
 }
 
 test "listening to reading waits for the final save and restores the requested mode" {

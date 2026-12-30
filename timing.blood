@@ -36,7 +36,7 @@ fn Edition.eligible(ed: Edition) -> bool {
 }
 
 fn Book.map_key(b: Book) -> str {
-    if !b.switchable { return "" }
+    if !b.switchable || !b.unreadable.is_empty() { return "" }
     let .Some(i) = b.edition_index(b.ebook) else { return "" }
     let .Some(j) = b.edition_index(b.audio) else { return "" }
     let e = b.editions[i]

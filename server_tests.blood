@@ -295,6 +295,39 @@ priv fn connected_sections(mut s: State, i: u64) needs { HTTPS, std.sys.Clock, s
     s.panel = .None
 }
 
+// Exercise the verified download, original spine coordinates and replay
+// through the real server. The only corrupt resource is the middle section.
+priv fn connected_recovery(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.online() && s.books.len() == 1
+    s.inspect_book(0, ui.Id.none())
+    assert s.account_event(.ReadBook, mut c)
+    exchange(mut s)
+    assert s.panel == .None && s.books[0].unreadable == [1u64] && s.books[0].sections == 3
+    assert s.books[0].toc[1] == "The Mountain Pass" && s.books[0].editions[0].revision() == 0
+    assert s.account_event(.SectionGap { spine: 1 }, mut c)
+    s.align_reader()
+    assert s.books[0].blocked_section == .Some(1) && s.net.progress.pending.is_none()
+    assert s.account_event(.Show { panel: .Reading }, mut c)
+    s.find_passages("Lost letter")
+    assert s.hits.is_empty()
+    s.find_passages("At dawn")
+    assert s.hits == [5u64]
+    assert s.account_event(.Passage { paragraph: 5 }, mut c)
+    exchange(mut s)
+    assert s.net.progress.problem.is_empty() && s.net.progress.pending.is_none()
+    assert s.books[0].editions[0].place is .Some(p) && p.revision == 1 && p.spine == .Some(2) && p.paragraph == 1
+    assert s.account_event(.Shelf, mut c)
+    s.net.reload = true
+    exchange(mut s)
+    s.inspect_book(0, ui.Id.none())
+    assert s.account_event(.ReadBook, mut c)
+    exchange(mut s)
+    s.align_reader()
+    assert s.books[0].unmapped_paragraph == 5 && s.books[0].blocked_section.is_none() && s.flow.rows.anchor.row == 1
+    assert s.books[0].editions[0].revision() == 1 && s.net.progress.pending.is_none()
+}
+
 // tools/test-server supplies an isolated trust store and a one-use loopback
 // port. Normal test runs make no network requests.
 test "disposable Pagehound HTTPS server" {
@@ -415,6 +448,14 @@ test "disposable Pagehound HTTPS server" {
         s.leave_account()
         exchange(mut s)
         s.folds = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        s.net.username = "sections"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        connected_recovery(mut s)
+        s.leave_account()
+        exchange(mut s)
         s.net.username = "matched"
         s.net.password = "sample-local-127"
         s.net.usage.now = wall_ms()

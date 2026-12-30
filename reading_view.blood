@@ -8,16 +8,63 @@ fn reader_type(t: Palette, options: Reading) -> ui.Style {
     } }
 }
 
+// Visit the gap before crossing it. There is no synthetic paragraph to
+// scroll, bookmark, search, or save while this replaces the reading list.
+priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
+    let prior: Option<u64> = .None
+    let next: Option<u64> = .None
+    let restart: Option<u64> = .None
+    let row: u64 = 0
+    while row < b.positions.len() {
+        if b.positions[row].spine == n { restart = .Some(row); break }
+        if b.positions[row].spine > n { next = .Some(row); break }
+        prior = .Some(row)
+        row = b.section_at(row).end
+    }
+    let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
+    let title = if !b.unreadable.contains(n) { "Saved place unavailable" }
+        else if named { b.toc[n].clone() } else { "Section ${n + 1}" }
+    v.scroll("unavailable", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(16.0, 32.0) }) { mut v =>
+        v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+        v.describe_heading()
+        if !b.unreadable.contains(n) {
+            account_text(mut v, t, "problem", "The book changed. Choose a section in Contents or start again.")
+            v.describe_live_polite()
+            if restart is .Some(at) {
+                action(mut v, t, "Start this section", .ReadAt { paragraph: at }, true)
+            } else { action(mut v, t, "Start at beginning", .ReadAt { paragraph: 0 }, true) }
+            return
+        }
+        account_text(mut v, t, "problem", "This section couldn’t be read.")
+        v.describe_live_polite()
+        let actions = if v.width() < 440.0 { v.open_col("choices", ui.Box { gap: 8.0 }) }
+            else { v.open_row("choices", ui.Box { gap: 8.0 }) }
+        if next is .Some(at) {
+            v.key(.Right, ui.Mods {}, .ReadAt { paragraph: at })
+            action(mut v, t, "Next section", .ReadAt { paragraph: at }, true)
+        }
+        if prior is .Some(at) {
+            v.key(.Left, ui.Mods {}, .ReadAt { paragraph: at })
+            action(mut v, t, "Previous section", .ReadAt { paragraph: at }, next.is_none())
+        }
+        v.end(move actions)
+    }
+}
+
 fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, can_finish: bool) {
+    if b.blocked_section is .Some(n) { unavailable_section(mut v, b, t, n); return }
     if !f.owns(b) { return }
     let section = f.section
     let current = b.positions[section.start].spine
+    let can_leave = b.source.is_some() || !b.text_waiting || can_finish
     paragraph_list(mut v, b, t, options, f, false, true)
     v.row("sections", ui.Box { align: .Center, min_h: 44.0 }) { mut v =>
-        if section.start > 0 {
-            let prior = b.section_at(section.start - 1).start
-            v.key(.Left, ui.Mods {}, .ReadAt { paragraph: prior })
-            action(mut v, t, "Previous section", .ReadAt { paragraph: prior })
+        let prior = if section.start > 0 { b.section_at(section.start - 1).start } else { 0 }
+        let prev = b.gap_between(if section.start > 0 { b.positions[prior].spine + 1 } else { 0 }, current)
+        if (section.start > 0 || prev.is_some()) && (prev.is_none() || can_leave) {
+            let msg: Msg = if prev is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: prior } }
+            v.key(.Left, ui.Mods {}, msg.clone())
+            action(mut v, t, if v.width() < 460.0 { "Previous" } else { "Previous section" }, msg)
         }
         v.space()
         let number = "${current + 1} of ${b.sections}"
@@ -25,10 +72,13 @@ fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f:
             v.text("number", if v.width() < 460.0 { number } else { "Section $number" }, v.style(type_style(t.tint(0.72), 15.0)))
         }
         v.space()
-        if f.at_end() && section.end < b.positions.len() {
-            v.key(.Right, ui.Mods {}, .ReadAt { paragraph: section.end })
-            action(mut v, t, "Next section", .ReadAt { paragraph: section.end })
-        } else if can_finish && !(b.source.is_some() && b.finished) && f.at_end() && b.edition_index(b.ebook) is .Some(j) {
+        let more = section.end < b.positions.len()
+        let gap = b.gap_between(current + 1, if more { b.positions[section.end].spine } else { b.sections })
+        if f.at_end() && (more || gap.is_some()) && (gap.is_none() || can_leave) {
+            let msg: Msg = if gap is .Some(spine) { .SectionGap { spine } } else { .ReadAt { paragraph: section.end } }
+            v.key(.Right, ui.Mods {}, msg.clone())
+            action(mut v, t, if v.width() < 460.0 { "Next" } else { "Next section" }, msg)
+        } else if can_finish && !(b.source.is_some() && b.finished) && f.at_end() && b.has_ending() && b.edition_index(b.ebook) is .Some(j) {
             if !(b.editions[j].place is .Some(p) && p.finished && !f.dirty) {
                 action(mut v, t, "Finish book", .FinishText, true)
             }
@@ -57,12 +107,20 @@ fn match_excerpt(line: str, query: str) -> str {
 
 fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
-    if row >= b.positions.len() { return }
-    let current = b.positions[row].spine
     let at: u64 = 0
-    while at < b.positions.len() {
-        let n = b.positions[at].spine
-        let selected = n == current
+    for n in 0..b.sections {
+        if b.unreadable.contains(n) {
+            let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
+            let muted = v.style(type_style(t.tint(0.74), 16.0))
+            v.row("gap-$n", ui.Box { min_h: 48.0, align: .Center, gap: 16.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0)))
+                if named { v.text_box("name", b.toc[n], .Fill, .Hug, muted) } else { v.space() }
+                v.text("status", "Unavailable", muted)
+            }
+            continue
+        }
+        if at >= b.positions.len() || b.positions[at].spine != n { continue }
+        let selected = b.blocked_section.is_none() && row < b.positions.len() && n == b.positions[row].spine
         let text = if n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title { b.toc[n].clone() }
             else { excerpt(b.text[at], if v.width() < 460.0 { 48 } else { 88 }) }
         let ink = if selected { t.accent } else { t.ink }
@@ -81,11 +139,11 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     }
 }
 
-fn online_reading(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
+fn reading_tools(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     v.row("head", ui.Box { align: .Center }) { mut v =>
         v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
         v.describe_heading()
-        action(mut v, t, if v.width() < 460.0 { "Back" } else { "Back to book" }, .Show { panel: .None })
+        if s.online() { action(mut v, t, if v.width() < 460.0 { "Back" } else { "Back to book" }, .Show { panel: .None }) }
     }
     v.row("tools", segments(mut v, t)) { mut v =>
         choice(mut v, t, "Contents", .ReaderTab { tab: .Contents }, s.reading_tab == .Contents)

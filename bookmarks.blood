@@ -105,9 +105,14 @@ fn State.complete_jump(mut s: State) {
     let mark = jump.mark
     if ed.generation == jump.generation {
         if ed.kind == "epub" && s.mode == .Read {
+            if mark.spine is .Some(n) && s.books[i].unreadable.contains(n) {
+                s.panel = .Details
+                s.net.read_error = "This bookmark is in section ${n + 1}, which couldn’t be read."
+                return
+            }
             let pos = Place { spine: mark.spine, paragraph: mark.paragraph }
             if find_position(s.books[i].positions, pos) is .Some(at) {
-                s.books[i].unmapped_paragraph = at
+                s.books[i].select_row(at)
                 s.observe_place()
                 return
             }

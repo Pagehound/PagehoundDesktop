@@ -58,7 +58,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, credential-store restore, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Offline server access |
 | `catalog`, `covers`, `authors`, `portraits` | Full refresh, complete pages, account and grant checks, authenticated artwork, search, filters and groups | Incremental changes and larger libraries |
 | `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Keyboard scrolling for longer server theme lists |
-| `files` | Download permitted EPUBs into memory, verify the scanner digest, read and search by section, follow the table of contents | Larger EPUBs, inline images and section-level recovery |
+| `files` | Download permitted EPUBs into memory, verify the scanner digest, read and search by section, follow the table of contents | Larger EPUBs and inline images |
 | `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with the bundled decoder | Device controls and offline playback |
 | `maps`, `change` | Verify timing maps, follow the live clock, rejoin narration and move between formats with consent. Journal and retry saves, resolve competing times, return to an earlier place, finish, reset and undo | Offline changes |
 | `change`, `items` | Rate and clear both editions, set per-book switching, save a time or passage, jump, edit private notes, remove and undo | Bulk edits and offline changes |
@@ -75,7 +75,11 @@ The [collection tests](../collection_tests.blood) use the disposable upload serv
 
 The [reader](../epub.blood) accepts one EPUB file up to 16 MiB, with at most 512 linear XHTML documents and 8 MiB of chapter markup. It checks the file size, block digest and edition generation before parsing the archive. Each paragraph retains its zero-based linear spine and paragraph number. The [section view](../reading_view.blood) lays out the visible paragraphs and nearby text. [Native input tests](../reading_tests.blood) cover a 50,000-paragraph section. In **Read**, Desktop saves the top paragraph 450 ms after scrolling stops. Clicking a paragraph or choosing a passage saves it directly. Opening a book or resizing the window leaves the saved place alone.
 
-**Contents** shows nonempty sections in reading order. Desktop reads plain labels from a local NCX file or EPUB navigation document up to 1 MiB, falling back to a short excerpt. **Find** searches this section or the whole book locally. **Text** controls size, typeface and the paragraph marker. **Finish book** is available at the end of the last readable section. It saves the final paragraph as finished.
+**Contents** shows nonempty sections in reading order. Desktop reads plain labels from a local NCX file or EPUB navigation document up to 1 MiB, falling back to a short excerpt. **Find** searches this section or the whole book locally. **Text** controls size, typeface and the paragraph marker. **Finish book** saves the final paragraph as finished when the ending is readable.
+
+If a chapter is missing or malformed, **Contents** marks it unavailable. You can skip it, go back or search the remaining text. Desktop keeps the original section numbers and never saves a gap as a paragraph. A damaged ending disables **Finish book**. Server books still support manual completion. Device books need a readable ending to finish. Read and Listen remain available separately when a damaged section prevents Read Along.
+
+To retry a repaired copy, refresh the server library or add the updated local file again. [Device places and bookmarks](../recovery_tests.blood) keep their section and paragraph across repairs. If a changed file has only a legacy row number, choose where to resume. An unresolved bookmark stays in the list.
 
 **Read Along** [follows the recording](../along_flow.blood) across section boundaries. Scrolling, Contents and Find let you browse without moving the recording or changing the saved reading position. Playback continues to save normally. **Rejoin audio** restores following. Selecting a matched paragraph seeks to it and preserves play or pause. During gaps the last timed passage stays in view without a marker. For paragraphs taller than the window, Desktop estimates the visible line from the matched word’s position in the paragraph.
 
@@ -97,10 +101,9 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Let readers retry a failed section without losing their place.
-2. Test two clients moving through one book, including lost receipts and edits made while a save is in flight. Recover interrupted uploads after quitting.
-3. Add incremental library refresh, offline server media and management of downloaded data.
-4. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
+1. Test two clients moving through one book, including lost receipts and edits made while a save is in flight. Recover interrupted uploads after quitting.
+2. Add incremental library refresh, offline server media and management of downloaded data.
+3. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads
 
