@@ -102,7 +102,7 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
             if n < 0 && !s.login.failed {
                 s.net.notice = "The system keyring couldn’t remove the saved login."
                 s.net.delete_failed = !s.login.marker.is_empty()
-            } else { s.login.marker = "" }
+            } else if n >= 0 { s.login.marker = "" }
             return
         }
         if !s.login.forget && op == 1 {
