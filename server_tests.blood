@@ -138,6 +138,7 @@ test "returning to page one of 96 titles preserves all 24 visible covers" {
     let s = State { books: [] }
     fake_login(mut s)
     reply(mut s, 200, empty_page())
+    s.browser.section = .Books
     for i in 0..96 {
         let cover = if i < 72 { ui.ImageId { raw: 1 } } else { ui.ImageId.none() }
         s.books.push(Book { title: "Title ${i + 100}", author: "A", ebook: "item$i", audio: "", cover })

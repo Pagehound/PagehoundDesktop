@@ -15,6 +15,7 @@ fn progress_name(value: Status) -> str {
     match value {
         .Any => "Any progress"
         .Active => "In progress"
+        .Continuing => "Continue"
         .New => "Not started"
         .Finished => "Finished"
     }
@@ -43,6 +44,7 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
         } else {
             if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) && !s.local.blocked { action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 520.0) }
             if s.net.can_upload() && s.transfer_ready() { action(mut v, t, "Upload", .Upload, false, .None, v.width() >= 520.0) }
+            if s.browser.section == .Home && !s.multiple_libraries() { return }
             action(mut v, t, "Filters", .Filters)
             if showing_books(s.browser) {
                 v.row("layout", segments(mut v, t)) { mut v =>
@@ -100,6 +102,10 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
     }
 }
 
+fn State.multiple_libraries(s: State) -> bool {
+    s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1)
+}
+
 fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     if s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1) {
         v.col("audience", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
@@ -128,6 +134,7 @@ fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         }
     }
+    if s.browser.section == .Home { return }
     let formats: Vec<Msg> = []
     for value in [Filter.All, .Ebooks, .Audio, .Both, .MissingAudio, .MissingText] {
         formats.push(.FilterBy { value })
@@ -135,6 +142,7 @@ fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     choices(mut v, t, "Format", formats, .FilterBy { value: s.filter }, width)
     let states: Vec<Msg> = []
     for value in [Status.Any, .Active, .New, .Finished] { states.push(.Progress { value }) }
+    if s.browser.status == .Continuing { states.push(.Progress { value: .Continuing }) }
     choices(mut v, t, "Progress", states, .Progress { value: s.browser.status }, width)
     if showing_books(s.browser) {
         let orders: Vec<Msg> = []

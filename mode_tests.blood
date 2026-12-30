@@ -199,7 +199,7 @@ test "library tabs keep accessible names and keyboard focus when the header refl
                 if label == "Collections" && target.is_none() { target = id }
                 tabs.push(move label)
             }
-            assert tabs == ["Books", "Authors", "Series", "Genres", "Collections"]
+            assert tabs == ["Home", "Books", "Authors", "Series", "Genres", "Collections"]
             if width == 1200.0 { scene.input_with(mut s, .Focus { id: target }, draw_book_window, navigate_tab) }
             assert !target.is_none() && scene.focused() == target
         }

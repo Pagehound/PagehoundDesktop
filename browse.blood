@@ -3,10 +3,10 @@ const PAGE_SIZE: u64 = 24
 
 
 @derive(Copy, Eq)
-enum Section { Books, Authors, Series, Genres, Collections }
+enum Section { Home, Books, Authors, Series, Genres, Collections }
 
 @derive(Copy, Eq)
-enum Status { Any, New, Active, Finished }
+enum Status { Continuing, Any, New, Active, Finished }
 
 @derive(Copy, Eq)
 enum Sort { Default, Title, Author, Rating, Added, Recent }
@@ -17,6 +17,7 @@ struct Browser {
     directory_offset: u64 = 0
     section: Section = .Books
     group: str = ""
+    author_ids: Vec<str> = []
     query: str = ""
     status: Status = .Any
     order: Sort = .Default
@@ -116,6 +117,7 @@ fn Book.index_metadata(mut b: Book) {
 
 fn Book.matches_status(b: Book, status: Status) -> bool {
     match status {
+        .Continuing => b.continuation().is_some()
         .Any => true
         .Active => b.started && !b.finished
         .Finished => b.finished
@@ -150,15 +152,16 @@ fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, i
 
 // Indices always address the original shelf, never the order on screen.
 fn directory(s: State) -> Vec<Group> {
-    if s.projecting() { return groups_for(s, s.net.shelf) }
-    groups_for(s, s.books)
+    if s.projecting() { return groups_for(s, s.net.shelf, s.browser, s.filter) }
+    groups_for(s, s.books, s.browser, s.filter)
 }
 
-priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
+fn groups_for(s: State, books: Vec<Book>, browser: Browser, filter: Filter) -> Vec<Group> {
     let groups: Vec<Group> = []
     let ids = Map.new<str, u64>()
-    let section = s.browser.section
-    let needle = std.text.lower(s.browser.query.trim())
+    let section = browser.section
+    let needle = std.text.lower(browser.query.trim())
+    if section == .Home { return move groups }
     if section == .Books { groups.push(Group { id: "", name: "Books" }) }
     if section == .Collections {
         for c in s.lists {
@@ -167,8 +170,8 @@ priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
     }
     for i in 0..books.len() {
         let b = books[i]
-        if !s.browser.scope.is_empty() && b.editions.is_empty() { continue }
-        if !b.matches(s.filter) || !b.matches_status(s.browser.status) || !b.includes(needle, s.lists) { continue }
+        if !browser.scope.is_empty() && b.editions.is_empty() { continue }
+        if !b.matches(filter) || !b.matches_status(browser.status) || !b.includes(needle, s.lists) { continue }
         if section == .Books { groups[0].members.push(i) }
         else if section == .Collections {
             for j in 0..s.lists.len() {
@@ -177,7 +180,11 @@ priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
         } else {
             for ed in b.editions {
                 if section == .Authors {
-                    for a in ed.contributors { include(mut groups, mut ids, identity(a.id, a.name), a.name, i, a.portrait) }
+                    for a in ed.contributors {
+                        let key = identity(a.id, a.name)
+                        if browser.author_ids.contains(key) { key = browser.group.clone() }
+                        include(mut groups, mut ids, key, a.name, i, a.portrait)
+                    }
                 } else if section == .Series {
                     for series in ed.seriesList { include(mut groups, mut ids, identity(series.id, series.name), series.name, i) }
                 } else {
@@ -196,8 +203,8 @@ priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
             }
         }
     }
-    if s.browser.scope.is_empty() && s.net.private_enabled() {
-        for g in mut groups { g.collapse_copies(books) }
+    if browser.scope.is_empty() && s.net.private_enabled() {
+        for g in mut groups { g.collapse_copies(books, browser.status == .Continuing) }
     }
     if section != .Books {
         groups.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
@@ -206,18 +213,18 @@ priv fn groups_for(s: State, books: Vec<Book>) -> Vec<Group> {
 }
 
 fn sorted_books(s: State, g: Group) -> Vec<u64> {
-    if s.projecting() { return sorted_for(s, g, s.net.shelf) }
-    sorted_for(s, g, s.books)
+    if s.projecting() { return sorted_for(s.browser, g, s.net.shelf) }
+    sorted_for(s.browser, g, s.books)
 }
 
-priv fn sorted_for(s: State, g: Group, books: Vec<Book>) -> Vec<u64> {
+fn sorted_for(browser: Browser, g: Group, books: Vec<Book>) -> Vec<u64> {
     let result = g.members.clone()
-    let order = s.browser.order
+    let order = browser.order
     if order == .Default && g.shared { return move result }
     result.sort_by { a, b =>
         let x = books[a]
         let y = books[b]
-        if order == .Default && s.browser.section == .Series {
+        if order == .Default && browser.section == .Series {
             let left = x.series_number(g.id)
             let right = y.series_number(g.id)
             if left < right { return .Less }
@@ -228,7 +235,11 @@ priv fn sorted_for(s: State, g: Group, books: Vec<Book>) -> Vec<u64> {
             let right = std.text.lower(y.author)
             if left != right { return std.text.cmp(left, right) }
         }
-        if order == .Recent && x.recent != y.recent { return if x.recent > y.recent { .Less } else { .Greater } }
+        if order == .Recent {
+            let left = if browser.status == .Continuing { x.active_time() } else { x.recent }
+            let right = if browser.status == .Continuing { y.active_time() } else { y.recent }
+            if left != right { return if left > right { .Less } else { .Greater } }
+        }
         if order == .Rating && x.rating != y.rating { return if x.rating > y.rating { .Less } else { .Greater } }
         if order == .Added && x.added != y.added { return if x.added > y.added { .Less } else { .Greater } }
         let left = std.text.lower(x.title)
@@ -238,7 +249,7 @@ priv fn sorted_for(s: State, g: Group, books: Vec<Book>) -> Vec<u64> {
     move result
 }
 
-fn Browser.directory_view(b: Browser) -> bool { b.section != .Books && b.group.is_empty() }
+fn Browser.directory_view(b: Browser) -> bool { b.section != .Home && b.section != .Books && b.group.is_empty() }
 
 // Count the same rows for rendering, paging and requesting their pictures.
 fn State.rows_for(s: State, groups: Vec<Group>) -> Vec<u64> {
@@ -259,4 +270,14 @@ fn State.page_bounds(s: State, count: u64) -> (u64, u64) {
     if (!s.online() && !s.local.loaded) || count <= PAGE_SIZE { return (0, count) }
     let first = std.num.min(s.browser.offset, ((count - 1) / PAGE_SIZE) * PAGE_SIZE)
     (first, std.num.min(first + PAGE_SIZE, count))
+}
+
+fn State.update_offset(mut s: State, msg: Msg) {
+    if msg is .Group { id } {
+        if !id.is_empty() { s.browser.directory_offset = s.browser.offset }
+        s.browser.offset = if id.is_empty() { s.browser.directory_offset } else { 0 }
+    } else if msg is .Navigate || msg is .Query || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear {
+        if !(msg is .Order) { s.browser.directory_offset = 0 }
+        s.browser.offset = 0
+    }
 }

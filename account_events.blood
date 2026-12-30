@@ -246,7 +246,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .Scope { value } { s.set_scope(value); return true }
     if msg is .Resume { index } && s.current.is_none() && index < s.books.len() {
         if s.projecting() && s.net.shelf[index].editions.is_empty() { return true }
-        let mode = if s.projecting() { s.net.shelf[index].resume } else { s.books[index].resume }
+        let mode = if s.projecting() { s.net.shelf[index].resume_mode() } else { s.books[index].resume_mode() }
         if s.projecting() { s.invalidate_cover() }
         s.inspect_book(index, ui.Id.none())
         s.net.read_error = ""
@@ -346,7 +346,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         }
         return true
     }
-    if msg is .Shelf || msg is .ByAuthor {
+    if msg is .Shelf || msg is .BrowseCredit {
         s.return_to_shelf(msg, mut cmds)
         return true
     }
@@ -357,17 +357,8 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     }
     // Allow-list browsing and account controls. The local editor and player
     // never receive commands for server records.
-    if msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
-        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear {
-        if msg is .Group { id } {
-            if !id.is_empty() { s.browser.directory_offset = s.browser.offset }
-            s.browser.offset = if id.is_empty() { s.browser.directory_offset } else { 0 }
-        } else {
-            if !(msg is .Order) { s.browser.directory_offset = 0 }
-            s.browser.offset = 0
-        }
-        return false
-    }
+    if msg is .Navigate || msg is .SeeAll || msg is .Query || msg is .Group || msg is .FilterBy ||
+        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear { s.update_offset(msg); return false }
     !(msg is .Settings || msg is .OpenPolicy || msg is .Filters || msg is .ViewAs ||
         msg is .Pick || msg is .Split || msg is .ChooseStyle || msg is .ChooseTheme || msg is .FinishLook)
 }
@@ -378,6 +369,17 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .Related || msg is .PreviousBook || (msg is .BrowseCredit && s.panel == .Details) {
+        s.follow_link(msg, mut cmds)
+        return
+    }
+    if msg is .Navigate || msg is .SeeAll || msg is .Scope || msg is .Group || msg is .Query || msg is .AddBooks || msg is .UseServer {
+        s.return_point = .None
+    }
+    s.dispatch(move msg, mut cmds)
+}
+
+fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let prior_request = s.net.request
     let navigated = s.player_navigation(msg, mut cmds)
     if prior_request != 0 && prior_request != s.net.request { HTTPS.drop(prior_request) }
@@ -392,12 +394,12 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.net.edits.now = std.sys.Clock.now() / 1000000
         if deliberate(msg) { s.net.usage.input(wall_ms(), false) }
         if s.flow.dirty && ((msg is .Poll && s.net.edits.now >= s.flow.moved + 450) ||
-            msg is .Quit || msg is .SignOut || msg is .Shelf || msg is .ByAuthor || msg is .Show ||
+            msg is .Quit || msg is .SignOut || msg is .Shelf || msg is .BrowseCredit || msg is .Show ||
             msg is .Select || msg is .Reload) { s.flush_text_place() }
     }
     let was_playing = s.player.playing
     let was_open = s.current
-    let leaving = msg is .Shelf || msg is .ByAuthor
+    let leaving = msg is .Shelf || msg is .BrowseCredit
     let persist = leaving || msg is .ReadAt || msg is .Passage || msg is .Scrub { kind: .End, .. } || msg is .Quit || msg is .Play || msg is .Save || msg is .ConfirmRemove ||
         msg is .BookmarkTime || msg is .Rate || msg is .Membership || msg is .Seek || msg is .Show
     let poll = msg is .Poll
@@ -409,7 +411,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let old = s.net.request
     let previous = s.style_mode()
     let refresh = msg is .RefreshLook || msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
-    let reindex = msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
+    let reindex = (!s.online() && (msg is .Inspect || msg is .Resume)) || msg is .SeeAll || msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
         msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear || msg is .Settings
     let cancel = msg is .FinishLook { apply: _ } && s.online() && s.net.look_supported
     let prior = if cancel { s.appearance.clone() } else { Appearance {} }

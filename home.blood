@@ -1,0 +1,86 @@
+namespace pagehound_desktop
+
+struct HomeShelf {
+    active: Vec<u64> = []
+    recent: Vec<u64> = []
+    more: bool = false
+}
+
+@derive(Copy, Eq)
+struct Continuation { mode: Mode, updated: u64 }
+
+// Overall completion still belongs to the work. Continue follows only the
+// last unfinished edition, even when the other one finished more recently.
+fn Book.continuation(b: Book) -> Option<Continuation> {
+    if b.source.is_some() || b.editions.is_empty() {
+        if !b.started || b.finished { return .None }
+        return .Some(Continuation { mode: b.resume, updated: b.recent })
+    }
+    let best: Option<Continuation> = .None
+    for ed in b.editions {
+        if ed.place is .Some(p) && p.active() {
+            if best is .Some(prior) && prior.updated >= p.updated { continue }
+            best = .Some(Continuation { mode: if ed.kind == "audio" { .Listen } else { .Read }, updated: p.updated })
+        }
+    }
+    best
+}
+
+fn Book.active_time(b: Book) -> u64 {
+    if b.continuation() is .Some(place) { place.updated } else { 0 }
+}
+
+fn Book.resume_mode(b: Book) -> Mode {
+    if b.continuation() is .Some(place) { place.mode } else { b.resume }
+}
+
+fn State.can_continue(s: State, b: Book) -> bool {
+    if !s.online() { return b.source.is_some() || b.supports(b.resume_mode()) }
+    if b.resume_mode() == .Listen { return s.recording(b) > 0 }
+    s.net.account is .Some(a) && a.download && b.epub_file().is_some()
+}
+
+fn home_shelf(s: State, books: Vec<Book>) -> HomeShelf {
+    let result = HomeShelf {}
+    let browser = Browser { scope: s.browser.scope.clone(), status: .Continuing, order: .Recent }
+    let ongoing = groups_for(s, books, browser, .All)
+    let active = sorted_for(browser, ongoing[0], books)
+    result.more = active.len() > 4
+    for i in active {
+        result.active.push(i)
+        if result.active.len() == 4 { break }
+    }
+    browser.order = .Added
+    browser.status = if active.is_empty() { .Any } else { .New }
+    let groups = groups_for(s, books, browser, .All)
+    let limit: u64 = if active.is_empty() { 12 } else { 6 }
+    for i in sorted_for(browser, groups[0], books) {
+        if !active.is_empty() && s.net.private_enabled() {
+            let duplicate = for j in active { if books[j].same_work(books[i]) { break true } } else { false }
+            if duplicate { continue }
+        }
+        result.recent.push(i)
+        if result.recent.len() == limit { break }
+    }
+    move result
+}
+
+fn Book.continue_location(b: Book) -> str {
+    let mode = b.resume_mode()
+    if b.source.is_some() {
+        if mode == .Read { return "Paragraph ${b.unmapped_paragraph + 1}" }
+        return "${timestamp(b.frame)} of ${timestamp(b.frames())}"
+    }
+    for ed in b.editions {
+        if (ed.kind == "audio") != (mode == .Listen) { continue }
+        if ed.place is .Some(p) && p.active() {
+            let text = location(mode == .Listen, p.seconds, p.spine, p.paragraph)
+            if !text.is_empty() { return text }
+        }
+    }
+    if !b.text.is_empty() || !b.pcm.is_empty() {
+        if mode == .Read { return "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
+        return "${timestamp(b.frames() - b.frame)} left"
+    }
+    b.author.clone()
+}

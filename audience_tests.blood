@@ -37,6 +37,7 @@ test "library scope projects editions before filtering, indexing, counting and c
     assert s.net.image.is_empty() && s.net.job == .Idle && s.projecting()
     assert s.net.shelf[0].title == "House Audio" && s.shelf_path(0) == "/v1/covers/a"
     assert s.net.shelf[0].resume == .Listen && s.net.shelf[0].recent == 12
+    s.browser.section = .Books
     s.filter = .MissingText
     assert directory(s)[0].members == [0]
     s.browser.query = "secret"
@@ -84,7 +85,7 @@ test "scope survives author navigation, private reads survive paused uploads and
     s.set_scope("shared")
     let c = ui.Cmds.new<Msg>()
     s.inspect_book(0, ui.Id.none())
-    assert s.account_event(.ByAuthor { id: "June" }, mut c)
+    assert s.account_event(.BrowseCredit { section: .Authors, id: "June" }, mut c)
     assert s.browser.scope == "shared" && directory(s)[0].name == "June"
     s.net.job = .CheckDecisions
     reply(mut s, 404)
@@ -102,6 +103,7 @@ test "identical private and shared editions count once and retain separate libra
     other.id = "public"
     other.visibility = "shared"
     other.libraryId = "home"
+    s.browser.section = .Books
     s.books = works(Catalog { items: [other, e] })
     assert s.books.len() == 2 && directory(s)[0].members == [1]
     assert directory(s)[0].originals == [0, 1]

@@ -70,9 +70,18 @@ test "browsing preserves a playing or paused recording and its original book" {
         assert original != 0
         s.update_client(.Show { panel: .Details }, mut c)
         assert s.mini.is_some() && s.panel == .Details && s.stream.handle == original
+        s.recommendations = related_rows(s, 0)
+        s.update_client(.Related { index: 1, trigger: ui.key("jacket") }, mut c)
+        assert s.current == .Some(1) && s.stream.handle == original && s.history.len() == 1
+        s.update_client(.PreviousBook, mut c)
+        assert s.current == .Some(0) && s.panel == .Details && s.mini.is_some() && s.stream.handle == original
+        s.update_client(.BrowseCredit { section: .Authors, id: "synthetic" }, mut c)
+        assert s.current.is_none() && s.mini.is_some()
+        s.update_client(.PreviousBook, mut c)
+        assert s.current == .Some(0) && s.panel == .Details && s.mini.is_some() && s.stream.handle == original
         s.update_client(.Show { panel: .Marks }, mut c)
         assert s.panel == .Marks && s.stream.handle == original && s.player.playing
-        s.update_client(.ByAuthor { id: "synthetic" }, mut c)
+        s.update_client(.BrowseCredit { section: .Authors, id: "synthetic" }, mut c)
         assert s.browser.section == .Authors && s.current.is_none() && s.stream.handle == original
         s.update_client(.ReturnAudio, mut c)
         s.update_client(.Shelf, mut c)

@@ -5,7 +5,7 @@
 Pagehound keeps an ebook and its audiobook together under one cover. Sign in to your Pagehound server to read, listen or follow the narration in **Read Along**. Choose **On this device** to open your own files without an account.
 
 <p>
-  <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="49%" alt="The library offers to resume The Sounding Line in Read Along above four book covers."></a>
+  <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="49%" alt="Home shows Night Mail, three other books in progress and six recently added books."></a>
   <a href="docs/screenshots/read-along.png"><img src="docs/screenshots/read-along.png" width="49%" alt="Read Along with Paper & Ink’s dark colors. A line marks the current paragraph in The Sounding Line."></a>
 </p>
 
@@ -19,9 +19,11 @@ Pagehound keeps an ebook and its audiobook together under one cover. Sign in to 
 
 Enter the HTTPS address of your [Pagehound Server](https://github.com/Pagehound/PagehoundServer), including the port if needed. Use the server root, such as `https://books.example.com:8080`. Sign in with your Pagehound username and password. The certificate must be trusted on your computer.
 
-Open a book to see its editions, bookmarks and saved place. Choose **Read** for a supported EPUB up to 16 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.
+**Home** opens with your most recent unfinished book. Choose **Read** or **Listen** to continue, or select the cover for book details. **See all** beside **Recently added** opens the library by date added.
 
-Open **Contents** to jump to a section, find a passage or adjust the text. Scroll, select a paragraph or seek in a recording to update your place on the server. **Resume** returns to the latest book in progress. Desktop also saves while you listen and when you pause.
+Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a supported EPUB up to 16 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.
+
+Open **Contents** to jump to a section, find a passage or adjust the text. Scroll, select a paragraph or seek in a recording to update your place on the server. Desktop also saves while you listen and when you pause.
 
 Open **Manage editions (•••)** and select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
 

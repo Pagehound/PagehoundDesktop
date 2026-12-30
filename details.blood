@@ -23,7 +23,8 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
                         let size = if wide { std.num.clamp<f32>(v.width() * 0.041, 42.0, 57.0) }
                             else { std.num.clamp<f32>(room * 0.13, 26.0, 36.0) }
                         panel_title(mut v, b, t, size)
-                        byline(mut v, b, t, room, wide)
+                        if s.browser.scope.is_empty() { byline(mut v, b, t, room, wide) }
+                        else if s.current is .Some(i) && s.visible_book(i) { byline(mut v, s.net.shelf[i], t, room, wide) }
                         if wide { detail_controls(mut v, s, b, t, room, false) }
                     }
                 }
@@ -31,6 +32,10 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
             }
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
             book_information(mut v, s, b, t, body)
+            if !s.net.opening() && s.net.handoff.choice.is_none() && !s.local.removing && s.edit is .None {
+                if s.browser.scope.is_empty() { related_views(mut v, s, s.books, t, body) }
+                else if s.net.shelf.len() == s.books.len() { related_views(mut v, s, s.net.shelf, t, body) }
+            }
         }
     }
 }
@@ -39,7 +44,8 @@ priv fn detail_navigation(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, wi
     let returning = !s.online() && !s.inspecting && s.mini.is_none()
     v.row("links", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         let link = v.style(type_style(t.accent, 16.0, ui.FACE_MEDIUM))
-        if returning { action(mut v, t, "Back to book", .Show { panel: .None }) }
+        if !s.history.is_empty() { action(mut v, t, "Back", .PreviousBook) }
+        else if returning { action(mut v, t, "Back to book", .Show { panel: .None }) }
         v.space()
         if !s.online() && b.supports(.Read) {
             action(mut v, t, "Reading", .Show { panel: .Reading }, false, .None, width >= 440.0)
@@ -63,23 +69,39 @@ priv fn detail_target(mut v: ui.View<Msg>, t: Palette) -> ui.StyleId {
     v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) })
 }
 
+// Paper, cloth and foil for editions without a supplied image. A small
+// palette keeps adjacent volumes distinct without storing generated artwork.
+priv fn binding(b: Book) -> ui.Color {
+    let palette = [0x20425au32, 0x714137, 0x32594b, 0x58425c, 0x725127, 0x344568]
+    let key: u64 = 0
+    for byte in std.bytes.of_str(b.title) { key = (key * 31 + byte.to_u64()) % 65521 }
+    ui.Color.from_rgb(palette[key % palette.len()], 1.0)
+}
+
 fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
-    let ratio = std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0)
+    let missing = b.cover.is_none()
+    let ratio = if missing { if b.ebook.is_empty() { 1.0f32 } else { 0.666667f32 } }
+        else { std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0) }
     let height = width / ratio
+    let paper = if t.contrast { t.ink } else { binding(b) }
     let jacket = v.style(ui.Style { radius: 6.0, clip_children: true, shadow_blur: 18.0,
-        shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(if t.contrast { t.ink } else { ui.Color.from_rgb(0x20425a, 1.0) }) })
+        shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(paper) })
     v.col("jacket", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: jacket,
         align: .Center, justify: .Center }) { mut v =>
-        if !b.cover.is_none() {
+        if !missing {
             let w = std.num.min(width, height * b.cover_ratio)
             v.image("image", ui.Size.new(w, w / b.cover_ratio), b.cover)
             v.describe_image("Cover of ${b.title}")
         } else {
-            let fg = if t.contrast { t.paper } else { ui.Color.from_rgb(0xffffff, 1.0) }
-            v.col("lettering", ui.Box { h: .Fill, pad: ui.Insets.all(width * 0.1), gap: 8.0 }) { mut v =>
-                v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(fg, width * 0.105, ui.FACE_USER)))
-                v.space()
-                v.text_box("credit", b.author, .Fill, .Hug, v.style(type_style(fg, width * 0.075)))
+            let fg = if t.contrast { t.paper } else { ui.Color.from_rgb(0xffefcb, 1.0) }
+            let frame = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.mix_srgb(paper, fg, 0.52)), radius: 2.0 })
+            v.col("lettering", ui.Box { w: .Fixed { pt: width * 0.86 }, h: .Fixed { pt: height - width * 0.14 },
+                style: frame, align: .Center, justify: .Center, gap: width * 0.08 }) { mut v =>
+                let title = type_style(fg, std.num.max<f32>(13.0, width * 0.117), ui.FACE_USER)
+                let short = std.text.char_count(b.title) <= 38 && v.measure_text(b.title, title.font) <= width * 1.64
+                if short { centered_caption(mut v, width * 0.74, "title", b.title, title) }
+                else { v.text("initial", initial(b.title), v.style(type_style(fg, width * 0.28, ui.FACE_USER))) }
+                glyph(mut v, "stamp", if b.ebook.is_empty() { .Headphones } else { .Book }, width * 0.16, fg)
             }
             v.decorative()
         }
@@ -106,7 +128,7 @@ priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool)
                 let w = std.num.min(width, v.measure_text(label, author.font) + 2.0)
                 v.row_ix(names.len(), ui.Box { w: .Fixed { pt: w }, min_h: 44.0, align: .Center,
                     style: detail_target(mut v, t) }) { mut v =>
-                    activate(mut v, .ByAuthor { id: id.clone() }, "Books by $name")
+                    activate(mut v, .BrowseCredit { section: .Authors, id: id.clone() }, "Books by $name")
                     v.text_box("author", label, .Fill, .Hug, v.style(author))
                     v.decorative()
                 }

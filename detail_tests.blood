@@ -21,7 +21,7 @@ test "looking at details and bookmarks does not claim a reading session" {
         s.filter = .Audio
         on(mut s, .Inspect { index: 0, trigger: ui.Id.none() }, mut c)
         assert s.mode == .Listen
-        on(mut s, .ByAuthor { id: "ellis" }, mut c)
+        on(mut s, .BrowseCredit { section: .Authors, id: "ellis" }, mut c)
         assert s.browser.section == .Authors && s.browser.group == "ellis" && s.browser.query.is_empty() && s.filter == .All
         assert s.clock == prior
     }

@@ -6,8 +6,8 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 | Area | Available in Desktop | Still needed |
 | --- | --- | --- |
-| Home and library | Resume a book, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Home shelves, large-library scrolling and incremental refresh |
-| Authors, series and genres | Show server portraits and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, order numbered books including fractional volumes | Biographies and linked credits |
+| Home and library | Continue the latest unfinished edition, browse other active and recently added books, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Large-library scrolling and incremental refresh |
+| Authors, series and genres | Show server portraits and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes | Biographies |
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, set and clear stars | Bulk membership changes |
 | Reading | Open supported EPUBs, browse contents, search paragraphs, choose type and size, show or hide the marker | Images, richer layout, spacing and measure |
 | Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing, browse with a compact player | System controls |
@@ -16,6 +16,14 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Keep offscreen choices reachable by keyboard in longer lists |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
 | Management and activity | Uploads, sharing, Activity and Read Along analysis | Edition matching, metadata and artwork edits, conversions, exports and administration |
+
+## Home and book details
+
+[Home](../home.blood) follows the last unfinished edition. A finished ebook can still have an audiobook in progress. **See all** beside **In progress** opens this same set in recency order. The ordinary **Finished** filter counts the whole book. **Recently added** shows six unstarted books, or the twelve newest books of any status when nothing is in progress. Its **See all** opens the full library by date added.
+
+[Related books](../related.blood) use the selected library, including for cover requests. Series start with the next volume, then wrap. A book already shown in the series stays out of the author row. When there are fewer than two rows, Desktop also checks genres. With no match it shows other library titles. **Back** or Escape retraces the books you opened. **Library** goes directly to the shelf.
+
+[Native tests](../shelf_tests.blood) cover scope, links, progress receipts and accessible targets. Desktop uses the places the server supplies. Web’s hidden listening state is absent from the native catalog.
 
 ## What the catalog test proves
 

@@ -149,6 +149,7 @@ fn State.open_device(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     }
     if !s.local.loaded {
         s.local.loaded = true
+        s.browser.section = .Home
         if !s.read_device() {
             s.local.blocked = true
             s.local.problem = "Couldn’t read this device’s library. Its saved file has been left intact."
@@ -365,7 +366,7 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if target is .Some(index) {
         if s.current.is_none() && index < s.books.len() {
             s.prepare_device(index)
-            if msg is .Resume && !s.books[index].supports(s.books[index].resume) {
+            if msg is .Resume && !s.books[index].supports(s.books[index].resume_mode()) {
                 s.inspect_book(index, ui.Id.none())
                 return true
             }

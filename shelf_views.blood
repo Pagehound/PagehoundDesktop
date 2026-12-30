@@ -1,0 +1,144 @@
+namespace pagehound_desktop
+
+fn credit_links(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
+    for section in [Section.Series, .Genres] {
+        let links = b.credits(section, true)
+        if links.is_empty() { continue }
+        let label = section_name(section)
+        v.row(label, ui.Box { gap: 16.0, align: .Start }) { mut v =>
+            v.col("key", ui.Box { w: .Fixed { pt: if width < 500.0 { 96.0 } else { 136.0 } }, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                v.text("label", label, v.style(type_style(t.tint(0.72), 15.0)))
+            }
+            v.col("values", ui.Box {}) { mut v =>
+                for j in 0..links.len() {
+                    let link = links[j]
+                    v.row_ix(j, ui.Box { min_h: 44.0, align: .Center, style: detail_target(mut v, t) }) { mut v =>
+                        activate(mut v, .BrowseCredit { section, id: link.id.clone() }, "Open ${link.name}")
+                        v.text_box("title", "${link.name}  ›", .Fill, .Hug, v.style(type_style(t.accent, 17.0)))
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shelf_heading(mut v: ui.View<Msg>, t: Palette, title: str, msg: Msg, show: bool = true) {
+    v.row("heading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        heading(mut v, t, title)
+        if show { action(mut v, t, "See all", msg) }
+    }
+}
+
+fn shelf_tiles(mut v: ui.View<Msg>, books: Vec<Book>, t: Palette, width: f32, indices: Vec<u64>, related: bool) {
+    let gap: f32 = if width < 480.0 { 0.0 } else { 12.0 }
+    let cols = std.num.clamp<u64>(((width + gap) / 172.0).to_u64(), 2, 6)
+    if !related && indices.len() > cols && indices.len() % cols == 1 && cols > 2 {
+        cols = (indices.len() + (indices.len() / cols)) / (indices.len() / cols + 1)
+    }
+    let cell = std.num.min<f32>(232.0, (width + gap) / cols.to_f32() - gap)
+    let count = if related { std.num.min(cols, indices.len()) } else { indices.len() }
+    for row in 0..((count + cols - 1) / cols) {
+        v.row_ix(row, ui.Box { gap }) { mut v =>
+            for j in row * cols..std.num.min((row + 1) * cols, count) {
+                let i = indices[j]
+                if i < books.len() { jacket(mut v, books[i], i, cell, t, related) }
+            }
+        }
+    }
+}
+
+fn related_views(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32) {
+    v.col("related", ui.Box { gap: 24.0 }) { mut v =>
+        for j in 0..s.recommendations.len() {
+            let row = s.recommendations[j]
+            let title = if row.section == .Authors { "More by ${row.name}" }
+                else if row.section == .Books { row.name.clone() } else { "More in ${row.name}" }
+            v.col_ix(j, ui.Box { gap: 12.0 }) { mut v =>
+                shelf_heading(mut v, t, title, .BrowseCredit { section: row.section, id: row.id.clone() })
+                shelf_tiles(mut v, books, t, width, row.indices, true)
+            }
+        }
+    }
+}
+
+priv fn progress_ratio(b: Book) -> f32 {
+    if b.source.is_some() && b.frames() > 0 { return b.frame.to_f32() / b.frames().to_f32() }
+    for ed in b.editions {
+        if (ed.kind == "audio") != (b.resume_mode() == .Listen) { continue }
+        let .Some(p) = ed.place else { continue }
+        if ed.kind == "audio" {
+            let total: f64 = 0.0
+            for track in ed.tracks { total += track.seconds }
+            if total > 0.0 { return (p.seconds / total).to_f32() }
+        } else if p.anchor is .Some(anchor) && anchor.total is .Some(total) { return total.to_f32() }
+    }
+    0.0
+}
+
+priv fn home_lead(mut v: ui.View<Msg>, s: State, b: Book, i: u64, t: Palette, width: f32) {
+    let cover = std.num.clamp<f32>(width * 0.32, 92.0, 213.0)
+    let gap: f32 = if width < 480.0 { 16.0 } else { 32.0 }
+    let inner = width - 16.0 - cover - gap
+    v.row("lead", ui.Box { w: .Fixed { pt: width }, align: .Center, gap, pad: ui.Insets.all(8.0) }) { mut v =>
+        v.col("details", ui.Box { w: .Fixed { pt: cover }, align: .Center }) { mut v =>
+            activate(mut v, .Inspect { index: i, trigger: v.scope_id() }, "Details for ${b.title}")
+            detail_cover(mut v, b, t, cover)
+        }
+        v.col("work", ui.Box { gap: if inner < 240.0 { 12.0 } else { 20.0 } }) { mut v =>
+            v.col("heading", ui.Box { gap: 6.0, min_h: 44.0, style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .Inspect { index: i, trigger: v.scope_id() }, "Open ${b.title}")
+                let size = std.num.clamp<f32>(inner * 0.122, 24.0, 42.0)
+                v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, size, ui.FACE_USER)))
+                if !b.author.is_empty() {
+                    v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.tint(0.78), if inner < 240.0 { 16.0 } else { 19.0 })))
+                }
+            }
+            let where = b.continue_location()
+            let raw = progress_ratio(b)
+            let ratio = if std.f32.is_finite(raw) { std.num.clamp<f32>(raw, 0.0, 1.0) } else { 0.0 }
+            if !where.is_empty() && where != b.author {
+                v.col("place", ui.Box { gap: 8.0, max_w: 308.0 }) { mut v =>
+                    if ratio > 0.0 && ratio <= 1.0 {
+                        v.row("track", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.0 }) }) { mut v =>
+                            v.rect("done", ui.Box { w: .Fixed { pt: std.num.min<f32>(inner, 308.0) * ratio }, h: .Fill,
+                                style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 }) })
+                        }
+                        v.decorative()
+                    }
+                    v.text_box("position", where, .Fill, .Hug, v.style(type_style(t.tint(0.8), 15.0)))
+                }
+            }
+            if s.can_continue(b) && (s.mini.is_none() || s.audio_index() == .Some(i)) {
+                action(mut v, t, mode_name(b.resume_mode()), .Resume { index: i }, true)
+            } else { action(mut v, t, "Details", .Inspect { index: i, trigger: v.scope_id() }) }
+        }
+    }
+}
+
+fn home_view(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32) {
+    let active = s.home.active
+    if !active.is_empty() && active[0] < books.len() {
+        let split = width >= 880.0 && active.len() > 1
+        let opening = if split { v.open_row("opening", ui.Box { gap: 40.0, align: .Center }) }
+            else { v.open_col("opening", ui.Box { gap: 24.0 }) }
+        let i = active[0]
+        home_lead(mut v, s, books[i], i, t, if split { (width - 40.0) * 0.59 } else { width })
+        if active.len() > 1 {
+            v.col("ongoing", ui.Box { gap: 4.0 }) { mut v =>
+                shelf_heading(mut v, t, "In progress", .SeeAll { active: true }, s.home.more)
+                for j in 1..active.len() {
+                    let k = active[j]
+                    if k < books.len() { book_row(mut v, books[k], k, t, s.can_continue(books[k]) && s.mini.is_none(), true) }
+                }
+            }
+        }
+        v.end(move opening)
+    }
+    if !s.home.recent.is_empty() {
+        v.col("added", ui.Box { gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            shelf_heading(mut v, t, "Recently added", .SeeAll { active: false })
+            shelf_tiles(mut v, books, t, width, s.home.recent, false)
+        }
+    }
+}

@@ -225,6 +225,7 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
             s.net.progress.reject(conflict)
             return
         }
+        let before = s.cover_rank(i)
         if receipt.otherPlace is .Some(other) {
             let .Some(k) = s.books[i].edition_index(ed.pair ?? "") else { s.net.progress.reject(conflict); return }
             let mate = s.books[i].editions[k]
@@ -263,7 +264,6 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
         if s.net.decisions.undo is .Some(u) && s.books[i].edition_index(u.request.item).is_some() {
             s.net.decisions.undo = .None
         }
-        let before = s.cover_rank(i)
         s.books[i].index_metadata()
         s.refresh_projection(i)
         if before != s.cover_rank(i) { s.queue_covers() }

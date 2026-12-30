@@ -1,0 +1,172 @@
+namespace pagehound_desktop
+
+struct VisitedBook { id: str, trigger: ui.Id, link: ui.Id }
+struct ShelfRow { section: Section, id: str, name: str, aliases: Vec<str> = [], indices: Vec<u64> = [] }
+
+priv fn credit(mut rows: Vec<ShelfRow>, section: Section, id: str, name: str) {
+    if name.trim().is_empty() { return }
+    for row in mut rows {
+        if row.id == id { return }
+        // Author IDs are relative to the edition's library. Only associate
+        // IDs credited on this same work, never namesakes elsewhere.
+        if section == .Authors && std.text.lower(row.name) == std.text.lower(name.trim()) {
+            if !row.aliases.contains(id) { row.aliases.push(id.clone()) }
+            return
+        }
+    }
+    rows.push(ShelfRow { section, id: id.clone(), name: name.trim() })
+}
+
+// Pair order is ebook then audio. Keep the server identity even for namesakes.
+fn Book.credits(b: Book, section: Section, numbered: bool = false) -> Vec<ShelfRow> {
+    let rows: Vec<ShelfRow> = []
+    for ed in b.editions {
+        if section == .Series {
+            for series in ed.seriesList {
+                if series.name.trim().is_empty() { continue }
+                let name = if numbered && !series.number.trim().is_empty() { "${series.name}, Book ${series.number}" } else { series.name.clone() }
+                credit(mut rows, section, identity(series.id, series.name), name)
+            }
+        } else if section == .Authors {
+            for a in ed.contributors { credit(mut rows, section, identity(a.id, a.name), a.name) }
+        } else if section == .Genres {
+            for name in ed.genres { credit(mut rows, section, std.text.lower(name.trim()), name) }
+        }
+    }
+    move rows
+}
+
+fn Book.same_work(b: Book, other: Book) -> bool {
+    if b.is_member(other.ebook) || b.is_member(other.audio) { return true }
+    for ed in b.editions {
+        if ed.generation.len() != 64 { continue }
+        for copy in other.editions {
+            if ed.kind == copy.kind && ed.generation == copy.generation { return true }
+        }
+    }
+    false
+}
+
+priv fn related_for(s: State, books: Vec<Book>, index: u64) -> Vec<ShelfRow> {
+    let rows: Vec<ShelfRow> = []
+    if index >= books.len() || books[index].editions.is_empty() { return move rows }
+    let seen: Vec<u64> = [index]
+    for section in [Section.Series, .Authors, .Genres, .Books] {
+        if rows.len() == 2 || (section == .Books && !rows.is_empty()) { break }
+        let choices = books[index].credits(section)
+        if section == .Books { choices.push(ShelfRow { section, id: "", name: "From your library" }) }
+        if choices.is_empty() { continue }
+        let browser = Browser { section, scope: s.browser.scope.clone() }
+        for j in 0..std.num.min<u64>(2, choices.len()) {
+            if rows.len() == 2 { break }
+            let row = choices[j].clone()
+            browser.group = row.id.clone()
+            browser.author_ids = row.aliases.clone()
+            let groups = groups_for(s, books, browser, .All)
+            for g in groups {
+                if g.id != row.id { continue }
+                let members = sorted_for(browser, g, books)
+                let start: u64 = 0
+                if section == .Series {
+                    for pos in 0..members.len() {
+                        if books[index].same_work(books[members[pos]]) { start = pos + 1; break }
+                    }
+                }
+                for pos in 0..members.len() {
+                    let i = members[(start + pos) % members.len()]
+                    if for prior in seen { if books[prior].same_work(books[i]) { break true } } else { false } { continue }
+                    row.indices.push(i)
+                    seen.push(i)
+                    if row.indices.len() == 12 { break }
+                }
+                break
+            }
+            if !row.indices.is_empty() { rows.push(move row); break }
+        }
+    }
+    move rows
+}
+
+// Details use the full book for playback, but browsing stays inside the
+// library the reader selected. Never substitute the full catalog here.
+fn related_rows(s: State, index: u64) -> Vec<ShelfRow> {
+    if s.browser.scope.is_empty() { return related_for(s, s.books, index) }
+    if s.net.shelf.len() != s.books.len() { return [] }
+    related_for(s, s.net.shelf, index)
+}
+
+fn State.visible_book(s: State, i: u64) -> bool {
+    i < s.books.len() && (s.browser.scope.is_empty() ||
+        (s.net.shelf.len() == s.books.len() && !s.net.shelf[i].editions.is_empty()))
+}
+
+struct ReturnPoint { browser: Browser, filter: Filter, path: Vec<VisitedBook> }
+
+fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !(s.edit is .None) || s.settings != .Closed || s.local.removing || s.preview.is_some() ||
+        s.net.loading() || s.net.reload || !s.net.check_media.is_empty() || s.net.transfer.stage != .Closed ||
+        ((s.net.opening() || s.net.handoff.choice.is_some()) && (msg is .Related || s.current.is_none())) || !s.local.pending.is_empty() { return }
+    let path = s.history.clone()
+    let restore = s.current.is_none()
+    if restore {
+        let .Some(point) = s.return_point else { return }
+        if !(msg is .PreviousBook) || point.browser.scope != s.browser.scope { return }
+        path = point.path.clone()
+    } else if s.panel != .Details { return }
+    let target = ""
+    let focus = ui.Id.none()
+    let trigger = ui.Id.none()
+    if msg is .PreviousBook {
+        let .Ok(last) = try path.pop() else { return }
+        target = last.id.clone()
+        trigger = last.trigger
+        focus = last.link
+    } else if s.current is .Some(i) && s.visible_book(i) {
+        let link = ui.Id.none()
+        if msg is .Related { index, trigger: button } {
+            if !s.visible_book(index) || index == i { return }
+            let found = for row in s.recommendations { if row.indices.contains(index) { break true } } else { false }
+            if !found { return }
+            target = s.books[index].id()
+            link = button
+        }
+        if path.len() >= 24 { let _ = path.try_remove(0) }
+        path.push(VisitedBook { id: s.books[i].id(), trigger: s.book_trigger, link })
+        if msg is .BrowseCredit {
+            let point = ReturnPoint { browser: s.browser.clone(), filter: s.filter, path: move path }
+            s.dispatch(msg.clone(), mut cmds)
+            if s.current.is_none() { s.return_point = .Some(move point) }
+            return
+        }
+    }
+    for i in 0..s.books.len() {
+        if !s.books[i].is_member(target) || !s.visible_book(i) { continue }
+        if !restore {
+            // Use the same teardown as Library, without focusing a hidden shelf.
+            let prior = s.book_trigger
+            s.book_trigger = ui.Id.none()
+            s.dispatch(.Shelf, mut cmds)
+            if s.current.is_some() { s.book_trigger = prior; return }
+        }
+        if s.mini.is_some() && s.audio_index() == .Some(i) {
+            // Ordinary shelf clicks on the playing work expand the player.
+            // A link in book details stays in details, even on Back.
+            let old = s.net.request
+            s.inspect_book(i, trigger)
+            s.queue_covers()
+            if old != 0 && old != s.net.request { HTTPS.drop(old) }
+            s.pump(false)
+        } else { s.dispatch(.Inspect { index: i, trigger }, mut cmds) }
+        if s.current == .Some(i) && s.panel == .Details {
+            if restore && s.return_point is .Some(point) {
+                s.browser = point.browser.clone()
+                s.filter = point.filter
+                s.return_point = .None
+            }
+            s.history = move path
+            if !focus.is_none() { cmds.focus(focus) }
+        }
+        return
+    }
+    if restore { s.return_point = .None }
+}

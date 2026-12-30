@@ -19,6 +19,7 @@ fn search_box(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
 
 fn section_name(section: Section) -> str {
     match section {
+        .Home => "Home"
         .Books => "Books"
         .Authors => "Authors"
         .Series => "Series"
@@ -29,6 +30,7 @@ fn section_name(section: Section) -> str {
 
 fn section_icon(section: Section) -> Glyph {
     match section {
+        .Home => .Home
         .Books => .Volume
         .Authors => .Author
         .Series => .Series
@@ -43,7 +45,7 @@ priv fn shelf_title(mut v: ui.View<Msg>, style: ui.Style) {
 }
 
 fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let areas = [Section.Books, .Authors, .Series, .Genres, .Collections]
+    let areas = [Section.Home, .Books, .Authors, .Series, .Genres, .Collections]
     let title = type_style(t.ink, if width < 500.0 { 28.0 } else { 38.0 }, ui.FACE_USER)
     if s.browser.filters {
         v.row("filter-commands", ui.Box { align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -60,10 +62,11 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     }
     // Reserve the full toolbar even in Collections so changing tabs never moves the group.
     let upload = if v.width() >= 520.0 { action_width(mut v, "Upload", .Upload) + 4.0 } else { 48.0 }
-    let tools = (if s.net.can_upload() { upload } else if !s.online() && s.local.loaded {
+    let add = if s.net.can_upload() { upload } else if !s.online() && s.local.loaded {
         if v.width() >= 520.0 { action_width(mut v, "Add books", .AddBooks) + 4.0 } else { 48.0 }
-    } else { 0.0 }) + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
-        action_width(mut v, "Covers", .ViewAs { rows: false }) + action_width(mut v, "List", .ViewAs { rows: true })
+    } else { 0.0 }
+    let tools = if s.browser.section == .Home { add + (if s.multiple_libraries() { action_width(mut v, "Filters", .Filters) + 4.0 } else { 0.0 }) } else { add + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
+        action_width(mut v, "Covers", .ViewAs { rows: false }) + action_width(mut v, "List", .ViewAs { rows: true }) }
     let room = width - 16.0
     let inline = v.measure_text("Library", title.font) + tabs + tools + 3.0 * 16.0 <= room
     v.col("browse", ui.Box { gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -104,11 +107,11 @@ fn row_target(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
         radius: 8.0, hover_bg: .Some(t.tint(0.05)), pressed_bg: .Some(t.tint(0.11)) }) }
 }
 
-fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette) {
+fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette, continuing: bool = false) {
     if !b.started && !b.finished && b.rating == 0 { return }
     v.row("status", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
         if b.started || b.finished {
-            v.text("progress", if b.started { "In progress" } else { "Finished" }, v.style(type_style(t.accent, 14.0)))
+            v.text("progress", if b.started || continuing { "In progress" } else { "Finished" }, v.style(type_style(t.accent, 14.0)))
         }
         if b.rating > 0 {
             v.text("rating", "★ ${b.rating}", v.style(type_style(t.tint(0.8), 14.0)))
@@ -117,42 +120,43 @@ fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette) {
     }
 }
 
-fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
+priv fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool, continuing: bool = false) {
     v.row_ix(i, row_target(mut v, t)) { mut v =>
         let msg: Msg = if resume { .Resume { index: i } } else { .Inspect { index: i, trigger: v.scope_id() } }
         v.on_click(msg.clone())
         v.on_key(.Space, ui.Mods {}, msg.clone())
         v.on_key(.Enter, ui.Mods {}, msg.clone())
-        let detail = if !resume { b.author.clone() }
-            else if b.source.is_some() && b.resume == .Read { "Paragraph ${b.unmapped_paragraph + 1}" }
-            else if b.source.is_some() { "${timestamp(b.frame)} elapsed" }
-            else if b.pcm.is_empty() && b.text.is_empty() { std.text.join(saved_places(b, true), " · ") }
-            else if b.resume == .Read { "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
-            else { "${timestamp(b.frames() - b.frame)} left" }
+        let detail = if resume { b.continue_location() } else { b.author.clone() }
         v.describe_click_label(if resume { "Resume ${b.title}" } else { "Open ${b.title}" })
-        if resume { v.describe_label("${b.title}, $detail, ${mode_name(b.resume)}") }
-        art(mut v, b.cover, 44.0, 66.0, 4.0)
+        if resume { v.describe_label("${b.title}, $detail, ${mode_name(b.resume_mode())}") }
+        v.col("art", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 66.0 }, justify: .Center, align: .Center }) { mut v =>
+            if b.cover.is_none() { glyph(mut v, "volume", .Volume, 28.0, t.tint(0.62)) }
+            else {
+                small_cover(mut v, b, 44.0, 66.0)
+            }
+        }
+        v.decorative()
         v.col("work", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
             v.text_box("by", detail, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
-            if !resume && v.width() <= 600.0 { book_status(mut v, b, t) }
+            if !resume && v.width() <= 600.0 { book_status(mut v, b, t, continuing) }
         }
         if resume {
-            if b.private_mode(b.resume) {
+            if b.private_mode(b.resume_mode()) {
                 glyph(mut v, "audience", .Lock, 16.0, t.accent)
                 v.describe_image("Private")
             }
-            let mark = mode_glyph(b.resume)
+            let mark = mode_glyph(b.resume_mode())
             v.row("continue", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 glyph(mut v, "icon", mark, mark.side(), t.accent)
                 v.decorative()
                 if v.width() >= 480.0 {
-                    v.text("mode", mode_name(b.resume), v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+                    v.text("mode", mode_name(b.resume_mode()), v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
                     v.decorative()
                 }
             }
         } else {
-            if v.width() > 600.0 { book_status(mut v, b, t) }
+            if v.width() > 600.0 { book_status(mut v, b, t, continuing) }
             formats(mut v, b, t.tint(0.8))
         }
     }
@@ -258,7 +262,7 @@ priv fn group_tiles(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette,
 
 fn book_grid(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32, matches: Vec<u64>) {
     if s.browser.rows {
-        for i in matches { book_row(mut v, books[i], i, t, false) }
+        for i in matches { book_row(mut v, books[i], i, t, false, s.browser.status == .Continuing) }
         return
     }
     let cols: u64 = if width >= 868.0 { 4 } else if width >= 672.0 { 3 } else if width >= 336.0 { 2 } else { 1 }
@@ -268,7 +272,7 @@ fn book_grid(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width:
         v.row_ix(row, ui.Box { gap }) { mut v =>
             for j in row * cols..std.num.min((row + 1) * cols, matches.len()) {
                 let i = matches[j]
-                jacket(mut v, books[i], i, cell, t)
+                jacket(mut v, books[i], i, cell, t, false, s.browser.status == .Continuing)
             }
         }
     }
@@ -316,8 +320,13 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
     let key = if s.browser.filters { "filters" } else { "books-$page-${s.browser.group}-${s.browser.offset}" }
     v.scroll(key, ui.Box { h: .Fill, min_h: 180.0, gap: 16.0 }) { mut v =>
         if s.browser.filters { filter_options(mut v, s, t, width); return }
+        if section == .Home && (!s.home.active.is_empty() || !s.home.recent.is_empty()) {
+            home_view(mut v, s, books, t, width)
+            return
+        }
         let groups = directory(s)
         let inline_actions = section == .Collections && grouped && width >= 680.0 && s.edit is .None && s.personal(s.browser.group).is_some()
+        if s.return_point.is_some() && !grouped { action(mut v, t, "Back", .PreviousBook) }
         if grouped {
             let share = false
             if section == .Series && safe_item(s.browser.group) && s.transfer_ready() && s.net.private_enabled() {
@@ -332,7 +341,8 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
             }
             let msg = Msg.ShareSeries { series: s.browser.group.clone() }
             v.row("crumb", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                action(mut v, t, "All $page", .Group { id: "" })
+                if s.return_point.is_some() { action(mut v, t, "Back", .PreviousBook) }
+                else { action(mut v, t, "All $page", .Group { id: "" }) }
                 for g in groups {
                     if g.id == s.browser.group {
                         v.text_box("name", g.name, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
@@ -366,27 +376,6 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                 for pos in first..last {
                     let g = groups[rows[pos]]
                     let matches = sorted_books(s, g)
-                    if section == .Books && s.browser.query.is_empty() && s.mini.is_none() {
-                        let recent: Option<u64> = .None
-                        let clock: u64 = 0
-                        let resume_rows = if g.originals.is_empty() { matches.clone() } else { g.originals.clone() }
-                        for j in resume_rows {
-                            let b = books[j]
-                            if !b.started || b.recent <= clock { continue }
-                            let can_resume = if !s.online() { b.source.is_some() || b.supports(b.resume) }
-                                else if b.resume == .Listen { s.recording(b) > 0 }
-                                else { s.net.account is .Some(a) && a.download && b.epub_file().is_some() }
-                            if can_resume {
-                                clock = books[j].recent
-                                recent = .Some(j)
-                            }
-                        }
-                        if recent is .Some(j) {
-                            v.col("resume", ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(t.tint(0.045)) }) }) { mut v =>
-                                book_row(mut v, books[j], j, t, true)
-                            }
-                        }
-                    }
                     count += matches.len()
                     let (start, end) = s.page_bounds(matches.len())
                     book_grid(mut v, s, books, t, width, matches.slice(start, end))

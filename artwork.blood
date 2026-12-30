@@ -28,7 +28,7 @@ fn State.picture_path(s: State, target: Picture) -> str {
 fn State.queue_jacket(mut s: State, index: u64) {
     if index >= s.books.len() || s.net.visible.contains(index) { return }
     s.net.visible.push(index)
-    let missing = if s.projecting() { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
+    let missing = if s.projected_jacket(index) { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
     if !s.online() {
         if missing && s.books[index].source is .Some(f) && f.picture { s.net.lookup.push(.Jacket { index }) }
         return
@@ -48,6 +48,17 @@ fn State.cover_rank(s: State, index: u64) -> Option<u64> {
 
 priv fn cover_rank_for(books: Vec<Book>, browser: Browser, index: u64) -> Option<u64> {
     let b = books[index]
+    if browser.section == .Home || browser.status == .Continuing {
+        if !browser.scope.is_empty() && b.editions.is_empty() { return .None }
+        if b.continuation().is_none() { return if b.finished { .None } else { .Some(0) } }
+        let rank: u64 = 1
+        let at = b.active_time()
+        for book in books {
+            if book.active_time() > at { rank += 2 }
+            else if book.active_time() == at { rank += 1 }
+        }
+        return .Some(rank)
+    }
     if !b.matches_status(browser.status) { return .None }
     let rank: u64 = 0
     if browser.order == .Recent {
@@ -80,8 +91,17 @@ fn State.queue_covers(mut s: State) {
 priv fn State.request_covers(mut s: State) {
     s.invalidate_cover()
     if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
-    if s.current is .Some(i) { s.queue_jacket(i) }
-    else {
+    if s.current is .Some(i) {
+        s.queue_jacket(i)
+        for row in s.recommendations {
+            for j in 0..std.num.min<u64>(6, row.indices.len()) { s.queue_jacket(row.indices[j]) }
+        }
+    } else if s.browser.section == .Home {
+        s.home = if s.projecting() { home_shelf(s, s.net.shelf) } else { home_shelf(s, s.books) }
+        let visible = s.home.active.clone()
+        for j in s.home.recent { visible.push(j) }
+        for j in visible { s.queue_jacket(j) }
+    } else {
         let groups = directory(s)
         let rows = s.rows_for(groups)
         if s.browser.directory_view() {
@@ -136,7 +156,7 @@ fn State.missing_picture(mut s: State) {
             }
         }
     } else if s.net.target is .Jacket { index } {
-        let old = if s.projecting() { std.mem.replace(mut s.net.shelf[index].cover, ui.ImageId.none()) }
+        let old = if s.projected_jacket(index) { std.mem.replace(mut s.net.shelf[index].cover, ui.ImageId.none()) }
             else { std.mem.replace(mut s.books[index].cover, ui.ImageId.none()) }
         if !old.is_none() { s.net.release.push(old) }
     }
@@ -190,7 +210,7 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
         return
     }
     let .Jacket { index } = target else { return }
-    if s.projecting() {
+    if s.projected_jacket(index) {
         install_jacket(mut s.fans, mut s.net.shelf, s.net.visible, index, small, mut window)
     } else {
         // Details opened from a projected shelf need at most one unscoped

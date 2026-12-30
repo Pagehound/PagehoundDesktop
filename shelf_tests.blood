@@ -1,0 +1,257 @@
+namespace pagehound_desktop
+
+test "Home ranks active editions, preserves a finished companion and opens both complete lists" {
+    provide { std.sys.Host, Audio } {
+        let e = edition("text", "epub", "voice")
+        let a = edition("voice", "audio", "text")
+        e.place = .Some(Place { finished: true, updated: 90 })
+        a.place = .Some(Place { seconds: 21.0, updated: 42 })
+        let items: Vec<Edition> = [a, e]
+        for n in 0..18 {
+            let ed = edition("title$n", "epub", "")
+            ed.added = n
+            if n < 4 { ed.place = .Some(Place { updated: 41 + n, paragraph: 1 }) }
+            items.push(move ed)
+        }
+        let s = State { books: works(Catalog { items }), browser: Browser { section: .Home, rows: true } }
+        let c = ui.Cmds.new<Msg>()
+        let shelf = home_shelf(s, s.books)
+        assert shelf.more && shelf.active == [4u64, 3, 0, 2]
+        assert s.books[0].resume == .Read && s.books[0].resume_mode() == .Listen
+        assert s.books[0].continue_location() == "0:21"
+        assert shelf.recent == [18u64, 17, 16, 15, 14, 13]
+        on(mut s, .SeeAll { active: true }, mut c)
+        assert s.browser.rows && s.browser.section == .Books
+        assert sorted_books(s, directory(s)[0]) == [4u64, 3, 0, 2, 1]
+        on(mut s, .SeeAll { active: false }, mut c)
+        assert s.browser.order == .Added && directory(s)[0].members.len() == 19
+        on(mut s, .Navigate { section: .Home }, mut c)
+        on(mut s, .Query { text: "title" }, mut c)
+        assert s.browser.section == .Books && directory(s)[0].members.len() == 18
+        for b in mut s.books { for ed in mut b.editions { ed.place = .None }; b.index_metadata() }
+        let newer = home_shelf(s, s.books)
+        assert newer.active.is_empty() && newer.recent.len() == 12 && newer.recent[0] == 18
+    }
+}
+
+test "related shelves wrap fractional volumes and suppress repeated works across both formats" {
+    let items: Vec<Edition> = []
+    for n in ["2.5", "10", "1", "3", "5", "6"] {
+        let ed = edition(n, "epub", "")
+        if n == "2.5" { ed.pair = .Some("voice") }
+        if n != "6" && n != "5" { ed.seriesList = [Series { id: "one", name: "Coast", number: n.clone() }] }
+        ed.contributors = [Person { name: "Ellis", id: if n == "6" { "other" } else { "ellis" } }]
+        items.push(move ed)
+    }
+    let voice = edition("voice", "audio", "2.5")
+    voice.genres = ["Travel"]
+    items.push(voice)
+    let s = State { books: works(Catalog { items }), browser: Browser { section: .Genres, query: "none", order: .Rating }, filter: .MissingText }
+    let rows = related_rows(s, 0)
+    assert rows.len() == 2 && rows[0].section == .Series && rows[0].indices == [3u64, 1, 2]
+    assert rows[1].section == .Authors && rows[1].indices == [4u64]
+    assert s.books[0].credits(.Genres)[0].id == "travel"
+    assert related_rows(s, 5)[0].section == .Books
+    s.books[4].editions[0].generation = std.text.repeat("f", 64)
+    s.books[2].editions[0].generation = std.text.repeat("f", 64)
+    assert related_rows(s, 0).len() == 1
+}
+
+test "related pictures and Continue use only editions visible in the selected library" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let pair = s.books[0].clone()
+    pair.ebook = "x"
+    pair.audio = "y"
+    pair.editions[0].id = "x"
+    pair.editions[0].cover = "/v1/covers/x"
+    pair.editions[1].id = "y"
+    pair.editions[1].cover = "/v1/covers/y"
+    s.books.push(pair)
+    let hidden = s.books[0].project("private")
+    s.books.push(hidden)
+    s.set_scope("shared")
+    assert s.home.active.len() == 2 && !s.net.visible.contains(2)
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    assert s.recommendations.len() == 1 && s.recommendations[0].name == "June"
+    assert s.net.visible == [0u64, 1]
+    assert s.shelf_path(0) == "/v1/covers/e" && s.shelf_path(1) == "/v1/covers/y"
+    assert s.art_key(.Jacket { index: 1 }).is_empty()
+    s.net.shelf.clear()
+    assert related_rows(s, 0).is_empty()
+}
+
+test "Book links keep browser state and Back follows the book trail without changing progress" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = samples()?
+        let c = ui.Cmds.new<Msg>()
+        let clock = s.clock
+        s.browser = Browser { query: "Line", rows: true, offset: 24, section: .Books }
+        let trigger = ui.key("origin")
+        s.update_client(.Inspect { index: 0, trigger }, mut c)
+        s.update_client(.Related { index: 999, trigger }, mut c)
+        assert s.current == .Some(0) && s.history.is_empty()
+        let next = s.recommendations[0].indices[0]
+        s.update_client(.Related { index: next, trigger: ui.key("tile") }, mut c)
+        assert s.current == .Some(next) && s.history.len() == 1 && s.panel == .Details
+        s.update_client(.BrowseCredit { section: .Series, id: "coast" }, mut c)
+        assert s.current.is_none() && s.browser.group == "coast" && s.browser.query.is_empty()
+        s.net.reload = true
+        s.update_client(.PreviousBook, mut c)
+        assert s.return_point.is_some() && s.current.is_none() && s.browser.group == "coast"
+        s.net.reload = false
+        s.update_client(.PreviousBook, mut c)
+        assert s.current == .Some(next) && s.history.len() == 1 && s.browser.offset == 24
+        s.update_client(.PreviousBook, mut c)
+        assert s.current == .Some(0) && s.history.is_empty() && s.book_trigger == trigger
+        s.update_client(.Shelf, mut c)
+        assert s.browser.query == "Line" && s.browser.rows && s.clock == clock
+    }
+}
+
+test "a second series cannot crowd out the author or mix up library-specific author IDs" {
+    let text = edition("paper", "epub", "voice")
+    let audio = edition("voice", "audio", "paper")
+    text.seriesList = [Series { id: "a", name: "First", number: "1" }, Series { id: "b", name: "Second", number: "2" }]
+    text.contributors = [Person { id: "home", name: "Ellis" }]
+    audio.contributors = [Person { id: "other", name: " ELLIS " }]
+    let one = edition("one", "epub", "")
+    let two = edition("two", "epub", "")
+    one.seriesList = [Series { id: "a", name: "First", number: "2" }]
+    two.seriesList = [Series { id: "b", name: "Second", number: "3" }]
+    let three = edition("three", "epub", "")
+    three.contributors = audio.contributors.clone()
+    let s = State { books: works(Catalog { items: [text, audio, one, two, three] }) }
+    assert s.books[0].credits(.Authors).len() == 1
+    let rows = related_rows(s, 0)
+    assert rows.len() == 2 && rows[0].indices == [1u64]
+    assert rows[1].section == .Authors && rows[1].indices == [3u64]
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    s.leave_book(.BrowseCredit { section: .Authors, id: "home" }, mut c)
+    assert directory(s)[0].members == [0u64, 3]
+}
+
+test "Home follows the most recently active copy, even when another copy is private" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let e = s.books[0].editions[0].clone()
+    e.pair = .None
+    e.generation = std.text.repeat("f", 64)
+    let newer = e.clone()
+    newer.id = "newer"
+    newer.visibility = "shared"
+    newer.libraryId = "home"
+    newer.place = .Some(Place { updated: 90, paragraph: 3 })
+    s.books = works(Catalog { items: [e, newer] })
+    s.queue_covers()
+    assert s.home.active == [1u64] && s.net.visible == [1u64]
+    s.browser = Browser { status: .Continuing, order: .Recent }
+    assert directory(s)[0].members == [1u64]
+    s.browser.status = .Any
+    assert directory(s)[0].members == [0u64]
+    s.books[0].editions.push(edition("audio", "audio", s.books[0].ebook))
+    s.books[0].audio = "audio"
+    s.browser.section = .Home
+    s.queue_covers()
+    assert s.home.active == [1u64]
+    s.browser = Browser { status: .Continuing, order: .Recent }
+    assert directory(s)[0].members == [1u64]
+}
+
+test "Home reorders at the first and subsequent server receipts while listening" {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let items: Vec<Edition> = []
+    for n in 0..5 {
+        let ed = Edition { id: "audio$n", title: "Book $n", kind: "audio", author: "", generation: "g", pair: .None }
+        if n > 0 { ed.place = .Some(Place { seconds: 3.0, updated: n + 10 }) }
+        items.push(ed)
+    }
+    s.books = works(Catalog { items })
+    s.books[0].duration = RATE * 60
+    s.mini = .Some(MiniPlayer { index: 0, item: "audio0", generation: "g", mode: .Listen, trigger: ui.Id.none() })
+    s.queue_covers()
+    assert s.home.active == [4u64, 3, 2, 1] && s.home.recent == [0u64]
+    for n in 0..2 {
+        s.net.progress.pending = .Some(Pending { request: PlaceChange { item: "audio0", base: n, pairRevision: 0, generation: "g", seconds: 7.0 } })
+        let updated: u64 = if n == 0 { 1 } else { 20 }
+        s.place_result(200, "{\"revision\":${n+1},\"place\":{\"revision\":${n+1},\"seconds\":7,\"updated\":$updated},\"tied\":false}")
+        assert s.net.progress.pending.is_none() && s.home.recent.is_empty() && s.home.more
+    }
+    assert s.home.active == [0u64, 4, 3, 2] && s.net.visible == [0u64, 4, 3, 2]
+}
+
+priv fn open_tile(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Inspect { index, trigger } { s.inspect_book(index, trigger) }
+    move cmds
+}
+
+test "Home and related links remain named keyboard targets across narrow and wide layouts" {
+    provide { std.sys.Host } {
+        for width in [320.0f32, 375.0, 1080.0, 1220.0] {
+            let s = samples()?
+            s.browser.section = .Home
+            s.home = HomeShelf { active: [0, 1], recent: [2, 3] }
+            let scene = ui.Scene.new<Msg>(width, 3800.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let opener = ui.Id.none()
+            let all = false
+            for n in nodes {
+                if n.role != ui.engine.Role.Button.raw() { continue }
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                if label.starts_with("Details for ") { opener = ui.Id { bits: n.id } }
+                if label == "See all" { all = true }
+                if label == "See all" || label.starts_with("Details for ") || label.starts_with("Open ") {
+                    assert n.w >= 44.0 && n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width + 0.1
+                }
+            }
+            assert !opener.is_none() && all
+            scene.input_with(mut s, .Focus { id: opener }, draw_book_window, open_tile)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, open_tile)
+            assert s.panel == .Details && s.current == .Some(0)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let (links, labels) = controls(scene)
+            let credit = false
+            let more = false
+            for n in links {
+                if n.role != ui.engine.Role.Button.raw() { continue }
+                let start = n.label_at.to_u64()
+                let label = labels[start..start + n.label_len.to_u64()].to_str()?
+                if label == "See all" { more = true }
+                if label.starts_with("Open ") { credit = true }
+                if label == "See all" || label.starts_with("Open ") {
+                    assert n.w >= 44.0 && n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width + 0.1
+                }
+            }
+            assert credit && more
+            scene.close()
+        }
+    }
+}
+
+test "Back cancels an unfinished mode choice and restores the previous details page" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        s.books = works(Catalog { items: [edition("first", "epub", ""), edition("second", "epub", "")] })
+        // Hold the appearance request so this test never starts a transport.
+        s.net.request = 1
+        s.inspect_book(1, ui.Id.none())
+        s.history.push(VisitedBook { id: "first", trigger: ui.Id.none(), link: ui.Id.none() })
+        s.net.handoff.choice = .Some(Mode.Read)
+        let c = ui.Cmds.new<Msg>()
+        s.update_client(.PreviousBook, mut c)
+        assert s.net.handoff.choice.is_none() && s.current == .Some(0) && s.panel == .Details
+        assert s.net.request == 1
+        s.net.request = 0
+    }
+}

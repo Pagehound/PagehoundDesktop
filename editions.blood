@@ -65,7 +65,7 @@ priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) 
                 // Only the primary jacket is cached. Never attribute its artwork to the other edition.
                 v.col("jacket", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
                     if i == 0 && !b.cover.is_none() {
-                        art(mut v, b.cover, 72.0 * std.num.clamp<f32>(b.cover_ratio, 0.666667, 1.0), 72.0, 4.0)
+                        small_cover(mut v, b, 72.0, 72.0)
                     } else {
                         v.row("format", ui.Box { w: .Fixed { pt: if audio { 72.0 } else { 48.0 } }, h: .Fixed { pt: 72.0 },
                             align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 4.0 }) }) { mut v =>
@@ -196,14 +196,11 @@ priv fn metadata(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32)
             if long { action(mut v, t, if s.expanded { "Less" } else { "More" }, .Synopsis) }
         }
     }
+    if s.browser.scope.is_empty() { credit_links(mut v, b, t, width) }
+    else if s.current is .Some(i) && s.visible_book(i) { credit_links(mut v, s.net.shelf[i], t, width) }
     let facts = Map.new<str, Vec<str>>()
     let seen = std.Set.new<str>()
     for ed in b.editions {
-        for series in ed.seriesList {
-            let name = if series.number.trim().is_empty() { series.name.clone() } else { "${series.name}, Book ${series.number}" }
-            add_fact(mut facts, mut seen, "Series", name)
-        }
-        for name in ed.genres { add_fact(mut facts, mut seen, "Genres", name) }
         for tag in ed.tags { add_fact(mut facts, mut seen, "Tags", tag) }
         add_fact(mut facts, mut seen, "Publisher", ed.publisher)
         add_fact(mut facts, mut seen, "Published", ed.publishedYear)
@@ -216,9 +213,9 @@ priv fn metadata(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32)
     }
     if facts.is_empty() { return }
     v.col("metadata", ui.Box { gap: 4.0 }) { mut v =>
-        for label in ["Series", "Genres", "Collections", "Publisher", "Published", "Language", "ISBN", "ASIN", "Tags"] {
+        for label in ["Collections", "Publisher", "Published", "Language", "ISBN", "ASIN", "Tags"] {
             if facts.lookup(label) is .Some(values) {
-                fact(mut v, label, std.text.join(values, if label == "Series" { "\n" } else { ", " }), t, width)
+                fact(mut v, label, std.text.join(values, ", "), t, width)
             }
         }
     }

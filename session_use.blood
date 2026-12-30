@@ -96,7 +96,7 @@ fn deliberate(msg: Msg) -> bool {
             .DiscardCollection | .RetryEdit | .CheckEdit | .DiscardEdit | .UndoMark { .. } | .RetryPlace |
             .UseServer | .MoreOptions | .ManageEdition { .. } | .PreviewAction { .. } | .ConfirmAction | .CancelAction | .Reload |
             .ReviewLook | .DiscardLook | .DismissNotice | .Scope { .. } | .BrowsePage { .. } | .Inspect { .. } |
-            .ByAuthor { .. } | .Synopsis | .Shelf | .Select { .. } | .FilterBy { .. } | .ReadAt { .. } |
+            .Related { .. } | .PreviousBook | .SeeAll { .. } | .BrowseCredit { .. } | .Synopsis | .Shelf | .Select { .. } | .FilterBy { .. } | .ReadAt { .. } |
             .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } |
             .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } |
             .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |

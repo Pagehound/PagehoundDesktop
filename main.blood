@@ -86,7 +86,10 @@ enum Msg {
     Scope { value: str }
     BrowsePage { offset: u64 }
     Inspect { index: u64, trigger: ui.Id }
-    ByAuthor { id: str }
+    Related { index: u64, trigger: ui.Id }
+    PreviousBook
+    SeeAll { active: bool }
+    BrowseCredit { section: Section, id: str }
     Synopsis
     Shelf
     Select { mode: Mode }
@@ -181,6 +184,10 @@ struct State {
     whole_book: bool = false
     current: Option<u64> = .None
     inspecting: bool = false
+    home: HomeShelf = HomeShelf {}
+    recommendations: Vec<ShelfRow> = []
+    history: Vec<VisitedBook> = []
+    return_point: Option<ReturnPoint> = .None
     book_trigger: ui.Id = ui.Id.none()
     expanded: bool = false
     mode: Mode = .Read
@@ -274,6 +281,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         s.edit_look(msg, mut cmds)
         return
     }
+    if !s.online() { s.update_offset(msg) }
     match msg {
         .Quit => cmds.quit()
         .ClearNotice { token } => { if s.player.notice == token { s.player.saved = .None } }
@@ -297,19 +305,35 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .Save => s.save_edit()
         .Cancel => s.cancel_edit()
         .FilterBy { value } => s.filter = value
+        .SeeAll { active } => {
+            s.browser = Browser { rows: s.browser.rows, scope: s.browser.scope.clone(),
+                status: if active { .Continuing } else { .Any }, order: if active { .Recent } else { .Added } }
+            s.filter = .All
+            s.cancel_edit()
+        }
         .Navigate { section } => {
+            if section == .Home {
+                s.filter = .All
+                s.browser.query = ""
+                s.browser.status = .Any
+            }
             s.browser.filters = false
+            s.browser.author_ids.clear()
             s.browser.section = section
             s.browser.group = ""
             s.browser.order = .Default
             s.cancel_edit()
         }
         .Group { id } => {
+            s.browser.author_ids.clear()
             s.browser.group = id.clone()
             s.browser.order = .Default
             s.cancel_edit()
         }
-        .Query { text } => s.browser.query = text.clone()
+        .Query { text } => {
+            if s.browser.section == .Home { s.browser.section = .Books }
+            s.browser.query = text.clone()
+        }
         .Filters => {
             s.cancel_edit()
             s.browser.filters = !s.browser.filters
@@ -323,11 +347,12 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
             s.filter = .All
         }
         .Resume { index } => {
-            if s.current.is_some() || index >= s.books.len() || !s.books[index].supports(s.books[index].resume) { return }
+            if s.current.is_some() || index >= s.books.len() || !s.books[index].supports(s.books[index].resume_mode()) { return }
             s.cancel_edit()
             if s.books[index].duration == 0 && s.books[index].frames() > TEMPO_LIMIT { s.player.quarters = 4 }
             s.current = .Some(index)
-            s.mode = s.books[index].resume
+            s.recommendations = related_rows(s, index)
+            s.mode = s.books[index].resume_mode()
         }
         .Inspect { index, trigger } => {
             if s.current.is_some() || index >= s.books.len() { return }
@@ -399,7 +424,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 }
                 .Typeface { serif } => s.options.serif = serif
                 .Marker => s.options.marker = !s.options.marker
-                .Shelf | .ByAuthor { .. } => {
+                .Shelf | .BrowseCredit { .. } => {
                     if s.mini.is_none() { s.player.stop(mut s.books[i]) }
                     if !s.inspecting {
                         if s.clock < std.u64.MAX { s.clock += 1 }

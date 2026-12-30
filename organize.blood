@@ -7,6 +7,7 @@ enum Panel { None, Details, Marks, Reading, Actions, Collections, Analysis }
 fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
     s.cancel_edit()
     s.current = .Some(index)
+    s.recommendations = related_rows(s, index)
     s.book_trigger = trigger
     s.inspecting = true
     s.panel = .Details
@@ -26,10 +27,16 @@ fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
 }
 
 fn State.leave_book(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if msg is .ByAuthor { id } {
-        s.browser = Browser { section: .Authors, group: id.clone(), rows: s.browser.rows, scope: s.browser.scope.clone() }
+    if msg is .BrowseCredit { section, id } {
+        s.browser = Browser { section, group: id.clone(), rows: s.browser.rows, scope: s.browser.scope.clone() }
+        if section == .Authors && s.current is .Some(i) && s.visible_book(i) {
+            let credits = if s.browser.scope.is_empty() { s.books[i].credits(.Authors) } else { s.net.shelf[i].credits(.Authors) }
+            for row in credits { if row.id == id { s.browser.author_ids = row.aliases.clone(); break } }
+        }
         s.filter = .All
     } else if !s.book_trigger.is_none() { cmds.focus(s.book_trigger) }
+    s.recommendations.clear()
+    s.history.clear()
     s.current = .None
     s.inspecting = false
     s.book_trigger = ui.Id.none()

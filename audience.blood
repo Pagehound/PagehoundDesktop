@@ -169,6 +169,7 @@ fn State.set_scope(mut s: State, scope: str) {
     s.net.clear_faces()
     s.drop_shelf()
     for b in mut s.books { if !b.cover.is_none() { s.net.release.push(b.cover); b.cover = ui.ImageId.none() } }
+    s.browser.author_ids.clear()
     s.browser.scope = scope.clone()
     s.browser.offset = 0
     s.browser.directory_offset = 0
@@ -179,8 +180,12 @@ fn State.set_scope(mut s: State, scope: str) {
     s.queue_covers()
 }
 
+fn State.projected_jacket(s: State, index: u64) -> bool {
+    !s.browser.scope.is_empty() && s.net.shelf.len() == s.books.len() && s.current != .Some(index)
+}
+
 fn State.shelf_path(s: State, index: u64) -> str {
-    if s.projecting() { cover_path(s.net.shelf[index]) } else { cover_path(s.books[index]) }
+    if s.projected_jacket(index) { cover_path(s.net.shelf[index]) } else { cover_path(s.books[index]) }
 }
 
 fn State.refresh_projection(mut s: State, index: u64) {
@@ -204,7 +209,34 @@ fn scope_label(a: Account, scope: str) -> str {
 // Coalesce exact references only within the current result, after testing the
 // query. A filter or a collection can still address either stored edition.
 // A linked work wins over a standalone copy so its other format stays visible.
-fn Group.collapse_copies(mut g: Group, books: Vec<Book>) {
+fn Group.collapse_copies(mut g: Group, books: Vec<Book>, continuing: bool) {
+    if continuing {
+        // A pair is one work even if a newer copy owns just one format.
+        // Claim complete works in most-recent order, never individual halves.
+        let ranked = g.members.clone()
+        ranked.sort_by { a, b =>
+            let x = books[a].active_time()
+            let y = books[b].active_time()
+            if x != y { return if x > y { .Less } else { .Greater } }
+            let left = 3 * books[a].editions.len() + books[a].private_count()
+            let right = 3 * books[b].editions.len() + books[b].private_count()
+            if left > right { .Less } else if left < right { .Greater } else { .Equal }
+        }
+        let claimed = std.Set.new<str>()
+        let keep: Vec<u64> = []
+        for i in ranked {
+            let duplicate = for ed in books[i].editions {
+                if ed.generation.len() == 64 && claimed.contains("${ed.kind}:${ed.generation}") { break true }
+            } else { false }
+            if duplicate { continue }
+            keep.push(i)
+            for ed in books[i].editions {
+                if ed.generation.len() == 64 { let _ = claimed.insert("${ed.kind}:${ed.generation}") }
+            }
+        }
+        if keep.len() < g.members.len() { g.originals = std.mem.take(mut g.members); g.members = move keep }
+        return
+    }
     let owners = Map.new<str, u64>()
     for i in g.members {
         for ed in books[i].editions {

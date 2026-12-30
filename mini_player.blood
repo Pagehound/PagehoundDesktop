@@ -42,7 +42,9 @@ fn State.return_audio(mut s: State) {
         s.refresh_projection(old)
     }
     s.net.from_book = false
+    if s.current != .Some(i) { s.history.clear() }
     s.current = .Some(i)
+    s.recommendations = related_rows(s, i)
     s.mode = m.mode
     s.book_trigger = m.trigger
     s.mini = .None
@@ -57,7 +59,7 @@ fn State.return_audio(mut s: State) {
 }
 
 fn State.player_navigation(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
-    let leaving = msg is .Shelf || msg is .ByAuthor
+    let leaving = msg is .Shelf || msg is .BrowseCredit
     if s.mini.is_some() && leaving && !(s.edit is .None) { return true }
     if s.mini.is_none() {
         let note = msg is .AddNote { token } && s.player.notice == token && s.player.saved.is_some() &&
