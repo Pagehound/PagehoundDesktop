@@ -82,6 +82,20 @@ try:
 finally:
     call("logout", {})
 
+# The two installations use one account with linked places.
+token = None
+session = call("session", {"username": "switchers", "password": "sample-local-127"})
+token = session["accessToken"]
+try:
+    copy = call("items/" + ebook["id"])
+    assert copy["mapId"] == job
+    if copy["follow"] != "together":
+        call("change", dict(kind="follow", id=str(uuid.uuid4()), item=copy["id"], mode="together",
+                            generation=copy["generation"], base=copy["followRevision"],
+                            otherGeneration=audio["generation"], pairRevision=copy["pairRevision"]))
+finally:
+    call("logout", {})
+
 token = None
 session = call("session", {"username": "finisher", "password": "sample-local-127"})
 token = session["accessToken"]

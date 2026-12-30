@@ -85,6 +85,8 @@ To retry a repaired copy, refresh the server library or add the updated local fi
 
 On Linux, run [tools/test-server](../tools/test-server) with the path to a built Pagehound server, or place the release build in the sibling Pagehound checkout. The script uses OpenSSL, Python 3, curl, FFmpeg and Bubblewrap. It creates a temporary loopback server with disposable accounts, 54 generated EPUBs, two multi-track MP3 books, an M4B and a matched ebook and recording. The test checks certificate and hostname rejection, pagination, artwork, token rotation, opening an EPUB, account style changes, sign-out and an empty library. It drops an accepted position receipt, restarts the session and checks a later rewind against a fresh snapshot. Both download and streaming grants exercise playback, seek, pause, resume, track transitions and completion on a silent sink. Only the isolated test process trusts the temporary certificate.
 
+The [two-client test](../client_tests.blood) signs in twice to one disposable account with separate local journals. It drops a successful reply, retries the same request after signing in again and checks the saved paragraph from the other client. A later edit gets its own request ID once the first save is confirmed. If someone else has moved ahead, **Use server** clears the pending edit and reloads the library. Opening the book restores the latest place. The same test checks a listening seek against a stale reading save, then switches the direction.
+
 The [range tests](../range_tests.blood) run against a separate [loopback fixture](../tools/range-fixture) with synthetic credentials. The player requests 256 KiB at a time and verifies the byte span, total length, entity tag and body size. A dropped connection gets one retry after a second. Pause cancels the retry. A rejected recording offers a library refresh. The server suite also expires a test access token after playback starts, checks that renewal keeps the same decoder and seeks across an MP3 track boundary in both directions. Linux runs both suites. The current decoder still needs the same network recovery checks on macOS and Windows.
 
 The [connected player](../stream.blood) saves after 12 seconds of playback and on pause, seek release, track change, completion and close. Changing speed preserves elapsed time. Closing during a drag saves the position before the drag. A server move invalidates the old decoder before another clock reading can replace the new position. [Playback tests](../stream_tests.blood) check server revisions while the decoder runs. [Recovery tests](../audio_sync_tests.blood) hold a seek receipt until after completion and replay, then check that the server can mark both editions finished before saving the new listening time.
@@ -101,7 +103,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Test two clients moving through one book, including lost receipts and edits made while a save is in flight. Recover interrupted uploads after quitting.
+1. Recover interrupted uploads after quitting.
 2. Add incremental library refresh, offline server media and management of downloaded data.
 3. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 

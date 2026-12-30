@@ -2,13 +2,10 @@ namespace pagehound_desktop
 
 // The filename is specific to one server incarnation and user. Store only
 // typed position data. Rebuild the destination from the authenticated session.
-priv fn journal_path(c: Connection) -> str needs { HTTPS } {
+priv fn journal_path(c: Connection, root: str) -> str {
     let .Some(account) = c.account else { return "" }
     let .Some(server) = c.server else { return "" }
-    let dir = Vec.filled<u8>(4096, 0)
-    let n = HTTPS.preferences(mut dir)
-    if n == 0 || n >= dir.len() { return "" }
-    let .Ok(root) = try dir[0..n].to_str() else { return "" }
+    if root.is_empty() { return "" }
     let key: Vec<str> = [c.origin.clone(), server.instance.clone(), "${server.generation}", account.userId.clone()]
     let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(key))))
     "${root}place-$digest.json"
@@ -105,7 +102,7 @@ fn State.prepare_places(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, st
     if !s.online() || !s.net.catalog_ready { return }
     let failed = "Couldn’t store your place on this device. Check disk space and close other Pagehound windows."
     if s.net.progress.path.is_empty() && s.net.progress.problem.is_empty() {
-        let path = journal_path(s.net)
+        let path = journal_path(s.net, if s.login.home.is_empty() { data_folder() } else { s.login.home.clone() })
         if path.is_empty() { s.net.progress.problem = failed; return }
         let .Some(text) = read_journal(path) else {
             s.net.progress.problem = "Can’t read the pending place file. Check its size and permissions in the Pagehound data folder."

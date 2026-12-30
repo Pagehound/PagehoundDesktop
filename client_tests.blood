@@ -1,0 +1,210 @@
+namespace pagehound_desktop
+
+// Two independent installations, one account. Only tools/test-server
+// supplies these folders, the scratch users and a trusted loopback server.
+priv fn login_client(mut s: State, username: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.net.username = username.clone()
+    s.net.password = "sample-local-127"
+    s.net.usage.now = wall_ms()
+    s.begin_login()
+    exchange(mut s)
+    assert s.online() && s.books.len() == 1 && !s.net.progress.path.is_empty()
+    assert s.net.progress.path.starts_with(s.login.home)
+}
+
+priv fn open_client(mut s: State, revision: u64, paragraph: u64) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    s.inspect_book(0, ui.Id.none())
+    assert s.account_event(.ReadBook, mut c)
+    exchange(mut s)
+    s.align_reader()
+    assert s.mode == .Read && s.panel == .None && s.reading_index() == .Some(0)
+    let b = s.books[0]
+    let .Some(j) = b.edition_index(b.ebook) else { assert false; return }
+    assert b.editions[j].revision() == revision && b.unmapped_paragraph == paragraph
+    assert s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+    if revision > 0 {
+        assert b.editions[j].place is .Some(p) && p.spine == .Some(0) && p.paragraph == paragraph
+    }
+}
+
+priv fn reload_client(mut s: State, revision: u64, paragraph: u64) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    if s.current.is_some() { assert s.account_event(.Shelf, mut c) }
+    s.net.reload = true
+    exchange(mut s)
+    open_client(mut s, revision, paragraph)
+}
+
+priv fn request_status(mut s: State, status: i32) -> str needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.pump(false)
+    assert s.net.job == .SavePlace && s.net.request != 0
+    let .Some(request) = s.request_for() else { assert false; return "" }
+    let .Some(saved) = read_journal(s.net.progress.path) else { assert false; return "" }
+    let .Ok(pending) = try std.json.decode<Pending>(saved) else { assert false; return "" }
+    assert !pending.request.id.is_empty() && pending.wire() == request.body
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == status
+    move request.body
+}
+
+priv fn accept_server(mut s: State, revision: u64, paragraph: u64) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    let path = s.net.progress.path.clone()
+    assert s.net.progress.conflict && !s.net.progress.changed && s.net.progress.pending.is_some()
+    assert !s.net.progress.stored.is_empty() && read_journal(path) == .Some(s.net.progress.stored.clone())
+    assert s.account_event(.UseServer, mut c)
+    exchange(mut s)
+    assert read_journal(path) == .Some("") && !s.net.progress.conflict && s.current.is_none()
+    open_client(mut s, revision, paragraph)
+}
+
+priv fn lose_reply(mut b: State, base: u64, later: bool) -> str needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    // Hold the client's reply after the server has committed, then drop it.
+    assert b.account_event(.ReadAt { paragraph: 2 }, mut c)
+    assert b.net.progress.pending is .Some(op) && op.request.base == base
+    let body = request_status(mut b, 200)
+    if later {
+        assert b.account_event(.ReadAt { paragraph: 1 }, mut c)
+        b.pump(false)
+        assert b.net.progress.pending is .Some(op) && op.later is .Some(next) && next.paragraph == 1
+    }
+    HTTPS.drop(b.net.request)
+    b.net.request = 0
+    b.receive(-1, [])
+    assert !b.net.progress.problem.is_empty() && !b.net.progress.conflict
+    move body
+}
+
+priv fn race_clients(mut a: State, mut b: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    login_client(mut a, "travelers")
+    login_client(mut b, "travelers")
+    assert a.net.progress.path != b.net.progress.path && a.net.tokens.accessToken != b.net.tokens.accessToken
+    open_client(mut a, 0, 0)
+    open_client(mut b, 0, 0)
+    assert a.account_event(.ReadAt { paragraph: 1 }, mut c)
+    exchange(mut a)
+    assert b.account_event(.ReadAt { paragraph: 2 }, mut c)
+    let _ = request_status(mut b, 409)
+    exchange(mut b)
+    accept_server(mut b, 1, 1)
+
+    for attempt in 0..3 {
+        let base = 1 + attempt * 2
+        let later = attempt == 1
+        let restart = attempt != 2
+        let body = lose_reply(mut b, base, later)
+        reload_client(mut a, base + 1, 2)
+        assert a.account_event(.ReadAt { paragraph: 3 }, mut c)
+        exchange(mut a)
+        assert a.books[0].editions[0].revision() == base + 2
+        if restart {
+            b.leave_account()
+            exchange(mut b)
+            login_client(mut b, "travelers")
+            assert b.net.progress.pending is .Some(p) && p.recovered && p.later.is_some() == later
+            assert b.books[0].editions[0].revision() == base + 2
+        }
+        assert b.account_event(.RetryPlace, mut c)
+        assert request_status(mut b, 200) == body
+        exchange(mut b)
+        if !restart {
+            assert b.books[0].editions[0].revision() == base + 1
+            assert b.account_event(.ReadAt { paragraph: 1 }, mut c)
+            let _ = request_status(mut b, 409)
+            exchange(mut b)
+        }
+        if later || !restart { accept_server(mut b, base + 2, 3) }
+        else {
+            assert read_journal(b.net.progress.path) == .Some("")
+            open_client(mut b, base + 2, 3)
+        }
+        reload_client(mut a, base + 2, 3)
+    }
+
+    // No intervening write this time. The successor must be issued exactly
+    // once using the receipt's base revision and its own request ID.
+    let body = lose_reply(mut b, 7, true)
+    let .Some(first) = b.net.progress.pending.clone() else { assert false; return }
+    b.leave_account()
+    exchange(mut b)
+    login_client(mut b, "travelers")
+    assert b.net.progress.pending is .Some(p) && p.recovered && p.later.is_some()
+    assert b.account_event(.RetryPlace, mut c)
+    assert request_status(mut b, 200) == body
+    b.pump(true)
+    assert b.net.progress.pending is .Some(next) && next.request.base == 8 && next.request.paragraph == 1 && next.request.id != first.request.id
+    let successor = request_status(mut b, 200)
+    assert successor != body
+    exchange(mut b)
+    assert b.net.progress.pending.is_none() && read_journal(b.net.progress.path) == .Some("")
+    reload_client(mut a, 9, 1)
+}
+
+priv fn race_formats(mut a: State, mut b: State) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert Media.available() != 0
+    a.decoder = true
+    b.decoder = true
+    login_client(mut a, "switchers")
+    login_client(mut b, "switchers")
+    open_client(mut b, 0, 0)
+    a.inspect_book(0, ui.Id.none())
+    assert a.account_event(.ListenBook, mut c)
+    exchange(mut a)
+    assert a.mode == .Listen && a.panel == .None
+    assert a.books[0].editions[0].follow == "together" && a.books[0].timing.points.len() == 11
+    assert a.stream_event(.Seek { frame: 12 * RATE }, mut c)
+    exchange(mut a)
+    assert a.books[0].has_tie() && a.books[0].unmapped_paragraph == 2
+    assert b.account_event(.ReadAt { paragraph: 1 }, mut c)
+    let _ = request_status(mut b, 409)
+    exchange(mut b)
+    accept_server(mut b, 1, 2)
+    assert b.books[0].has_tie() && b.books[0].frame == 12 * RATE
+    assert b.account_event(.ReadAt { paragraph: 1 }, mut c)
+    exchange(mut b)
+    assert b.net.progress.pending.is_none() && b.books[0].has_tie()
+    assert a.stream_event(.Seek { frame: 19 * RATE }, mut c)
+    let _ = request_status(mut a, 409)
+    exchange(mut a)
+    accept_server(mut a, 2, 1)
+    assert a.books[0].has_tie() && a.books[0].frame == b.books[0].frame && a.books[0].frame < 12 * RATE
+    for ed in a.books[0].editions { assert ed.revision() == 2 }
+}
+
+test "disposable Pagehound HTTPS server sync" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let sample = State { books: [] }
+        fake_login(mut sample)
+        assert journal_path(sample.net, "").is_empty()
+        let key = journal_path(sample.net, "a/")
+        assert key.starts_with("a/place-") && key != journal_path(sample.net, "b/")
+        sample.net.origin = "https://other.example.org"
+        assert journal_path(sample.net, "a/") != key
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let a = State { books: [], settings: .Account, login: LoginStore { home: "$root/a/" } }
+        let b = State { books: [], settings: .Account, login: LoginStore { home: "$root/b/" } }
+        defer HTTPS.drop(a.net.request)
+        defer HTTPS.drop(b.net.request)
+        a.net.origin = "https://localhost:$n"
+        b.net.origin = a.net.origin.clone()
+        race_clients(mut a, mut b)
+        a.leave_account()
+        b.leave_account()
+        exchange(mut a)
+        exchange(mut b)
+        a.folds = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        b.folds = a.folds.clone()
+        race_formats(mut a, mut b)
+        a.leave_account()
+        b.leave_account()
+        exchange(mut a)
+        exchange(mut b)
+    }
+}

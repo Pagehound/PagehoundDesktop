@@ -87,6 +87,8 @@ printf '%s\n' sample-local-127 | pagehound user-add decisions --library Match --
 pagehound library-add Empty "$dir/empty"
 pagehound library-add Sections "$dir/sections"
 printf '%s\n' sample-local-127 | pagehound user-add sections --library Sections --download
+printf '%s\n' sample-local-127 | pagehound user-add travelers --library Sections --download
+printf '%s\n' sample-local-127 | pagehound user-add switchers --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --download
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
 printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
@@ -105,6 +107,9 @@ export PAGEHOUND_TEST_PORT="$port"
 export BLOOD_NO_VERDICT_CACHE=1
 PAGEHOUND_TEST_REJECT=yes tools/blood-linux test -k 'disposable Pagehound HTTPS server'
 unset PAGEHOUND_TEST_REJECT
+mkdir "$dir/a" "$dir/b"
+export PAGEHOUND_TEST_CLIENTS="$dir"
 python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound HTTPS server' \
-    --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180'
+    --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180' \
+    --timeout='pagehound_desktop.disposable Pagehound HTTPS server sync=90'
