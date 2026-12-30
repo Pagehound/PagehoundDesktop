@@ -107,7 +107,9 @@ enum Msg {
     SectionGap { spine: u64 }
     Navigate { section: Section }
     Group { id: str }
-    SearchFocus { id: ui.Id }
+    FocusControl { id: ui.Id }
+    FormTab { reverse: bool }
+    RadioKey { group: Radio, target: ui.Id, value: str }
     Query { text: str }
     Filters
     Progress { value: Status }
@@ -207,6 +209,10 @@ struct State {
     return_point: Option<ReturnPoint> = .None
     book_trigger: ui.Id = ui.Id.none()
     shelf_focus: ShelfFocus = ShelfFocus {}
+    form: FormFocus = FormFocus {}
+    form_keyboard: bool = false
+    form_cursor: ui.Id = ui.Id.none()
+    form_size: ui.Size = ui.Size.new(0.0, 0.0)
     window_width: f32 = 1080.0
     editing_search: bool = false
     expanded: bool = false
@@ -310,8 +316,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .ClearNotice { token } => { if s.player.notice == token { s.player.saved = .None } }
         .Pick { kind, trigger } => {
             s.open_picker(kind, trigger)
-            let options = ui.key("window").child("look").child("center").child("sheet").child("options")
-            cmds.focus(options.child(if kind == .Style { s.appearance.mode.clone() } else { "split" }))
+            s.focus_picker(mut cmds)
         }
         .Settings { screen } => {
             if s.current.is_some() { return }
@@ -548,6 +553,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         while app.next(mut state, shell, draw, |mut s, move msg, mut cmds| {
             s.update_client(move msg, mut cmds)
         }) {
+            state.reveal_form(mut app)
             state.measure_reader(mut app)
             state.sync_login()
             state.sync_art()

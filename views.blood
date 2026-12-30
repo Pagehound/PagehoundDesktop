@@ -321,6 +321,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     if !(back is .Poll) { v.key(.Escape, ui.Mods {}, back) }
     v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        if s.preview.is_none() && !s.form_root().is_none() { form_tabs(mut v) }
         if !s.reading_page() { masthead(mut v, s, t, width) }
         if s.online() && !s.net.work.problem.is_empty() { work_notice(mut v, s, t) }
         if s.online() && !s.net.collections.problem.is_empty() { collection_notice(mut v, s.net.collections, t) }

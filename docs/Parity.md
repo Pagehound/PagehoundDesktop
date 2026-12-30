@@ -13,7 +13,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing, browse with a compact player | System controls |
 | Switching formats | Switch between Read, Listen and Read Along at the same passage when verified server timings cover the text | Check multiple clients changing the same place while both are open |
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
-| Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Keep offscreen choices reachable by keyboard in longer lists |
+| Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
 | Management and activity | Uploads, sharing, Activity and Read Along analysis | Edition matching, metadata and artwork edits, conversions, exports and administration |
 
@@ -59,7 +59,9 @@ The [library tests](../browse_tests.blood) exercise the catalog rules without a 
 
 ## Theme and Style
 
-The palette opens **Theme** and the half-filled circle opens **Style**. Both are also under **Settings → Appearance**. The [sample preferences](../fixtures/appearance.json) use the server’s IDs. An empty theme ID follows the server default. For the dark theme, `night: "same"` follows the light selection even when it changes, while `night: ""` independently follows the server default. The [appearance tests](../appearance_tests.blood) cover preview, keyboard navigation, playback and cancellation.
+The palette opens **Theme** and the half-filled circle opens **Style**. Both are also under **Settings → Appearance**. The [sample preferences](../fixtures/appearance.json) use the server’s IDs. An empty theme ID follows the server default. For the dark theme, `night: "same"` follows the light selection even when it changes, while `night: ""` independently follows the server default. The [appearance tests](../appearance_tests.blood) cover preview, playback and cancellation.
+
+**Tab** and **Shift+Tab** scroll through Settings and stay inside an open Theme or Style dialog. Arrow keys preview a choice. **Escape** cancels the preview and returns to the button that opened it. The [keyboard tests](../form_focus_tests.blood) cover 20 server themes, separate light and dark choices, resizing, switching formats and canceling account changes.
 
 **System** reads the Linux desktop portal through GIO (`libgio-2.0.so.0`), macOS appearance preferences or the Windows app color preference. It starts with light colors if the preference is unavailable. On Linux a portal timeout keeps the last known choice.
 
@@ -71,7 +73,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | --- | --- | --- |
 | `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, credential-store restore, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Offline server access |
 | `catalog`, `changes`, `covers`, `authors`, `portraits` | Full and incremental refresh, account and grant checks, authenticated artwork, search, filters and groups | Large-library scrolling and memory use |
-| `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Keyboard scrolling for longer server theme lists |
+| `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Verify native assistive technology on each platform |
 | `files` | Verify permitted downloads or request selected byte ranges, search and navigate by section | Loading one chapter at a time and inline images |
 | `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with the bundled decoder | Device controls and offline playback |
 | `maps`, `change` | Verify timing maps, follow the live clock, rejoin narration and move between formats with consent. Journal and retry saves, resolve competing times, return to an earlier place, finish, reset and undo | Offline changes |

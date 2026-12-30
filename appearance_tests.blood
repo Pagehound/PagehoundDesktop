@@ -165,7 +165,7 @@ test "Theme and Style stay named and reachable from the shelf and book" {
 }
 
 priv fn change_look(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Audio } {
-    on(mut s, move msg, mut cmds)
+    if s.form_input(move msg, mut cmds) is .Some(action) { on(mut s, move action, mut cmds) }
     move cmds
 }
 
@@ -180,6 +180,17 @@ test "a portal timeout retries once on startup and preserves a known preference"
     assert d.system_dark && !d.retry
     d.observe(0)
     assert !d.system_dark
+}
+
+priv fn settle_form(mut s: State, mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell) needs { Audio } {
+    for _ in 0..4 {
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let id = s.form_move(mut scene)
+        if id.is_none() && s.form.steps == 0 && s.form.target.is_none() { return }
+        if id.is_none() { scene.invalidate() }
+        else { scene.input_with(mut s, .Focus { id }, draw_book_window, change_look) }
+    }
+    assert false
 }
 
 test "pickers preview by keyboard, keep actions on screen and return focus on Escape" {
@@ -202,6 +213,7 @@ test "pickers preview by keyboard, keep actions on screen and return focus on Es
                 if name == "Style" {
                     assert scene.focused() == options.child("system")
                     scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, change_look)
+                    settle_form(mut s, mut scene, mut shell)
                     scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, change_look)
                     assert s.style_mode() == "light"
                 } else {
@@ -215,6 +227,7 @@ test "pickers preview by keyboard, keep actions on screen and return focus on Es
                 let tabs: u64 = if name == "Style" { 3 } else { 6 }
                 for _ in 0..tabs {
                     scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, change_look)
+                    settle_form(mut s, mut scene, mut shell)
                 }
                 scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, change_look)
                 let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)

@@ -56,7 +56,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 
 ## Native desktop verification
 
-- [ ] UX-01 · Keep focused controls visible when scrolling. Trap and restore modal focus.
+- [ ] UX-01 · [Keyboard tests](../form_focus_tests.blood) cover Settings, Reading and listening, Profile, and both appearance dialogs. Verified a previously skipped switch and 20 server themes in Linux at 320×480. Still cover other scroll views, radio groups and dialogs.
 - [ ] UX-02 · Cover Enter, Space and Escape on every action and avoid accidental quits.
 - [ ] UX-03 · Verify contrast, focus, reduced motion, long titles, scaling, copy and screen-reader output.
 - [ ] PLAT-01 · Support Linux, macOS and Windows media controls and audio output changes.

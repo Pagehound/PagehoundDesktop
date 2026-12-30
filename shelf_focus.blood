@@ -121,8 +121,8 @@ fn State.measure_shelf(mut s: State, mut app: ui.app.Runner<u8, Msg>, width: f32
     let moved = s.editing_search && old != next && (focus.is_none() || focus == old)
     s.editing_search = focus == next || moved
     if moved {
-        let _ = app.send(mut s, 1, .SearchFocus { id: next }, |mut _state, move msg, mut cmds| {
-            if msg is .SearchFocus { id } { cmds.focus(id) }
+        let _ = app.send(mut s, 1, .FocusControl { id: next }, |mut _state, move msg, mut cmds| {
+            if msg is .FocusControl { id } { cmds.focus(id) }
         })
     }
 }

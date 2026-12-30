@@ -136,11 +136,14 @@ fn State.edit_look(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if apply && p.kind == .Style { s.appearance.mode = p.mode.clone() }
             s.preview = .None
-            cmds.focus(p.trigger)
+            s.form_target(p.trigger, mut cmds)
             return
         }
         .Split => {
-            if p.kind == .Theme { p.night = if p.night == "same" { p.theme.clone() } else { "same" } }
+            if p.kind == .Theme {
+                p.night = if p.night == "same" { p.theme.clone() } else { "same" }
+                s.focus_picker(mut cmds)
+            }
         }
         .ChooseTheme { id, dark } => {
             if p.kind != .Theme || !s.appearance.offered(id) { return }

@@ -72,22 +72,30 @@ priv fn defaults_form(mut v: ui.View<Msg>, s: State, p: PersonalPage, t: Palette
         return
     }
     v.text("switching", "When switching formats", v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
-    let modes = ["ask", "together", "apart"]
+    let modes: Vec<str> = ["ask", "together", "apart"]
     let required: f32 = 10.0
     for mode in modes { required += action_width(mut v, follow_label(mode), .SwitchDefault { mode: mode.clone() }) }
     if width >= required {
         v.row("switch", segments(mut v, t)) { mut v =>
             v.describe_label("When switching formats")
-            for mode in modes { choice(mut v, t, follow_label(mode), .SwitchDefault { mode: mode.clone() }, d.follow == mode) }
+            let list = v.scope_id()
+            for i in 0..modes.len() {
+                let mode = modes[i]
+                choice(mut v, t, follow_label(mode), .SwitchDefault { mode: mode.clone() }, d.follow == mode)
+                radio_keys(mut v, .Follow, list, modes, i)
+            }
         }
     } else {
         v.col("switch", ui.Box { gap: 4.0 }) { mut v =>
             v.describe_label("When switching formats")
-            for mode in modes {
+            let list = v.scope_id()
+            for i in 0..modes.len() {
+                let mode = modes[i]
                 let selected = d.follow == mode
-                v.row(mode, option_row(mut v, t, selected, 12.0)) { mut v =>
+                v.row(follow_label(mode), option_row(mut v, t, selected, 12.0)) { mut v =>
                     activate(mut v, .SwitchDefault { mode: mode.clone() }, follow_label(mode))
                     v.describe_radio(selected)
+                    radio_keys(mut v, .Follow, list, modes, i)
                     v.text_box("mode", follow_label(mode), .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
                     v.decorative()
                     selected_mark(mut v, t, selected)

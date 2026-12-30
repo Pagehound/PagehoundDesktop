@@ -1,0 +1,215 @@
+namespace pagehound_desktop
+
+priv fn expect_in_view(scene: ui.Scene<Msg>, parent: ui.Id, id: ui.Id) {
+    assert scene.focused() == id && scene.control(id).is_some()
+    let .Some(view) = scene.rect_of(parent) else { assert false; return }
+    let .Some(row) = scene.rect_of(id) else { assert false; return }
+    assert row.y >= view.y - 0.1 && row.y + row.h <= view.y + view.h + 0.1
+}
+
+priv fn form_key(mut s: State, mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell, key: ui.KeyIn, reverse: bool = false)
+    needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    scene.input_with(mut s, .Key { key, mods: ui.Mods { shift: reverse } }, draw_book_window, test_reader_event)
+    settle_form(mut s, mut scene, mut shell)
+}
+
+test "a long account theme picker scrolls through all radios, wraps inside the sheet and restores the trigger" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 1080.0] {
+            let s = samples()?
+            s.settings = .Appearance
+            s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
+            let sample = s.appearance.themes[0].clone()
+            s.appearance.themes.clear()
+            for i in 0..20 {
+                s.appearance.themes.push(Theme { id: "server-$i", name: "Theme $i", light: sample.light.clone(), dark: sample.dark.clone() })
+            }
+            let scene = ui.Scene.new<Msg>(width, if width == 320.0 { 480.0 } else { 750.0 })
+            let shell = ui.FakeShell {}
+            let page = ui.key("window").child("page").child("settings").child("appearance")
+            let trigger = page.child("appearance").child("Theme")
+            let sheet = picker_sheet()
+            let options = sheet.child("options")
+            let choices = options.child("choices")
+            let list = choices.child("lists").child("main")
+            let cols: u64 = if width < 600.0 { 1 } else { 2 }
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Focus { id: trigger }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, options, options.child("split"))
+            for i in 0..22 {
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, choices, list.index(i))
+            }
+            assert scene.scroll_of(choices) > 0.0
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, choices, list.index(0))
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, choices, list.index(cols))
+            form_key(mut s, mut scene, mut shell, .Up)
+            form_key(mut s, mut scene, mut shell, .Left)
+            expect_in_view(scene, choices, list.index(21))
+            let changed: f32 = if width < 600.0 { 1080.0 } else { 320.0 }
+            scene.input_with(mut s, .Resize { width: changed, height: 480.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, choices, list.index(21))
+            assert s.appearance.theme == "" && s.preview is .Some(p) && p.theme == "server-19"
+            for _ in 0..2 { scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event) }
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.focused() == sheet.child("end").child("Apply theme")
+            form_key(mut s, mut scene, mut shell, .Tab)
+            assert scene.focused() == sheet.child("heading").child("close")
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.preview.is_none() && s.appearance.theme == "server-19"
+            expect_in_view(scene, page, trigger)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            assert scene.scroll_of(choices) == 0.0
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            assert scene.scroll_of(choices) == 0.0
+            form_key(mut s, mut scene, mut shell, .Escape)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert scene.scroll_of(choices) > 0.0
+            form_key(mut s, mut scene, mut shell, .Space)
+            for _ in 0..4 { form_key(mut s, mut scene, mut shell, .Tab, true) }
+            expect_in_view(scene, choices, choices.child("lists").child("night").index(21))
+            for height in [400.0f32, 480.0] {
+                scene.input_with(mut s, .Resize { width: 320.0, height }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                expect_in_view(scene, options, choices.child("lists").child("night").index(21))
+            }
+            form_key(mut s, mut scene, mut shell, .Down)
+            assert s.preview is .Some(split) && split.theme == "server-19" && split.night == ""
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, page, trigger)
+            assert s.appearance.night == "same"
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Up)
+            expect_in_view(scene, options, options.child("contrast"))
+            assert s.style_mode() == "contrast"
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.preview.is_none() && s.style_mode() == "system"
+            expect_in_view(scene, page, page.child("appearance").child("Style"))
+            scene.close()
+        }
+    }
+}
+
+test "keyboard reaches managed switches, cancels a discard and returns to the right Settings row" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 1080.0] {
+            let s = State { books: [] }
+            fake_login(mut s)
+            reply(mut s, 200, empty_page())
+            s.net.job = .Idle
+            s.net.request = 1
+            s.settings = .Defaults
+            s.net.personal.page = .Some(PersonalPage { saved: Defaults {}, managed: true, revision: "r" })
+            let scene = ui.Scene.new<Msg>(width, 480.0)
+            let shell = ui.FakeShell {}
+            let page = ui.key("window").child("page")
+            let root = page.child("personal").child("defaults")
+            let format = root.child("switch")
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Focus { id: root.child("back") }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, format.child(follow_label("ask")))
+            form_key(mut s, mut scene, mut shell, .Left)
+            expect_in_view(scene, root, format.child(follow_label("apart")))
+            assert s.net.personal.draft.follow == "apart"
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("toggles").child("finish"))
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.net.personal.draft.mark_read
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("Save changes"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("leave").child("Keep editing"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("back"))
+            assert s.net.personal.changed()
+            form_key(mut s, mut scene, mut shell, .Escape)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.settings == .Appearance && !s.net.personal.changed()
+            let settings = page.child("settings").child("appearance")
+            expect_in_view(scene, settings, settings.child("account").child("defaults"))
+            scene.close()
+        }
+    }
+}
+
+test "the other sessions confirmation starts on Cancel and restores Sign out" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [] }
+        fake_login(mut s)
+        reply(mut s, 200, empty_page())
+        s.net.job = .Idle
+        s.net.request = 1
+        s.settings = .Profile
+        s.net.personal.page = .Some(PersonalPage { saved: Defaults {}, managed: true, revision: "r",
+            sessions: "two", others: "2 other sessions", prompt: "Sign out on both devices?" })
+        let scene = ui.Scene.new<Msg>(320.0, 480.0)
+        let shell = ui.FakeShell {}
+        let account = ui.key("window").child("page").child("personal").child("account")
+        let trigger = account.child("sessions").child("others").child("Sign out")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        scene.input_with(mut s, .Focus { id: trigger }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.net.personal.confirming
+        expect_in_view(scene, account, account.child("sign-out").child("Cancel"))
+        for press in [ui.KeyIn.Enter, .Space] {
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            assert scene.focused() == account.child("sign-out").child("Sign out other sessions")
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: press }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.net.personal.task == .Idle
+            expect_in_view(scene, account, account.child("sign-out").child("Cancel"))
+        }
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert !s.net.personal.confirming && s.net.personal.task == .Idle
+        expect_in_view(scene, account, trigger)
+        scene.close()
+    }
+}
+
+test "appearance conflict review returns to the surviving picker link on Apply or Escape" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for apply in [false, true] {
+            let s = State { books: [] }
+            fake_login(mut s)
+            reply(mut s, 200, empty_page())
+            s.net.job = .Idle
+            s.net.request = 1
+            s.settings = .Appearance
+            s.net.conflict = true
+            s.net.look_supported = true
+            s.net.notice = "Appearance changed"
+            s.net.edit_kind = .Style
+            s.net.save = .Some(LookChange { revision: "one", mode: "contrast", theme: "paper", night: "same" })
+            let scene = ui.Scene.new<Msg>(320.0, 480.0)
+            let shell = ui.FakeShell {}
+            let page = ui.key("window").child("page")
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            scene.input_with(mut s, .Focus { id: page.child("notice").child("resolve").child("Review") }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            let list = picker_sheet().child("options")
+            expect_in_view(scene, list, list.child("contrast"))
+            if apply {
+                form_key(mut s, mut scene, mut shell, .Tab)
+                form_key(mut s, mut scene, mut shell, .Tab)
+                form_key(mut s, mut scene, mut shell, .Enter)
+            } else { form_key(mut s, mut scene, mut shell, .Escape) }
+            let root = page.child("settings").child("appearance")
+            expect_in_view(scene, root, root.child("appearance").child("Style"))
+            assert s.preview.is_none() && !s.net.conflict && s.net.save.is_some() == apply
+            scene.close()
+        }
+    }
+}

@@ -9,7 +9,7 @@ fn field_style(mut v: ui.View<Msg>, t: Palette) -> ui.FieldSpec {
 fn search_box(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let spec = field_style(mut v, t)
     v.row("search", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
-        let search = Msg.SearchFocus { id: v.scope_id().child("library-search") }
+        let search = Msg.FocusControl { id: v.scope_id().child("library-search") }
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, search.clone())
         v.key(.Char { ch: 'f' }, ui.Mods { ctrl: true }, search)
         v.field("library-search", "Search library", s.browser.query, spec, |move x| { .Query { text: move x } })

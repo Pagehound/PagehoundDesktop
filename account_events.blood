@@ -128,7 +128,7 @@ priv fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .Poll { return true }
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
-    if msg is .SearchFocus { id } { cmds.focus(id); return true }
+    if msg is .FocusControl { id } { cmds.focus(id); return true }
     if msg is .Quit { return false }
     if msg is .StopRestore {
         if s.net.restoring && s.net.job == .Catalog { s.restore_error("") }
@@ -231,9 +231,13 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if s.personal_event(msg) {
         let root = ui.key("window").child("page").child("personal")
         if msg is .AskRevoke && s.net.personal.confirming {
-            cmds.focus(root.child("account").child("sign-out").child("Cancel"))
+            s.form_target(root.child("account").child("sign-out").child("Cancel"), mut cmds)
+        } else if msg is .CancelRevoke {
+            s.form_target(root.child("account").child("sessions").child("others").child("Sign out"), mut cmds)
         } else if msg is .Settings && s.net.personal.leaving.is_some() {
-            cmds.focus(root.child("defaults").child("leave").child("Keep editing"))
+            s.form_target(root.child("defaults").child("leave").child("Keep editing"), mut cmds)
+        } else if msg is .LeaveDefaults { discard: false } {
+            s.form_target(root.child("defaults").child("back"), mut cmds)
         }
         return true
     }
@@ -282,8 +286,9 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
                 let a = s.appearance
                 let theme = if kind == .Theme && a.offered(draft.theme) { draft.theme.clone() } else { a.theme.clone() }
                 let night = if kind == .Theme && (draft.night == "same" || a.offered(draft.night)) { draft.night.clone() } else { a.night.clone() }
-                s.preview = .Some(Preview { kind, trigger: ui.Id.none(), theme, night,
+                s.preview = .Some(Preview { kind, trigger: s.review_trigger(kind), theme, night,
                     mode: if kind == .Style { draft.mode.clone() } else { a.mode.clone() } })
+                s.focus_picker(mut cmds)
             }
             s.net.notice = ""
             s.net.conflict = false
@@ -439,19 +444,23 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .FormTab || msg is .RadioKey {
+        let .Some(action) = s.form_input(move msg, mut cmds) else { return }
+        msg = move action
+    }
     // Confirm before dispatch can stop playback, clear drafts or close a session.
     if msg is .AskSignOut {
         if !s.online() || (s.settings != .Appearance && !s.net.transfer_logout()) { return }
         if s.unsynced() {
             s.net.confirm_logout = true
-            cmds.focus(s.net.logout_action("Cancel"))
+            s.form_target(s.net.logout_action("Cancel"), mut cmds)
             return
         }
         msg = .SignOut
     }
     if msg is .CancelSignOut {
         s.net.confirm_logout = false
-        cmds.focus(s.net.logout_action("Sign out"))
+        s.form_target(s.net.logout_action("Sign out"), mut cmds)
         return
     }
     if msg is .Settings { .. } { s.net.confirm_logout = false }
@@ -529,7 +538,18 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.player.drag.is_none() && s.player.speed_menu.is_none()
     let prior = s.options
     let loading_login = !s.online() && s.net.loading()
+    let before = s.settings
     s.dispatch(move msg, mut cmds)
+    if before != s.settings {
+        s.form = FormFocus {}
+        if s.settings == .Defaults || s.settings == .Profile {
+            let body = if s.settings == .Profile { "account" } else { "defaults" }
+            s.form_target(ui.key("window").child("page").child("personal").child(body).child("back"), mut cmds)
+        } else if s.settings == .Appearance && (before == .Defaults || before == .Profile) {
+            let row = if before == .Profile { "profile" } else { "defaults" }
+            s.form_target(ui.key("window").child("page").child("settings").child("appearance").child("account").child(row), mut cmds)
+        }
+    }
     if loading_login && !s.online() && !s.net.loading() && s.settings == .Account {
         if s.net.walk.paused || s.net.invalid != .None { cmds.focus(login_target(s.net.invalid)) }
     }

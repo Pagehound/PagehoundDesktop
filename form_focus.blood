@@ -1,0 +1,205 @@
+namespace pagehound_desktop
+
+// The default Tab order in ui 0.0.26 omits controls outside the scroll clip.
+// Keep movement scoped to forms without text fields and the active picker.
+@derive(Copy)
+struct FormFocus {
+    target: ui.Id = ui.Id.none()
+    steps: i32 = 0
+    attempts: u32 = 0
+    show_theme: bool = false
+}
+
+fn picker_sheet() -> ui.Id { ui.key("window").child("look").child("center").child("sheet") }
+
+fn State.form_root(s: State) -> ui.Id {
+    if s.preview.is_some() { return picker_sheet() }
+    if s.current.is_none() && s.net.transfer.stage == .Closed &&
+        (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
+        return ui.key("window").child("page")
+    }
+    ui.Id.none()
+}
+
+// Reviewing replaces the conflict notice, so it cannot take focus back.
+fn State.review_trigger(s: State, kind: Picker) -> ui.Id {
+    let page = ui.key("window").child("page")
+    let name = picker_title(kind)
+    if s.settings == .Appearance { return page.child("settings").child("appearance").child("appearance").child(name) }
+    if s.reading_page() {
+        if s.reader_controls { return reading_body().child("tools").child(name) }
+        return reading_body().child("sections").child("controls")
+    }
+    page.child("masthead").child(if s.settings == .Closed { name } else { "Library" })
+}
+
+fn form_tabs(mut v: ui.View<Msg>) {
+    v.key(.Tab, ui.Mods {}, .FormTab { reverse: false })
+    v.key(.Tab, ui.Mods { shift: true }, .FormTab { reverse: true })
+}
+
+fn State.form_target(mut s: State, target: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(target)
+    s.form = if s.form_root().is_none() { FormFocus {} } else { FormFocus { target } }
+}
+
+fn State.focus_picker(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.preview is .Some(p) {
+        s.form_target(picker_sheet().child("options").child(if p.kind == .Theme { "split" } else { p.mode.clone() }), mut cmds)
+        s.form.show_theme = p.kind == .Theme
+    }
+}
+
+// Bind the arrows to the individual radio, so other controls keep normal
+// scrolling. In a grid, vertical movement stays in the current column.
+@derive(Copy, Eq)
+enum Radio { Theme, Night, Style, Follow }
+
+fn radio_keys(mut v: ui.View<Msg>, group: Radio, root: ui.Id, items: Vec<str>, i: u64, cols: u64 = 1) {
+    let n = items.len()
+    let first = i % cols
+    let last = first + (n - 1 - first) / cols * cols
+    for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+        let j = match key {
+            .Up => if i < cols { last } else { i - cols }
+            .Down => if i + cols >= n { first } else { i + cols }
+            .Left => if i == 0 { n - 1 } else { i - 1 }
+            _ => (i + 1) % n
+        }
+        let target = match group {
+            .Theme | .Night => root.index(j)
+            .Style => root.child(items[j])
+            .Follow => root.child(follow_label(items[j]))
+        }
+        v.on_key(key, ui.Mods {}, .RadioKey { group, target, value: items[j].clone() })
+    }
+}
+
+fn State.form_input(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Msg> {
+    if msg is .FormTab { reverse } {
+        // Native events can share a turn. Disarm the previous button now so
+        // a queued Enter cannot press it while the new row scrolls into view.
+        if s.form_root().is_none() { return .None }
+        if s.form.target.is_none() { s.form.target = s.form_cursor }
+        s.form.steps += if reverse { -1 } else { 1 }
+        s.form.show_theme = false
+        cmds.focus(ui.Id.none())
+        return .None
+    }
+    if msg is .RadioKey { group, target, value } {
+        s.form_target(target, mut cmds)
+        return .Some(match group {
+            .Style => .ChooseStyle { mode: value.clone() }
+            .Follow => .SwitchDefault { mode: value.clone() }
+            .Theme | .Night => .ChooseTheme { id: value.clone(), dark: group == .Night }
+        })
+    }
+    .Some(move msg)
+}
+
+priv fn form_order(scene: ui.Scene<Msg>, root: ui.Id) -> Vec<ui.Id> {
+    let d = scene.slab.v.decl
+    let .Some(start) = d.find(root) else { return [] }
+    let ids: Vec<ui.Id> = []
+    for i in start.to_u64()+1..d.end[start.to_u64()].to_u64() {
+        if d.msg[i].is_none() { continue }
+        let id = d.id[i]
+        if scene.authority.right(id.bits) is .Some(r) && r.enabled { ids.push(id) }
+    }
+    move ids
+}
+
+priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(tile) = scene.rect_of(id) else { return false }
+    let .Some(index) = scene.slab.v.decl.find(id) else { return false }
+    let parent = scene.slab.v.decl.parent[index.to_u64()]
+    while parent != ui.NO_NODE {
+        let outer = scene.slab.v.decl.id[parent.to_u64()]
+        if scene.scroll_range_of(outer) is .Some(range) && scene.rect_of(outer) is .Some(view) {
+            let inset: f32 = if tile.h + 16.0 <= view.h { 8.0 } else { 0.0 }
+            let dy = if tile.y < view.y + inset || tile.h >= view.h { tile.y - view.y - inset }
+                else if tile.y + tile.h > view.y + view.h - inset { tile.y + tile.h - view.y - view.h + inset }
+                else { 0.0 }
+            return dy != 0.0 && scene.eph.scroll_by(outer, dy, range.most, scene.now_ns)
+        }
+        parent = scene.slab.v.decl.parent[parent.to_u64()]
+    }
+    false
+}
+
+fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
+    if scene.rect_of(ui.key("window")) is .Some(window) &&
+        (window.w != s.form_size.w || window.h != s.form_size.h) {
+        s.form_size = ui.Size.new(window.w, window.h)
+        if s.form.steps == 0 && s.form.target.is_none() {
+            // Reparenting a control across a breakpoint can clear native
+            // focus even when its ID survives. Never chase a mouse click.
+            if scene.focus_visible() { s.form.target = scene.focused() }
+            else if scene.focused().is_none() && s.form_keyboard { s.form.target = s.form_cursor }
+        }
+    }
+    if s.form.steps == 0 && s.form.target.is_none() {
+        s.form_cursor = scene.focused()
+        s.form_keyboard = scene.focus_visible()
+        return ui.Id.none()
+    }
+    let request = s.form
+    s.form = FormFocus {}
+    let root = s.form_root()
+    if root.is_none() { return ui.Id.none() }
+    let order = form_order(scene, root)
+    let target = if request.target.is_none() { scene.focused() } else { request.target }
+    let n = order.len().to_i32()
+    let current = for i in 0..order.len() {
+        if order[i] == target { break i.to_i32() }
+    } else { -1 }
+    if n == 0 || (current < 0 && request.steps == 0 && !request.target.is_none()) {
+        // Opening or closing a sheet can precede its first presentation.
+        if request.attempts == 0 { s.form = request; s.form.attempts = 1 }
+        return ui.Id.none()
+    }
+    if request.steps != 0 {
+        let start = if current < 0 && request.steps < 0 { 0 } else { current }
+        target = order[((start + request.steps % n + n) % n).to_u64()]
+    }
+    let reveal = target
+    let options = picker_sheet().child("options")
+    // A canceled preview can leave the choices scrolled far from the saved
+    // theme. When focus returns to the pinned switch, show the selected row.
+    s.form_cursor = target
+    s.form_keyboard = true
+    if request.show_theme && target == options.child("split") && s.preview is .Some(p) &&
+        scene.scroll_range_of(options.child("choices")).is_some() {
+        let ids = s.appearance.theme_ids()
+        for i in 0..ids.len() {
+            if ids[i] == p.theme { reveal = options.child("choices").child("lists").child("main").index(i); break }
+        }
+    }
+    if request.attempts < 2 && reveal_control(mut scene, reveal) {
+        s.form = FormFocus { target, attempts: request.attempts + 1 }
+        return ui.Id.none()
+    }
+    if target != scene.focused() && scene.control(target).is_some() { target } else { ui.Id.none() }
+}
+
+fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
+    if s.form_root().is_none() { s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
+    let .Some(ix) = app.find_slot(1) else { return }
+    let .Some(slot) = app.take_slot(ix) else { return }
+    let id = s.form_move(mut slot.session.scene)
+    let pending = !s.form.target.is_none() || s.form.steps != 0
+    let before = slot.session.scene.focused()
+    if pending { slot.session.invalidate() }
+    app.restore_slot(ix, move slot)
+    // Move focus off the old button before the next key is routed. Blood
+    // holds an offscreen focus request until the scroll is presented.
+    if pending {
+        app.wake_now()
+        id = s.form.target
+    }
+    if !id.is_none() && before != id {
+        let _ = app.send(mut s, 1, .FocusControl { id }, |mut _state, move msg, mut cmds| {
+            if msg is .FocusControl { id } { cmds.focus(id) }
+        })
+    }
+}
