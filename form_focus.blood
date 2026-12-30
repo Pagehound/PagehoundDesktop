@@ -17,7 +17,7 @@ fn State.form_root(s: State) -> ui.Id {
     if s.net.transfer.stage != .Closed || !(s.edit is .None) { return ui.Id.none() }
     if s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
-    if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || (s.current.is_none() && s.browser.filters))) ||
+    if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.current.is_none())) ||
         (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {
         return ui.key("window").child("page")
     }

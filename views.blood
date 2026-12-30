@@ -78,7 +78,7 @@ struct ButtonSize {
 }
 
 priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
-    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order
+    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let compact = (width < 460.0 && (msg is .ReadAt || msg is .SectionGap || msg is .FinishText)) || (width < 500.0 && (msg is .Navigate || msg is .ManageEdition || filter)) ||
         (width < 360.0 && (msg is .Show || msg is .OpenText || msg is .Shelf || msg is .Settings))
     let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
@@ -104,7 +104,7 @@ fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
 priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
     selection: Option<bool> = .None, words: bool = true) {
     let selected = selection ?? false
-    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order
+    let filter = msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let dims = button_size(v.width(), msg)
     if msg is .PreviewAction { dims.pad = 0.0 }
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }

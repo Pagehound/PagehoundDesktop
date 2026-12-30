@@ -38,7 +38,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] BROWSE-04 · [Jacket checks](../jacket_tests.blood) cover tall, square and wide images. The library uses a monogram when artwork is missing.
 - [x] BROWSE-05 · [Search and return tests](../search_tests.blood) cover Unicode matching, scoped results, counts before paging, scroll and keyboard focus after Back and delayed saves.
 - [x] CAT-02 · [Refresh](../catalog_changes.blood) applies changes and removals together and reloads expired snapshots. [Loopback tests](../scope_tests.blood) retained the whole shelf until all 54 changes arrived. [Analysis checks](../analysis_tests.blood) refresh both editions without resetting the full or compact player.
-- [ ] CAT-03 · Verify smooth scrolling and memory bounds beyond the current page and catalog limits.
+- [x] CAT-03 · [Large-library tests](../large_library_tests.blood) cover 12, 24 and 48 books per page, Back, prefetch and texture limits. Linux checks used a 622-book HTTPS library and a separate 50,000-edition synthetic catalog.
 
 ## Account and library tools
 

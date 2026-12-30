@@ -39,7 +39,7 @@ fn Connection.clear_faces(mut c: Connection) {
 }
 
 fn State.picture_path(s: State, target: Picture) -> str {
-    if target is .Jacket { index } && index < s.books.len() && s.net.visible.contains(index) {
+    if target is .Jacket { index } && index < s.books.len() && (s.net.visible.contains(index) || s.net.ahead.contains(index)) {
         return s.shelf_path(index)
     }
     if target is .Companion { index, item } && s.current == .Some(index) && s.online() &&
@@ -53,9 +53,9 @@ fn State.picture_path(s: State, target: Picture) -> str {
     ""
 }
 
-fn State.queue_jacket(mut s: State, index: u64) {
-    if index >= s.books.len() || s.net.visible.contains(index) { return }
-    s.net.visible.push(index)
+fn State.queue_jacket(mut s: State, index: u64, ahead: bool = false) {
+    if index >= s.books.len() || s.net.visible.contains(index) || s.net.ahead.contains(index) { return }
+    if ahead { s.net.ahead.push(index) } else { s.net.visible.push(index) }
     let missing = if s.projected_jacket(index) { s.net.shelf[index].cover.is_none() } else { s.books[index].cover.is_none() }
     if !s.online() {
         if missing && s.books[index].source is .Some(f) && f.picture { s.net.lookup.push(.Jacket { index }) }
@@ -123,8 +123,10 @@ fn State.queue_covers(mut s: State) {
 }
 
 fn State.queue_portrait(mut s: State, id: str) {
+    if id.is_empty() || s.net.faces_on_page.contains(id) { return }
+    s.net.faces_on_page.push(id.clone())
     let path = "/v1/portraits/$id"
-    if !id.is_empty() && (s.net.face(id).is_none() || s.net.stale.contains(path)) && !s.net.absent.contains(path) {
+    if (s.net.face(id).is_none() || s.net.stale.contains(path)) && !s.net.absent.contains(path) {
         s.net.covers.push(.Portrait { id: id.clone() })
     }
 }
@@ -132,6 +134,8 @@ fn State.queue_portrait(mut s: State, id: str) {
 priv fn State.request_covers(mut s: State) {
     s.invalidate_cover()
     s.select_author()
+    let upcoming: Vec<u64> = []
+    let portraits: Vec<str> = []
     if (!s.online() && !s.local.loaded) || s.settings != .Closed { return }
     if s.current is .Some(i) {
         s.queue_jacket(i)
@@ -154,8 +158,9 @@ priv fn State.request_covers(mut s: State) {
     } else {
         let person = s.net.author.photo.clone()
         if !person.is_empty() { s.queue_portrait(person) }
-        let groups = directory(s)
-        let rows = s.rows_for(groups)
+        let index = s.shelf_index()
+        let groups = index.groups
+        let rows = index.rows
         if s.browser.directory_view() {
             let (first, last) = s.page_bounds(rows.len())
             s.browser.offset = first
@@ -171,20 +176,30 @@ priv fn State.request_covers(mut s: State) {
                     stacks.push(move members)
                 }
             }
+            if s.browser.section == .Authors {
+                for j in last..std.num.min(last + 4, rows.len()) { portraits.push(groups[rows[j]].portrait.clone()) }
+            }
             // One jacket per row before filling out the rest of the stacks.
             // Three per row * 24 rows fits the entire page in the texture cache.
             for column in 0..3 {
                 for stack in stacks { if column < stack.len() { s.queue_jacket(stack[column]) } }
             }
         } else if !rows.is_empty() {
-            let matches = sorted_books(s, groups[rows[0]])
+            let matches = index.matches
             s.locate_return(matches)
             let (first, last) = s.page_bounds(matches.len())
             s.browser.offset = first
             for j in first..last { s.queue_jacket(matches[j]) }
+            for j in last..std.num.min(last + 4, matches.len()) { upcoming.push(matches[j]) }
         } else { s.locate_return([]) }
+        s.net.results = .Some(move index)
     }
     if s.mini.is_some() && !s.projecting() && s.audio_index() is .Some(owner) { s.queue_jacket(owner) }
+    // Directory fans can fill the entire cache. Only book pages and author
+    // lists look ahead, after the current page and any mini player.
+    for j in upcoming { s.queue_jacket(j, true) }
+    for id in portraits { s.queue_portrait(id) }
+    if !s.online() { s.net.lookup.reverse() }
     s.net.covers.reverse()
     if !s.artwork.root.is_empty() && !s.projecting() && s.net.account is .Some(a) && a.download {
         s.net.lookup = std.mem.take(mut s.net.covers)
@@ -246,13 +261,8 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
             if f.id == id { window.release_image(f.texture); f.texture = texture; return }
         }
         if s.net.portraits.len() >= 48 {
-            let groups = directory(s)
-            let rows = s.rows_for(groups)
-            let (first, last) = s.page_bounds(rows.len())
-            let keep = std.Set.new<str>()
-            for i in first..last { let _ = keep.insert(groups[rows[i]].portrait.clone()) }
             for i in 0..s.net.portraits.len() {
-                if keep.contains(s.net.portraits[i].id) { continue }
+                if s.net.faces_on_page.contains(s.net.portraits[i].id) { continue }
                 window.release_image(s.net.portraits[i].texture)
                 if (try s.net.portraits.remove(i)) is .Err { return }
                 break
@@ -270,8 +280,10 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
         return
     }
     let .Jacket { index } = target else { return }
+    let keep = s.net.visible.clone()
+    for j in s.net.ahead { keep.push(j) }
     if s.projected_jacket(index) {
-        install_jacket(mut s.fans, mut s.net.shelf, s.net.visible, index, small, mut window)
+        install_jacket(mut s.fans, mut s.net.shelf, keep, index, small, mut window)
     } else {
         // Details opened from a projected shelf need at most one unscoped
         // jacket. Keep the underlying page warm without a second full cache.
@@ -283,9 +295,11 @@ fn State.show_picture(mut s: State, target: Picture, small: image.Image, mut win
                 }
             }
         }
-        install_jacket(mut s.fans, mut s.books, s.net.visible, index, small, mut window)
+        install_jacket(mut s.fans, mut s.books, keep, index, small, mut window)
     }
 }
+
+const JACKET_LIMIT: u64 = 3 * PAGE_SIZE + 1
 
 priv fn install_jacket(mut fans: Fans, mut books: Vec<Book>, visible: Vec<u64>, index: u64, small: image.Image, mut window: ui.Window) needs { ui.WindowHost } {
     if index >= books.len() || !visible.contains(index) { return }
@@ -296,7 +310,7 @@ priv fn install_jacket(mut fans: Fans, mut books: Vec<Book>, visible: Vec<u64>, 
             if books[i].cover.is_none() { continue }
             count += 1
         }
-        if count >= 3 * PAGE_SIZE + 1 {
+        if count >= JACKET_LIMIT {
             let .Some(i) = evict_candidate(visible, books) else { return }
             fans.release(books[i].cover, mut window)
             books[i].cover = ui.ImageId.none()

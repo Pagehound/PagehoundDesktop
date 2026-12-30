@@ -119,12 +119,12 @@ test "unsupported changes, orphaned links and oversized merges can only fall bac
         before_changes(mut s)
         if kind == "missing" || kind == "method" { reply(mut s, if kind == "missing" { 404 } else { 405 }) }
         if kind == "bytes" || kind == "pages" {
-            if kind == "bytes" { s.net.bytes = 33554432 }
-            else { for _ in 0..512 { s.net.pages.push(Catalog { items: [] }) } }
+            if kind == "bytes" { s.net.bytes = CATALOG_BYTES }
+            else { for _ in 0..CATALOG_PAGES { s.net.pages.push(Catalog { items: [] }) } }
             reply(mut s, 200, change_page([], []))
         }
         if kind == "size" {
-            s.net.baseline.sizes.insert("b", 33554432)
+            s.net.baseline.sizes.insert("b", CATALOG_BYTES)
             reply(mut s, 200, change_page([], []))
         }
         if kind == "orphan" {
@@ -146,10 +146,10 @@ test "unsupported changes, orphaned links and oversized merges can only fall bac
 test "a change walk exceeding the budget gets only one full walk with the same limits" {
     let s = State { books: [] }
     before_changes(mut s)
-    s.net.bytes = 33554432
+    s.net.bytes = CATALOG_BYTES
     reply(mut s, 200, change_page([], []))
     assert !s.net.walk.changes && s.net.job == .Catalog && s.net.bytes == 0
-    s.net.bytes = 33554432
+    s.net.bytes = CATALOG_BYTES
     reply(mut s, 200, change_page([], []))
     assert s.net.job == .Idle && s.net.notice.contains("catalog limit") && s.books.len() == 3
 }

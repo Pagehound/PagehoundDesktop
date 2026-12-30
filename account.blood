@@ -145,7 +145,10 @@ struct Connection {
     stale: std.Set<str> = std.Set.new<str>()
     absent: std.Set<str> = std.Set.new<str>()
     remove_art: Vec<str> = []
+    results: Option<ShelfIndex> = .None
     visible: Vec<u64> = []
+    ahead: Vec<u64> = []
+    faces_on_page: Vec<str> = []
     image: Vec<u8> = []
     target: Picture = .None
     release: Vec<ui.ImageId> = []
@@ -296,7 +299,10 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.jump = .None
     s.net.from_book = false
     s.net.covers.clear()
+    s.net.results = .None
     s.net.visible.clear()
+    s.net.ahead.clear()
+    s.net.faces_on_page.clear()
     s.net.save = .None
     s.net.conflict = false
     s.net.load_book = false
@@ -376,7 +382,6 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.artwork.purge = false
     s.settings = back
     s.net.notice = ""
-    s.net.discard_pages()
     s.net.restarted = false
     s.net.walk = CatalogWalk {}
     s.net.get_reading = true

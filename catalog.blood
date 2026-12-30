@@ -200,9 +200,15 @@ fn snapshot(pages: Vec<Catalog>) -> Option<Catalog> {
     .Some(move result)
 }
 
+// The wire page size is independent of the number of books on screen.
+const CATALOG_PAGES: u64 = 1000
+const CATALOG_BATCH: u64 = 50
+const CATALOG_ITEMS: u64 = CATALOG_PAGES * CATALOG_BATCH
+const CATALOG_BYTES: u64 = 96 * 1024 * 1024
+
 // Validate a complete walk before mixing it with any prior editions.
 fn catalog_pages(pages: Vec<Catalog>, changes: bool) -> Option<Catalog> {
-    if pages.is_empty() { return .None }
+    if pages.is_empty() || pages.len() > CATALOG_PAGES { return .None }
     let first = pages[0]
     if first.product != "Pagehound" || first.version != 1 || first.instance.is_empty() ||
         first.generation == 0 || first.userId.is_empty() || first.snapshot.is_empty() ||
@@ -233,7 +239,7 @@ fn catalog_pages(pages: Vec<Catalog>, changes: bool) -> Option<Catalog> {
             page.privateLibrariesV1 != first.privateLibrariesV1 || page.progressActionsV1 != first.progressActionsV1 ||
             page.bookmarkNotes != first.bookmarkNotes || page.tools != first.tools ||
             page.nativeManage != first.nativeManage || (!changes && !page.removed.is_empty()) ||
-            page.items.len() + page.removed.len() > 50 ||
+            page.items.len() + page.removed.len() > CATALOG_BATCH ||
             page.download != first.download || page.libraries != first.libraries ||
             (i > 0 && page.collections.is_some()) ||
             page.cursor.is_some() != (i + 1 < pages.len()) { return .None }

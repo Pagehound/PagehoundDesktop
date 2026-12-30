@@ -332,7 +332,7 @@ fn State.authenticated(mut s: State, data: str) {
 
 fn State.accept_page(mut s: State, data: str) {
     let invalid = "Couldn’t verify the complete library. Try again."
-    if s.net.pages.len() >= 512 || data.len() + s.net.bytes > 33554432 {
+    if s.net.pages.len() >= CATALOG_PAGES || data.len() + s.net.bytes > CATALOG_BYTES {
         // A replacement can cost both a deletion and an addition. The
         // current shelf can still fit even when the change log does not.
         if s.net.walk.changes { s.full_refresh() }
@@ -367,7 +367,7 @@ fn State.accept_page(mut s: State, data: str) {
     for ed in page.items {
         if !ed.catalog_tracks() { s.network_error(invalid); return }
     }
-    if page.snapshot.is_empty() || page.snapshot.len() > 2048 || page.items.len() + page.removed.len() > 50 ||
+    if page.snapshot.is_empty() || page.snapshot.len() > 2048 || page.items.len() + page.removed.len() > CATALOG_BATCH ||
         (!s.net.walk.changes && !page.removed.is_empty()) ||
         page.collections.is_some() != s.net.pages.is_empty() ||
         (!s.net.pages.is_empty() && page.snapshot != s.net.pages[0].snapshot) {

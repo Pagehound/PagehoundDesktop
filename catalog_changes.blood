@@ -42,7 +42,7 @@ fn Connection.include_unchanged(mut c: Connection, mut result: Catalog) -> bool 
         if removed.contains(ed.id) || c.staged_sizes.lookup(ed.id).is_some() { continue }
         let .Some(size) = c.baseline.sizes.lookup(ed.id) else { return false }
         bytes += size + 1
-        if bytes > 33554432 || result.items.len() >= 25600 { return false }
+        if bytes > CATALOG_BYTES || result.items.len() >= CATALOG_ITEMS { return false }
         c.staged_sizes.insert(ed.id.clone(), size)
         result.items.push(ed.clone())
     }
@@ -64,6 +64,10 @@ fn State.finish_catalog(mut s: State, move grants: Account, invalid: str) {
         }
     }
     let sizes = std.mem.replace(mut s.net.staged_sizes, Map.new<str, u64>())
+    // All validation is complete. Release staging and the prior wire snapshot
+    // before building books and their search indices from the new snapshot.
+    s.net.discard_pages()
+    s.net.baseline = CatalogBase {}
     s.net.account = .Some(move grants)
     s.publish(full)
     s.net.baseline = CatalogBase { token: move full.snapshot, items: move full.items, sizes }

@@ -16,7 +16,7 @@ fn book_columns(width: f32) -> u64 {
 }
 
 fn Browser.results_key(b: Browser) -> str {
-    if b.filters { "filters" } else { "books-${section_name(b.section)}-${b.group}-${b.offset}" }
+    if b.filters { "filters" } else { "books-${section_name(b.section)}-${b.group}-${b.page_size()}-${b.offset}" }
 }
 
 fn Browser.scroller(b: Browser) -> ui.Id {
@@ -28,6 +28,15 @@ fn State.book_key(s: State, i: u64, position: u64) -> ui.Id {
     if s.browser.rows { return grid.index(i) }
     let cols = book_columns(s.window_width - 2.0 * page_margin(s.window_width))
     grid.index(position / cols).index(i)
+}
+
+fn State.open_shelf_page(mut s: State, offset: u64, mut cmds: ui.Cmds<Msg>) {
+    if offset % s.browser.page_size() != 0 { return }
+    s.browser.offset = offset
+    s.queue_covers()
+    if s.form_keyboard && showing_books(s.browser) && !s.net.visible.is_empty() {
+        s.form_target(s.book_key(s.net.visible[0], 0), mut cmds)
+    }
 }
 
 fn State.locate_return(mut s: State, matches: Vec<u64>) {
@@ -42,7 +51,8 @@ fn State.locate_return(mut s: State, matches: Vec<u64>) {
         let pos = for j in 0..matches.len() {
             if s.books[matches[j]].is_member(s.shelf_focus.item) { break j }
         } else { std.num.min(s.shelf_focus.position, matches.len() - 1) }
-        s.browser.offset = pos / PAGE_SIZE * PAGE_SIZE
+        let size = s.browser.page_size()
+        s.browser.offset = pos / size * size
         if s.shelf_focus.position != pos { s.shelf_focus.reveal = true }
         s.shelf_focus.position = pos
         s.shelf_focus.item = s.books[matches[pos]].id()

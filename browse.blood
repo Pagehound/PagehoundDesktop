@@ -16,6 +16,7 @@ struct GenreKey { id: str, name: str }
 struct Browser {
     scope: str = ""
     offset: u64 = 0
+    per_page: u64 = PAGE_SIZE
     directory_offset: u64 = 0
     opened_position: u64 = 0
     section: Section = .Books
@@ -162,6 +163,26 @@ fn include(mut groups: Vec<Group>, mut ids: Map<str, u64>, id: str, name: str, i
     if n == 0 || groups[i].members[n - 1] != index { groups[i].members.push(index) }
 }
 
+// Filtering and sorting are shared by navigation, drawing and artwork.
+// Drop this index together with the picture queue when the source changes.
+struct ShelfIndex {
+    groups: Vec<Group> = []
+    rows: Vec<u64> = []
+    matches: Vec<u64> = []
+}
+
+fn State.shelf_index(s: State) -> ShelfIndex {
+    let groups = directory(s)
+    let rows = s.rows_for(groups)
+    if !s.browser.group.is_empty() && rows.is_empty() &&
+        s.group_heading(s.browser.group) is .Some(heading) {
+        rows.push(groups.len())
+        groups.push(heading.clone())
+    }
+    let matches = if !s.browser.directory_view() && !rows.is_empty() { sorted_books(s, groups[rows[0]]) } else { [] }
+    ShelfIndex { groups: move groups, rows: move rows, matches: move matches }
+}
+
 // Indices always address the original shelf, never the order on screen.
 fn directory(s: State) -> Vec<Group> {
     if s.projecting() { return groups_for(s, s.net.shelf, s.browser, s.filter) }
@@ -274,6 +295,10 @@ fn sorted_for(browser: Browser, g: Group, books: Vec<Book>) -> Vec<u64> {
 
 fn Browser.directory_view(b: Browser) -> bool { b.section != .Home && b.section != .Books && b.group.is_empty() }
 
+fn Browser.page_size(b: Browser) -> u64 {
+    if b.directory_view() { PAGE_SIZE } else { b.per_page }
+}
+
 // Count the same rows for rendering, paging and requesting their pictures.
 fn State.rows_for(s: State, groups: Vec<Group>) -> Vec<u64> {
     let rows: Vec<u64> = []
@@ -290,9 +315,10 @@ fn State.rows_for(s: State, groups: Vec<Group>) -> Vec<u64> {
 }
 
 fn State.page_bounds(s: State, count: u64) -> (u64, u64) {
-    if (!s.online() && !s.local.loaded) || count <= PAGE_SIZE { return (0, count) }
-    let first = std.num.min(s.browser.offset, ((count - 1) / PAGE_SIZE) * PAGE_SIZE)
-    (first, std.num.min(first + PAGE_SIZE, count))
+    let size = s.browser.page_size()
+    if (!s.online() && !s.local.loaded) || count <= size { return (0, count) }
+    let first = std.num.min(s.browser.offset / size, (count - 1) / size) * size
+    (first, std.num.min(first + size, count))
 }
 
 fn State.update_offset(mut s: State, msg: Msg) {

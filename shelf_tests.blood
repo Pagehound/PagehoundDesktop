@@ -105,12 +105,13 @@ test "Book links keep browser state and Back follows the book trail without chan
         assert s.current == .Some(next) && s.history.len() == 1 && s.panel == .Details
         s.update_client(.BrowseCredit { section: .Series, id: "coast" }, mut c)
         assert s.current.is_none() && s.browser.group == "coast" && s.browser.query.is_empty()
+        s.update_client(.PerPage { count: 48 }, mut c)
         s.net.reload = true
         s.update_client(.PreviousBook, mut c)
         assert s.return_point.is_some() && s.current.is_none() && s.browser.group == "coast"
         s.net.reload = false
         s.update_client(.PreviousBook, mut c)
-        assert s.current == .Some(next) && s.history.len() == 1 && s.browser.offset == 24
+        assert s.current == .Some(next) && s.history.len() == 1 && s.browser.offset == 0 && s.browser.per_page == 48
         s.update_client(.PreviousBook, mut c)
         assert s.current == .Some(0) && s.history.is_empty() && s.book_trigger == trigger
         s.update_client(.Shelf, mut c)

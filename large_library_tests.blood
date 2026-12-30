@@ -1,0 +1,270 @@
+namespace pagehound_desktop
+
+// Exercise the same page validation, staging and publication as an HTTPS load.
+priv fn many_editions(mut s: State, count: u64) {
+    fake_login(mut s)
+    let start: u64 = 0
+    while start < count {
+        let items: Vec<Edition> = []
+        let end = std.num.min(start + CATALOG_BATCH, count)
+        for i in start..end {
+            let id = "work${i + 100000}"
+            let ed = single_book(id)
+            ed.cover = "/v1/covers/$id"
+            ed.contributors = [Person { id: id.clone(), name: "Writer ${i + 100000}", portrait: "/v1/portraits/$id" }]
+            items.push(move ed)
+        }
+        let page = change_page(items, [], "large", start == 0, end < count)
+        reply(mut s, 200, page.replace("a&b+c", "cursor$end"))
+        if end < count { assert s.net.job == .Catalog && s.books.is_empty() }
+        start = end
+    }
+    assert s.net.catalog_ready && s.books.len() == count
+    reply(mut s, 404)
+    s.browser = Browser { section: .Books }
+    s.queue_covers()
+}
+
+test "large library prioritizes current covers and portraits then prefetches the next four" {
+    let s = State { books: [] }
+    many_editions(mut s, 616)
+    assert s.net.visible.len() == 24 && s.net.ahead == [24u64, 25, 26, 27]
+    assert s.net.covers.len() == 28
+    for i in 0..28 {
+        assert s.net.covers[27 - i] == .Jacket { index: i }
+    }
+    s.browser.section = .Authors
+    s.browser.per_page = 48
+    s.queue_covers()
+    assert s.net.visible.is_empty() && s.net.ahead.is_empty()
+    assert s.net.covers.len() == 28 && s.net.faces_on_page.len() == 28
+    for i in 0..28 {
+        assert s.net.covers[27 - i] == .Portrait { id: "work${i + 100000}" }
+    }
+    s.browser.section = .Books
+    s.browser.query = "work100601"
+    s.queue_covers()
+    assert s.net.covers.len() == 1 && s.net.ahead.is_empty() && s.net.faces_on_page.is_empty()
+    assert s.picture_path(.Jacket { index: 25 }).is_empty()
+    assert s.net.results is .Some(index) && index.matches == [601u64]
+    s.clear_remote(false)
+    assert s.net.results.is_none() && s.net.visible.is_empty()
+}
+
+test "large library holds every visible image while paging through 616 books and authors" {
+    provide { ui.WindowHost } {
+        let s = State { books: [] }
+        many_editions(mut s, 616)
+        let cmds = ui.Cmds.new<Msg>()
+        let window = ui.Window.open(100.0, 100.0, "Shelf", .Dark, .Headless {})
+        defer window.close()
+        assert window.is_open()
+        let pixel = image.Image { w: 1, h: 1, pixels: [22u8, 74, 80, 255] }
+        for size in [12u64, 24, 48] {
+            s.browser.per_page = size
+            let pages = (s.books.len() - 1) / size + 1
+            for n in 0..(pages * 2) {
+                let page = if n < pages { n } else { pages * 2 - n - 1 }
+                let start = page * size
+                assert s.account_event(.BrowsePage { offset: start }, mut cmds)
+                let end = std.num.min(start + size, s.books.len())
+                assert s.browser.offset == start && s.net.visible.len() == end - start
+                assert s.net.ahead.len() == std.num.min<u64>(4, s.books.len() - end)
+                while (try s.net.covers.pop()) is .Ok(target) {
+                    s.show_picture(target, pixel, mut window)
+                }
+                let resident: u64 = 0
+                for book in s.books { if !book.cover.is_none() { resident += 1 } }
+                assert resident <= 73
+                for i in start..end { assert !s.books[i].cover.is_none() }
+                for i in s.net.ahead { assert !s.books[i].cover.is_none() }
+            }
+        }
+        s.browser.section = .Authors
+        for offset in [0u64, 24, 48, 72, 24, 0] {
+            assert s.account_event(.BrowsePage { offset }, mut cmds)
+            while (try s.net.covers.pop()) is .Ok(target) {
+                s.show_picture(target, pixel, mut window)
+            }
+            assert s.net.portraits.len() <= 48 && s.net.faces_on_page.len() == 28
+            for id in s.net.faces_on_page { assert !s.net.face(id).is_none() }
+        }
+    }
+}
+
+test "large library reopens the scrolled page after inspecting a late result" {
+    provide { std.sys.Host } {
+        let s = State { books: [] }
+        many_editions(mut s, 616)
+        s.browser.rows = true
+        s.browser.per_page = 48
+        s.browser.offset = 576
+        s.queue_covers()
+        let scene = ui.Scene.new<Msg>(s.window_width, 750.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let scroll = s.browser.scroller()
+        let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+        scene.input_with(mut s, .Wheel { x: view.x + 42.0, y: view.y + 64.0, dy: 450.0 }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let offset = scene.scroll_of(scroll)
+        assert offset > 0.0
+        let key = s.book_key(582, 6)
+        scene.input_with(mut s, .Focus { id: key }, draw_book_window, visit_result)
+        scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.current == .Some(582)
+        scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, visit_result)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert s.browser.offset == 576 && scene.focused() == key
+        let _ = s.reveal_return(mut scene)
+        assert scene.scroll_of(scroll) == offset
+        scene.close()
+    }
+}
+
+test "large library synthetic catalog ceiling" {
+    provide { std.sys.Host } {
+        let pages: Vec<Catalog> = []
+        for i in 0..1000 {
+            let page = Catalog { product: "Pagehound", version: 1, instance: "server", generation: 1,
+                userId: "reader", snapshot: "walk", items: [] }
+            if i == 0 { page.collections = .Some([]) }
+            if i < 999 { page.cursor = .Some("next$i") }
+            pages.push(move page)
+        }
+        assert snapshot(pages).is_some()
+        pages[999].cursor = .Some("last")
+        pages.push(pages[999].clone())
+        pages[1000].cursor = .None
+        assert snapshot(pages).is_none()
+        let .Some(count) = std.sys.Env.var("PAGEHOUND_LARGE_TEST") else { return }
+        let s = State { books: [] }
+        let total: u64 = if count == "10000" { 10000 } else { 50000 }
+        let begin = std.sys.Clock.now()
+        many_editions(mut s, total)
+        let ready = std.sys.Clock.now()
+        s.browser.per_page = 48
+        s.browser.offset = (total - 1) / 48 * 48
+        s.queue_covers()
+        let scene = ui.Scene.new<Msg>(s.window_width, 750.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let scroll = s.browser.scroller()
+        let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+        let built = std.sys.Clock.now()
+        for _ in 0..40 {
+            scene.input_with(mut s, .Wheel { x: view.x + 42.0, y: view.y + 64.0, dy: 16.0 }, draw_book_window, visit_result)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        }
+        let done = std.sys.Clock.now()
+        assert scene.scroll_of(scroll) > 0.0 && s.net.visible[s.net.visible.len() - 1] == total - 1
+        scene.close()
+        let timing = "$total editions   load ${(ready - begin) / 1000000} ms   last page ${(built - ready) / 1000000} ms   40 scene steps ${(done - built) / 1000} µs\n"
+        std.sys.Fs.write_atomic(".blood/large-$total.txt", std.bytes.of_str(timing))?
+    }
+}
+
+
+test "large library page size is keyboard accessible and keeps the first book on the resized page" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = search_shelf(96)
+        s.browser.offset = 72
+        s.net.request = 1
+        s.queue_covers()
+        let scene = ui.Scene.new<Msg>(330.0, 440.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        scene.input_with(mut s, .Focus { id: filter_toggle(false) }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        let root = s.browser.scroller()
+        let sizes = root.child("Books per page").child("choices")
+        assert s.browser.filters && scene.focused() == filter_toggle(true)
+        assert scene.rect_of(sizes.child("24")).is_some()
+        for _ in 0..18 { form_key(mut s, mut scene, mut shell, .Tab) }
+        assert scene.focused() == sizes.child("24")
+        form_key(mut s, mut scene, mut shell, .Right)
+        expect_in_view(scene, root, sizes.child("48"))
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.browser.per_page == 48 && s.browser.offset == 48 && s.net.visible.contains(72)
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert !s.browser.filters && s.browser.page_size() == 48 && s.net.visible.len() == 48
+        scene.close()
+    }
+}
+
+test "large library returning to default size on a small result restores Done" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = search_shelf(10)
+        s.browser.filters = true
+        s.browser.per_page = 48
+        s.net.request = 1
+        s.queue_covers()
+        let scene = ui.Scene.new<Msg>(850.0, 715.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let button = s.browser.scroller().child("Books per page").child("choices").child("24")
+        scene.input_with(mut s, .Focus { id: button }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.browser.per_page == PAGE_SIZE && scene.rect_of(button).is_none()
+        assert scene.focused() == filter_toggle(true)
+        scene.close()
+    }
+}
+
+test "large library collection creation and rename focus the name at every page size" {
+    provide { std.sys.Host } {
+        for count in [12u64, 24, 48] {
+            for rename in [false, true] {
+                let s = search_shelf(48)
+                s.browser = Browser { section: .Collections, per_page: count }
+                s.lists = [Collection { id: "trips", name: "Trips", items: ["volume1"] }]
+                if rename { s.browser.group = "trips" }
+                s.queue_covers()
+                let scene = ui.Scene.new<Msg>(400.0, 560.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let list = s.browser.scroller()
+                let key = if rename { list.child("edit-list").child("Rename") } else { list.child("New collection") }
+                assert scene.rect_of(key).is_some()
+                scene.input_with(mut s, .Focus { id: key }, draw_book_window, visit_result)
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, visit_result)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+                let field = list.child("edit").child("draft")
+                assert scene.rect_of(field).is_some() && scene.focused() == field
+                scene.close()
+            }
+        }
+    }
+}
+
+test "large library Tab reaches offscreen Next and Previous on a short window" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for rows in [true, false] {
+            let s = search_shelf(96)
+            s.net.request = 1
+            s.browser.rows = rows
+            s.browser.per_page = 48
+            s.window_width = 700.0
+            s.queue_covers()
+            let scene = ui.Scene.new<Msg>(700.0, 470.0)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            let first = s.book_key(0, 0)
+            let scroll = s.browser.scroller()
+            scene.input_with(mut s, .Focus { id: first }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            for _ in 0..48 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, scroll, scroll.child("results").child("pages").child("Next"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.browser.offset == 48
+            let second = s.browser.scroller()
+            assert scene.focused() == s.book_key(48, 0)
+            for _ in 0..48 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, second, second.child("results").child("pages").child("Previous"))
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.browser.offset == 0 && scene.focused() == first
+            scene.close()
+        }
+    }
+}

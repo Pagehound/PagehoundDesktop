@@ -426,14 +426,13 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if msg is .BrowsePage { offset } {
-        if offset % PAGE_SIZE == 0 { s.browser.offset = offset }
-        s.queue_covers()
+        s.open_shelf_page(offset, mut cmds)
         return true
     }
     // Allow-list browsing and account controls. The local editor and player
     // never receive commands for server records.
     if msg is .Navigate || msg is .SeeAll || msg is .Query || msg is .Group || msg is .FilterBy ||
-        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear { s.update_offset(msg); return false }
+        msg is .Progress || msg is .Order || msg is .PerPage || msg is .ClearQuery || msg is .Clear { s.update_offset(msg); return false }
     !(msg is .Settings || msg is .OpenPolicy || msg is .Filters || msg is .ViewAs ||
         msg is .Pick || msg is .Split || msg is .ChooseStyle || msg is .ChooseTheme || msg is .FinishLook)
 }
@@ -550,7 +549,9 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let loading_login = !s.online() && s.net.loading()
     let before = s.settings
     let filters = s.browser.filters
+    let hide_sizes = filters && msg is .PerPage { count: PAGE_SIZE } && s.net.results is .Some(r) && r.matches.len() <= 12
     s.dispatch(move msg, mut cmds)
+    if hide_sizes { s.form_target(filter_toggle(true), mut cmds) }
     if filters != s.browser.filters && s.settings == .Closed && s.current.is_none() {
         s.form_target(filter_toggle(s.browser.filters), mut cmds)
     }
@@ -619,8 +620,8 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     let old = s.net.request
     let previous = s.style_mode()
     let refresh = msg is .RefreshLook || msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
-    let reindex = (!s.online() && (msg is .Inspect || msg is .Resume)) || msg is .SeeAll || msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
-        msg is .Progress || msg is .Order || msg is .ClearQuery || msg is .Clear || msg is .Settings
+    let reindex = (!s.online() && (msg is .Inspect || msg is .Resume || (msg is .Save && s.current.is_none()))) || msg is .SeeAll || msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
+        msg is .Progress || msg is .Order || msg is .PerPage || msg is .ClearQuery || msg is .Clear || msg is .Settings
     let cancel = msg is .FinishLook { apply: _ } && s.online() && s.net.look_supported
     let prior = if cancel { s.appearance.clone() } else { Appearance {} }
     if !handled && !s.account_event(msg, mut cmds) && !(msg is .RefreshLook) { on(mut s, move msg, mut cmds) }

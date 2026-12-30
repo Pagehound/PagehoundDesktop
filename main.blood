@@ -116,6 +116,7 @@ enum Msg {
     Filters
     Progress { value: Status }
     Order { value: Sort }
+    PerPage { count: u64 }
     ViewAs { rows: bool }
     Clear
     ClearQuery
@@ -341,7 +342,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         }
         .FilterBy { value } => s.filter = value
         .SeeAll { active } => {
-            s.browser = Browser { rows: s.browser.rows, scope: s.browser.scope.clone(),
+            s.browser = Browser { per_page: s.browser.per_page, rows: s.browser.rows, scope: s.browser.scope.clone(),
                 status: if active { .Continuing } else { .Any }, order: if active { .Recent } else { .Added } }
             s.filter = .All
             s.cancel_edit()
@@ -375,6 +376,12 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         }
         .Progress { value } => s.browser.status = value
         .Order { value } => s.browser.order = value
+        .PerPage { count } => {
+            if showing_books(s.browser) && (count == 12 || count == PAGE_SIZE || count == 48) {
+                s.browser.per_page = count
+                s.browser.offset = s.browser.offset / count * count
+            }
+        }
         .ClearQuery => s.browser.query = ""
         .ViewAs { rows } => s.browser.rows = rows
         .Clear => {

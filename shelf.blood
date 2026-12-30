@@ -307,13 +307,16 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
 }
 
 priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32) {
+    if s.browser.filters { draw_results(mut v, s, books, t, width, ShelfIndex {}) }
+    else if s.net.results is .Some(index) { draw_results(mut v, s, books, t, width, index) }
+    else { draw_results(mut v, s, books, t, width, s.shelf_index()) }
+}
+
+priv fn draw_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width: f32, index: ShelfIndex) {
     let section = s.browser.section
     let grouped = !s.browser.group.is_empty()
-    let groups: Vec<Group> = if s.browser.filters { [] } else { directory(s) }
-    if grouped && !s.browser.filters && s.rows_for(groups).is_empty() {
-        if s.group_heading(s.browser.group) is .Some(heading) { groups.push(heading.clone()) }
-    }
-    let rows = s.rows_for(groups)
+    let groups = index.groups
+    let rows = index.rows
     let total = s.result_count(groups, rows)
     shelf_header(mut v, s, t, width, total)
     let key = s.browser.results_key()
@@ -379,15 +382,11 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                 } else if total > 0 {
                     group_tiles(mut v, s, books, t, groups, rows.slice(first, last), width)
                 }
-                paging(mut v, t, first, last, rows.len())
+                paging(mut v, t, first, last, rows.len(), PAGE_SIZE)
             } else {
-                for pos in first..last {
-                    let g = groups[rows[pos]]
-                    let matches = sorted_books(s, g)
-                    let (start, end) = s.page_bounds(matches.len())
-                    book_grid(mut v, s, books, t, width, matches.slice(start, end))
-                    paging(mut v, t, start, end, matches.len())
-                }
+                let (start, end) = s.page_bounds(index.matches.len())
+                book_grid(mut v, s, books, t, width, index.matches.slice(start, end))
+                paging(mut v, t, start, end, index.matches.len(), s.browser.page_size())
             }
         }
         if total == 0 {
@@ -412,10 +411,10 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
     }
 }
 
-priv fn paging(mut v: ui.View<Msg>, t: Palette, start: u64, end: u64, count: u64) {
+priv fn paging(mut v: ui.View<Msg>, t: Palette, start: u64, end: u64, count: u64, size: u64) {
     if start == 0 && end == count { return }
     v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        if start >= PAGE_SIZE { action(mut v, t, "Previous", .BrowsePage { offset: start - PAGE_SIZE }) }
+        if start >= size { action(mut v, t, "Previous", .BrowsePage { offset: start - size }) }
         v.text("count", "${start + 1}–$end of $count", v.style(type_style(t.ink, 15.0)))
         if end < count { action(mut v, t, "Next", .BrowsePage { offset: end }) }
     }

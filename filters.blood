@@ -107,6 +107,7 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
             let label = match item {
                 .FilterBy { value } => format_name(value)
                 .Order { value } => sort_name(value)
+                .PerPage { count } => "$count"
                 .Progress { value } => progress_name(value)
                 _ => ""
             }
@@ -115,17 +116,21 @@ fn choices(mut v: ui.View<Msg>, t: Palette, title: str, items: Vec<Msg>, current
             labels.push(move label)
         }
         let cols: u64 = 1
-        for count in [6u64, 3, 2] {
+        for count in [items.len(), 3u64, 2] {
+            if items.len() == 4 && count == 3 { continue }
             if (widest + 4.0) * count.to_f32() <= width - 12.0 { cols = count; break }
         }
         let tracks: Vec<ui.GridTrack> = []
         for _ in 0..cols { tracks.push(.Fr { n: 1.0 }) }
-        v.grid("choices", ui.Box { gap: 4.0 }, tracks) { mut v =>
+        let grid = ui.Box { gap: 4.0 }
+        if v.width() >= 500.0 { grid.w = .Fixed { pt: std.num.min(width - 16.0, (widest + 12.0) * cols.to_f32()) } }
+        v.grid("choices", grid, tracks) { mut v =>
             for j in 0..items.len() {
                 let option = items[j]
                 let selected = match (option, current) {
                     (.FilterBy { value: x }, .FilterBy { value: y }) => x == y
                     (.Order { value: x }, .Order { value: y }) => x == y
+                    (.PerPage { count: x }, .PerPage { count: y }) => x == y
                     (.Progress { value: x }, .Progress { value: y }) => x == y
                     _ => false
                 }
@@ -226,5 +231,10 @@ fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         let orders: Vec<Msg> = []
         for value in [Sort.Default, .Title, .Author, .Recent, .Added, .Rating] { orders.push(.Order { value }) }
         choices(mut v, t, "Sort by", orders, .Order { value: s.browser.order }, width)
+        if (s.net.results is .Some(index) && index.matches.len() > 12) || s.browser.per_page != PAGE_SIZE {
+            let sizes: Vec<Msg> = []
+            for count in [12u64, PAGE_SIZE, 48] { sizes.push(.PerPage { count }) }
+            choices(mut v, t, "Books per page", sizes, .PerPage { count: s.browser.per_page }, width)
+        }
     }
 }

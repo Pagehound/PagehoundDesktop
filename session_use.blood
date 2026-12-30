@@ -97,7 +97,7 @@ fn deliberate(msg: Msg) -> bool {
             .UseServer | .Curate { .. } | .MoreOptions | .ManageEdition { .. } | .PreviewAction { .. } | .ConfirmAction | .CancelAction | .Reload |
             .ReviewLook | .DiscardLook | .DismissNotice | .Scope { .. } | .BrowsePage { .. } | .Inspect { .. } |
             .Related { .. } | .PreviousBook | .SeeAll { .. } | .BrowseCredit { .. } | .Synopsis | .Shelf | .Select { .. } | .FilterBy { .. } | .ReadAt { .. } |
-            .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } |
+            .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } | .PerPage { .. } |
             .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } | .LaterRating { .. } |
             .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |
             .ReadingControls { .. } | .OpenText | .OpenFind | .BookView { .. } | .SectionGap { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |

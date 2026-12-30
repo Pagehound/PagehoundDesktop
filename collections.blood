@@ -124,7 +124,7 @@ fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> boo
         let page = ui.key("window").child("page")
         let parent = if book && s.current is .Some(i) {
             page.child("panel").child("collections-${s.books[i].id()}")
-        } else { page.child("shelf").child("books-Collections-$key-${s.browser.offset}") }
+        } else { s.browser.scroller() }
         if !(s.edit is .Delete) { cmds.focus(parent.child("edit").child("draft")) }
         return true
     }
