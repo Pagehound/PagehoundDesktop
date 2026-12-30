@@ -49,7 +49,7 @@ fn State.unsynced(s: State) -> bool {
     let c = s.net
     if !c.catalog_ready || s.player.playing || s.flow.dirty || c.progress.pending.is_some() || c.progress.dirty ||
         !c.progress.problem.is_empty() || c.conflict ||
-        !c.edits.free() || !c.collections.free() || !c.work.free() ||
+        !c.edits.free() || !c.collections.free() || !c.work.free() || !c.curation.stored.is_empty() ||
         c.personal_busy() || c.personal.changed() || c.save.is_some() ||
         c.transfer.stage != .Closed || c.parked_upload.is_some() || c.confirm_clear { return true }
     if s.audio_index() is .Some(i) && i < s.books.len() && s.audio_mode() != .Read &&

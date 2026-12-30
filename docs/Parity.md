@@ -15,9 +15,13 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity and Read Along analysis | Edition matching, metadata and artwork edits, conversions, exports and administration |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, and quick metadata edits | Artwork edits, conversions, exports and administration |
 
 ## Home and book details
+
+**Manage editions** offers [matching and quick edits](../edition_views.blood) on the server. Shared matches require management permission. A match involving a private edition is personal. Both editions must be in the selected library scope. The picker excludes existing matches and shows the affected audience before confirmation.
+
+Metadata permission is independent. The editor changes the title, authors, first series and number, genres and description. Existing paragraphs keep their line breaks. Use **Add paragraph** for new lines because the native field flattens a multi-paragraph paste. Backspace edits one paragraph at a time. [Only changed fields](../curation.blood) go to the server. Desktop [saves the request](../edition_sync.blood) before sending it and reloads the catalog to pick up any changes to the match. After a lost response, retry requires the same editions, revisions and permissions. Discard removes the local request. [Two clients](../curation_tests.blood) check that an older edit cannot overwrite a newer title.
 
 [Home](../home.blood) follows the last unfinished edition. A finished ebook can still have an audiobook in progress. **See all** beside **In progress** opens this same set in recency order. The ordinary **Finished** filter counts the whole book. **Recently added** shows six unstarted books, or the twelve newest books of any status when nothing is in progress. Its **See all** opens the full library by date added.
 
@@ -79,7 +83,8 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | `maps`, `change` | Verify timing maps, follow the live clock, rejoin narration and move between formats with consent. Journal and retry saves, resolve competing times, return to an earlier place, finish, reset and undo | Offline changes |
 | `change`, `items` | Rate and clear both editions, set per-book switching, save a time or passage, jump, edit private notes, remove and undo | Bulk edits and offline changes |
 | `change`, `catalog` | Create, rename and delete personal collections. Add a visible edition or remove the visible members of a book. Recover interrupted edits. | Bulk collection edits |
-| `activity`, `manage`, uploads and output | Native uploads, sharing, Activity and Read Along analysis controls | Matching, metadata, conversion controls, library management and administration |
+| `change`, `items`, `catalog` | Match or separate editions, edit six metadata fields and reload after a conflict | Advanced metadata and cover editor |
+| `activity`, `manage`, uploads and output | Native uploads, sharing, Activity and Read Along analysis controls | Conversion controls, library management and administration |
 
 The [session client](../server.blood) loads the full library at sign-in. **Refresh** requests changes since the last confirmed snapshot. [Desktop](../catalog_changes.blood) keeps that snapshot in memory for the current connection, separate from pending edits. It replaces changed editions, removes deleted editions and updates collections together after the last page. Recovery, unsupported servers and incomplete pairs use a full load.
 

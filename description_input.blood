@@ -1,0 +1,89 @@
+namespace pagehound_desktop
+
+// The desktop UI runner delivers field edits only to single-line controls.
+// Keep line separators outside those controls, including blank paragraphs
+// and CRLF. Mount a bounded page of paragraph fields even for large blurbs.
+const DESCRIPTION_ROWS: u64 = 6
+
+struct DescriptionInput {
+    offset: u64 = 0
+    before: str = ""
+    lines: Vec<ui.TextField> = []
+    breaks: Vec<str> = []
+    after: str = ""
+}
+
+fn description_input(text: str, skip: u64 = 0) -> DescriptionInput {
+    let d = DescriptionInput { offset: skip }
+    let start: u64 = 0
+    let number: u64 = 0
+    let at: u64 = 0
+    while at <= text.len() {
+        let next = at
+        if at < text.len() {
+            let ch = std.text.decode_char(text, at)
+            next += ch.len
+            if ch.c != 10 && ch.c != 13 && ch.c != 0x2028 && ch.c != 0x2029 && ch.c != 0x85 {
+                at = next
+                continue
+            }
+            if ch.c == 13 && next < text.len() && text.byte(next) == 10 { next += 1 }
+        }
+        if number >= skip {
+            if number == skip { d.before = text[0..start].clone() }
+            d.lines.push(ui.TextField { value: text[start..at].clone() })
+            d.breaks.push(text[at..next].clone())
+            if d.lines.len() == DESCRIPTION_ROWS {
+                d.after = text[next..].clone()
+                break
+            }
+        }
+        if at == text.len() { break }
+        at = next
+        start = at
+        number += 1
+    }
+    move d
+}
+
+fn DescriptionInput.more(d: DescriptionInput) -> bool {
+    !d.breaks.is_empty() && !d.breaks[d.breaks.len() - 1].is_empty()
+}
+
+fn DescriptionInput.text(d: DescriptionInput) -> str {
+    let text = d.before.clone()
+    for i in 0..d.lines.len() {
+        text.push(d.lines[i].value)
+        text.push(d.breaks[i])
+    }
+    text.push(d.after)
+    move text
+}
+
+fn Curation.edit_paragraph(mut c: Curation, n: u64, change: ui.FieldChange) {
+    let start = c.description.offset
+    if n < start || n - start >= c.description.lines.len() { return }
+    let i = n - start
+    let rev = c.description.lines[i].rev
+    let _ = c.description.lines[i].apply_change(change)
+    if c.description.lines[i].rev != rev { c.values[5] = c.description.text() }
+}
+
+fn description_fields(mut v: ui.View<Msg>, d: DescriptionInput, t: Palette, spec: ui.FieldSpec) {
+    for i in 0..d.lines.len() {
+        let n = d.offset + i
+        v.text_field("line-$n", "Paragraph ${n + 1}", d.lines[i], spec, |move change| {
+            .Curate { event: .Paragraph { n, change: move change } }
+        })
+    }
+    v.row("navigate", ui.Box { gap: 4.0 }) { mut v =>
+        if d.offset >= DESCRIPTION_ROWS {
+            action(mut v, t, "Previous", .Curate { event: .Lines { offset: d.offset - DESCRIPTION_ROWS } })
+        }
+        if d.more() {
+            action(mut v, t, "Next", .Curate { event: .Lines { offset: d.offset + DESCRIPTION_ROWS } })
+        } else if !d.lines.is_empty() && !d.lines[d.lines.len() - 1].value.is_empty() {
+            action(mut v, t, "Add paragraph", .Curate { event: .Append })
+        }
+    }
+}

@@ -1,0 +1,177 @@
+namespace pagehound_desktop
+
+fn edit_format(ed: Edition) -> str {
+    if ed.kind == "epub" { "Edit ebook" } else { "Edit audiobook" }
+}
+
+fn edition_actions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    let .Some(a) = s.net.account else { return }
+    if !s.can_curate() { return }
+    if !s.net.curation.stored.is_empty() || !s.net.curation.error.is_empty() {
+        pending_edition(mut v, s, t)
+        return
+    }
+    let row = if width >= 570.0 { v.open_row("curate-actions", ui.Box { gap: 6.0 }) }
+        else { v.open_col("curate-actions", ui.Box { gap: 4.0 }) }
+    for ed in b.editions {
+        if a.metadata && s.curator_sees(ed) {
+            action(mut v, t, edit_format(ed), .Curate { event: .Edit { item: ed.id.clone() } })
+        }
+    }
+    if b.editions.len() == 2 && s.can_match(b.editions[0], b.editions[1], true) {
+        action(mut v, t, "Separate editions", .Curate { event: .Separate { item: b.editions[0].id.clone() } })
+    } else if b.editions.len() == 1 && !s.matches_for(b.editions[0], "", 0, 1).is_empty() {
+        action(mut v, t, "Join editions", .Curate { event: .Join { item: b.editions[0].id.clone() } })
+    }
+    v.end(move row)
+}
+
+fn pending_edition(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let c = s.net.curation
+    if !c.stored.is_empty() {
+        v.row("pending-edition", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            account_text(mut v, t, "pending", UNKNOWN_EDITION)
+            action(mut v, t, "Review", .Curate { event: .Recover })
+        }
+    } else if !c.error.is_empty() { account_text(mut v, t, "pending", c.error) }
+}
+
+priv fn edition_summary(mut v: ui.View<Msg>, ed: Edition, a: Account, t: Palette, choose: bool, both: bool = false) {
+    let library = a.library_name(ed.library_id())
+    let credit = if library.is_empty() { ed.author.clone() } else if ed.author.is_empty() { library.clone() }
+        else { "${ed.author}  ·  $library" }
+    v.row("item-${ed.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(if choose { 10.0 } else { 0.0 }, 9.0),
+        style: v.style(ui.Style { radius: 8.0, hover_bg: if choose { .Some(t.tint(0.07)) } else { .None } }) }) { mut v =>
+        if choose { activate(mut v, .Curate { event: .Choose { item: ed.id.clone() } }, "${ed.title} $credit") }
+        glyph(mut v, "format", if both { .Narration } else if ed.kind == "epub" { .Book } else { .Headphones }, 22.0, t.accent)
+        v.describe_label(if both { "Ebook and audiobook" } else if ed.kind == "epub" { "Ebook" } else { "Audiobook" })
+        v.col("identity", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text_box("name", ed.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            if !credit.is_empty() { account_text(mut v, t, "credit", credit) }
+        }
+        if choose { v.text("next", "›", v.style(type_style(t.accent, 22.0))); v.decorative() }
+    }
+}
+
+fn match_choices(mut v: ui.View<Msg>, s: State, ed: Edition, a: Account, t: Palette) {
+    let c = s.net.curation
+    edition_summary(mut v, ed, a, t, false)
+    let spec = field_style(mut v, t)
+    v.field("search", "Search by title or author", c.query, spec, |move x| { .Curate { event: .Filter { text: move x } } })
+    v.describe_label("Search by title or author")
+    let rows = s.matches_for(ed, c.query, c.start, MATCH_BATCH + 1)
+    if rows.is_empty() { account_text(mut v, t, "empty", "No matches"); return }
+    v.col("results", ui.Box { gap: 3.0 }) { mut v =>
+        for n in 0..std.num.min(rows.len(), MATCH_BATCH) {
+            let (i, j) = rows[n]
+            edition_summary(mut v, s.books[i].editions[j], a, t, true)
+        }
+    }
+    if c.start > 0 || rows.len() > MATCH_BATCH {
+        v.row("pages", ui.Box { gap: 12.0 }) { mut v =>
+            if c.start >= MATCH_BATCH { action(mut v, t, "Previous", .Curate { event: .Page { offset: c.start - MATCH_BATCH } }) }
+            if rows.len() > MATCH_BATCH { action(mut v, t, "Next", .Curate { event: .Page { offset: c.start + MATCH_BATCH } }) }
+        }
+    }
+}
+
+fn metadata_form(mut v: ui.View<Msg>, c: Curation, t: Palette) {
+    let spec = field_style(mut v, t)
+    for field in 0..c.values.len() {
+        let label = metadata_label(field)
+        v.col("field-$field", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.text("label", label, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                if field == 5 { v.text("rows", "One paragraph per field", v.style(type_style(t.tint(0.76), 14.0))) }
+                if field == 1 { v.text("split", "Separate names with ;", v.style(type_style(t.tint(0.76), 14.0))) }
+            }
+            if field == 5 { description_fields(mut v, c.description, t, spec) }
+            else {
+                v.field("value", if field == 4 { "Fiction; Travel" } else { "" }, c.values[field], spec, |move x| { .Curate { event: .Set { field, text: move x } } })
+                v.describe_label(label)
+            }
+        }
+    }
+}
+
+fn edition_review(mut v: ui.View<Msg>, s: State, op: EditionChange, ed: Edition, a: Account, t: Palette) {
+    if op.second is .Some(second) && s.edition_at(second.item) is .Some((k, l)) {
+        let mate = s.books[k].editions[l]
+        let same = ed.author == mate.author && ed.title == mate.title && ed.library_id() == mate.library_id()
+        edition_summary(mut v, ed, a, t, false, same)
+        if !same { edition_summary(mut v, mate, a, t, false) }
+        if op.kind == "join" && (search_fold(ed.title) != search_fold(mate.title) || search_fold(ed.author) != search_fold(mate.author)) {
+            account_text(mut v, t, "verify", "The titles or authors differ. Check that these are the same book.")
+        }
+        if ed.visibility == "private" || mate.visibility == "private" {
+            account_text(mut v, t, "effect", "Only your match changes.")
+        } else {
+            account_text(mut v, t, "effect", "This can change the match for everyone with access to these editions.")
+        }
+        if op.kind == "separate" && ((ed.analysis is .Some(job) && running_job(job.state)) ||
+            (mate.analysis is .Some(other) && running_job(other.state))) {
+            account_text(mut v, t, "analysis", "Read Along analysis that no longer applies will stop.")
+        }
+    } else {
+        if ed.visibility != "private" { account_text(mut v, t, "effect", "Everyone with access to this edition will see these changes.") }
+        edition_summary(mut v, ed, a, t, false)
+        for edit in op.fields {
+            v.col("edit-${edit.field}", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("name", metadata_label(edit.field), v.style(type_style(t.tint(0.76), 14.0, ui.FACE_SEMIBOLD)))
+                let value = if edit.field == 4 { std.text.join(genre_names(edit.value), " · ") } else { edit.value.clone() }
+                v.text_box("new", if value.is_empty() { "Remove" } else { value.clone() }, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
+            }
+        }
+    }
+}
+
+fn curation_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let .Some(a) = s.net.account else { return }
+    let c = s.net.curation
+    let page = c.page
+    let size = std.num.min(width, 608.0)
+    v.col("curate", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll("$page", ui.Box { w: .Fixed { pt: size }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
+            let title = v.style(type_style(t.ink, if width < 420.0 { 27.0 } else { 34.0 }, ui.FACE_USER))
+            if page == .Saving { account_text(mut v, t, "saving", "Saving…"); v.describe_live_polite(); return }
+            if page == .Leave { v.text_box("title", "Discard edits?", .Fill, .Hug, title); return }
+            if page == .Recovery {
+                let name = if c.draft is .Some(saved) {
+                    if saved.kind == "join" { "Join editions?" } else if saved.kind == "separate" { "Separate editions?" } else { "Save edits?" }
+                } else { "Unconfirmed change" }
+                v.text_box("title", name, .Fill, .Hug, title)
+                account_text(mut v, t, "local", "Discard removes the saved request from this device. It won’t undo a change on the server.")
+            }
+            if c.draft is .Some(op) && s.edition_at(op.first.item) is .Some((i, j)) {
+                let ed = s.books[i].editions[j]
+                if page == .Edit {
+                    v.text_box("title", edit_format(ed), .Fill, .Hug, title)
+                    metadata_form(mut v, c, t)
+                } else if page == .Search {
+                    v.text_box("title", if ed.kind == "audio" { "Choose an ebook" } else { "Choose an audiobook" }, .Fill, .Hug, title)
+                    match_choices(mut v, s, ed, a, t)
+                } else {
+                    if page == .Review {
+                        v.text_box("title", if op.kind == "metadata" { "Review changes" }
+                            else if op.kind == "join" { "Join ebook and audiobook?" } else { "Separate ebook and audiobook?" }, .Fill, .Hug, title)
+                    }
+                    edition_review(mut v, s, op, ed, a, t)
+                }
+            } else { account_text(mut v, t, "changed", "The library has changed. Check the latest editions before making a new request.") }
+        }
+        if !c.error.is_empty() { account_text(mut v, t, "error", c.error); v.describe_live_polite() }
+        if page == .Saving { return }
+        v.row("buttons", ui.Box { w: .Fixed { pt: size }, gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            action(mut v, t, "Back", .Curate { event: .Back })
+            v.col("space", ui.Box { w: .Fill }) { _ => }
+            if page == .Leave { action(mut v, t, "Discard", .Curate { event: .Leave }, true) }
+            if page == .Recovery { action(mut v, t, "Discard", .Curate { event: .Discard }) }
+            if page == .Edit { action(mut v, t, "Review", .Curate { event: .Review }, true) }
+            if (page == .Review || page == .Recovery) && c.draft is .Some(op) && op.bound(s) {
+                let confirm = if page == .Recovery { "Retry" } else if op.kind == "join" { "Join" }
+                    else if op.kind == "separate" { "Separate" } else { "Save" }
+                action(mut v, t, confirm, .Curate { event: .Confirm }, true)
+            }
+        }
+    }
+}

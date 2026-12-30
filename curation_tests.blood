@@ -1,0 +1,379 @@
+namespace pagehound_desktop
+
+priv fn curator(manage: bool = true, metadata: bool = true) -> State {
+    let s = State { books: [] }
+    fake_login(mut s)
+    reply(mut s, 200, empty_page())
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.manage = manage
+    a.metadata = metadata
+    s.net.account = .Some(move a)
+    let ed = catalog_edition("letter", false, "")
+    let audio = catalog_edition("voice", true, "")
+    ed.pair = .None
+    ed.description = "An EPUB fallback"
+    ed.contributors = [Person { name: "Clare", id: "a" }, Person { name: "Tom", id: "b" }]
+    audio.pair = .None
+    audio.pairRevision = 11
+    audio.author = "Renée"
+    s.books = works(Catalog { items: [ed, audio] })
+    s.current = .Some(0)
+    s.panel = .Actions
+    s.net.job = .Idle
+    move s
+}
+
+test "edition matching needs two available identities and independent account grants" {
+    let s = curator(false, true)
+    s.curate(.Join { item: "letter" })
+    assert s.net.curation.page == .Closed && !s.can_match(s.books[0].editions[0], s.books[1].editions[0], false)
+    s.curate(.Edit { item: "letter" })
+    assert s.net.curation.page == .Edit && s.net.curation.values[1] == "Clare; Tom"
+    s = curator(true, false)
+    s.curate(.Edit { item: "letter" })
+    assert s.net.curation.page == .Closed
+    s.curate(.Join { item: "letter" })
+    assert s.net.curation.page == .Search
+    assert s.matches_for(s.books[0].editions[0], "RENÉE", 0, 12).len() == 1
+    assert s.matches_for(s.books[0].editions[0], "Clare", 0, 12).is_empty()
+    s.curate(.Choose { item: "voice" })
+    let .Some(op) = s.net.curation.draft.clone() else { assert false; return }
+    assert s.net.curation.page == .Review && op.bound(s)
+    assert op.wire().contains("\"otherBase\":11") && op.wire().contains("\"pairRevision\":0")
+    assert !op.wire().contains("Audience") && !op.wire().contains("audience")
+    assert op.accepts("{\"revision\":1,\"otherRevision\":12}") && !op.accepts("{\"revision\":1}")
+    s.books[1].editions[0].pairRevision += 1
+    s.curate(.Confirm)
+    assert !op.bound(s) && s.net.curation.page == .Review
+    s.books[1].editions[0].pairRevision = 11
+    s.books[1].editions[0].pair = .Some("elsewhere")
+    assert !op.bound(s) && s.matches_for(s.books[0].editions[0], "", 0, 1).is_empty()
+    s.books[1].editions[0].pair = .None
+    s.books[1].editions[0].generation = test_generation("replacement")
+    assert !op.bound(s)
+}
+
+test "personal match requires both editions in scope and both current audience revisions" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.current = .Some(0)
+    s.panel = .Actions
+    s.browser.scope = "shared"
+    s.curate(.Separate { item: "a" })
+    assert s.net.curation.page == .Closed
+    s.browser.scope = ""
+    s.curate(.Separate { item: "a" })
+    let .Some(op) = s.net.curation.draft.clone() else { assert false; return }
+    assert op.bound(s) && op.wire().contains("\"otherAudienceRevision\":2") && op.wire().contains("\"audienceRevision\":0")
+    s.browser.scope = "id:mine"
+    assert !op.bound(s)
+    s.browser.scope = ""
+    s.books[0].editions[0].audienceRevision = .Some(5)
+    assert !op.bound(s)
+}
+
+test "metadata omits unchanged fields, including fallback descriptions, and encodes genres individually" {
+    let s = curator()
+    s.curate(.Edit { item: "letter" })
+    s.curate(.Review)
+    assert s.net.curation.page == .Edit
+    s.curate(.Set { field: 0, text: " " })
+    s.curate(.Review)
+    assert s.net.curation.error == "Enter a title."
+    s.curate(.Set { field: 0, text: "  The \"Night\"  " })
+    s.curate(.Set { field: 3, text: "4.5" })
+    s.curate(.Review)
+    assert s.net.curation.page == .Edit
+    s.curate(.Set { field: 2, text: "Rail" })
+    s.curate(.Set { field: 4, text: "Fiction, History ; Travel" })
+    s.curate(.Review)
+    let .Some(op) = s.net.curation.draft.clone() else { assert false; return }
+    assert op.bound(s) && s.net.curation.page == .Review
+    let body = op.wire()
+    assert body.contains("\"title\":\"The \\\"Night\\\"\"") && body.contains("\"number\":\"4.5\"")
+    assert body.contains("\"genres\":[\"Fiction, History\",\"Travel\"]")
+    assert !body.contains("description") && !body.contains("author") && !body.contains("null")
+    s.curate(.Back)
+    s.curate(.Back)
+    assert s.net.curation.page == .Leave
+    s.curate(.Back)
+    assert s.net.curation.values[3] == "4.5"
+    s.curate(.Back)
+    s.curate(.Leave)
+    assert s.net.curation.page == .Closed
+}
+
+test "narrow edition editor scrolls all fields into view and enters review on Back, never Save" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = curator()
+        s.net.request = 1
+        s.net.progress.path = "unused"
+        s.net.curation.path = "unused"
+        let scene = ui.Scene.new<Msg>(320.0, 400.0)
+        let shell = ui.FakeShell {}
+        let cmds = ui.Cmds.new<Msg>()
+        s.edition_event(.Edit { item: "letter" }, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        let root = ui.key("window").child("page").child("curate")
+        let page = s.net.curation.page
+        assert page == .Edit
+        assert scene.control(root.child("$page").child("field-0").child("value")).is_some()
+        for i in 0..6 {
+            if i != 0 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root.child("$page"), root.child("$page").child("field-$i").child(if i == 5 { "line-0" } else { "value" }))
+        }
+        s.curate(.Set { field: 2, text: "Rail" })
+        for _ in 0..3 { form_key(mut s, mut scene, mut shell, .Tab) }
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.curation.page == .Review
+        assert scene.focused() == root.child("buttons").child("Back")
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.net.curation.page == .Edit
+        scene.close()
+    }
+}
+
+test "edition recovery never retries automatically, and renewal reuses the reviewed request" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = curator()
+        let key = std.Uuid.v4()?
+        s.net.progress.path = "edition-test-${key.text()}"
+        let path = "${s.net.progress.path}.edition"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(".$path.lock.lock"))
+        s.prepare_curation()
+        s.curate(.Edit { item: "letter" })
+        s.curate(.Set { field: 0, text: "Early Train" })
+        s.curate(.Review)
+        s.curate(.Confirm)
+        s.schedule(false)
+        assert s.net.job != .SaveEdition
+        s.net.job = .Idle
+        s.prepare_curation()
+        s.schedule(false)
+        assert s.net.job == .SaveEdition
+        let .Some(req) = s.request_for() else { assert false; return }
+        assert req.path == "/v1/change" && req.body.contains("Early Train")
+        let .Some(stored) = stored_commit(path) else { assert false; return }
+        assert !stored.is_empty() && !stored.contains("Bearer")
+        reply(mut s, 401)
+        assert s.net.job == .Renew
+        let tokens = empty_page().replace("\"items\":[]", "\"manage\":true,\"metadata\":true,\"accessToken\":\"next\",\"refreshToken\":\"again\"")
+        reply(mut s, 200, tokens)
+        let .Some(rotated) = s.request_for() else { assert false; return }
+        assert rotated.token == "next" && rotated.body == req.body
+        reply(mut s, 200, "{}")
+        s.prepare_curation()
+        assert s.net.reload && !s.net.catalog_ready && s.books.is_empty()
+        let other = curator()
+        other.net.progress.path = "edition-test-${key.text()}"
+        other.prepare_curation()
+        other.schedule(false)
+        assert other.net.job != .SaveEdition && other.net.curation.stored == stored
+        other.net.job = .Idle
+        other.curate(.Recover)
+        assert other.net.curation.page == .Recovery
+        other.curate(.Confirm)
+        other.prepare_curation()
+        other.schedule(false)
+        assert other.request_for() is .Some(retry) && retry.body == req.body
+        reply(mut other, 409)
+        other.prepare_curation()
+        assert other.net.reload && stored_commit(path) == .Some("") && other.net.feedback.contains("changed")
+    }
+}
+
+priv fn manage_book(mut s: State, id: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some((i, _)) = s.edition_at(id) else { assert false; return }
+    s.inspect_book(i, ui.Id.none())
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.account_event(.MoreOptions, mut cmds)
+    exchange(mut s)
+    assert s.panel == .Actions && s.can_curate()
+}
+
+priv fn send_edition(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    assert s.net.curation.page == .Review
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.account_event(.Curate { event: .Confirm }, mut cmds)
+    assert s.net.curation.page == .Saving
+    exchange(mut s)
+    assert s.net.catalog_ready && s.net.curation.stored.is_empty() && s.current.is_some() && s.panel == .Details
+}
+
+test "disposable Pagehound edition management" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        // The ordinary suite also checks that an expired match cannot replay.
+        let sample = curator()
+        sample.curate(.Join { item: "letter" })
+        sample.curate(.Choose { item: "voice" })
+        let .Some(old) = sample.net.curation.draft.clone() else { assert false; return }
+        sample.books[1].editions[0].metadataRevision += 1
+        assert !old.bound(sample)
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let s = State { books: [], settings: .Account, login: LoginStore { home: "$root/a/" } }
+        let other = State { books: [], settings: .Account, login: LoginStore { home: "$root/b/" } }
+        defer HTTPS.drop(s.net.request)
+        defer HTTPS.drop(other.net.request)
+        s.net.origin = "https://localhost:$n"
+        other.net.origin = s.net.origin.clone()
+        login_client(mut s, "matched")
+        let id = s.books[0].ebook.clone()
+        let audio = s.books[0].audio.clone()
+        manage_book(mut s, id)
+        let .Some(j) = s.books[0].edition_index(id) else { assert false; return }
+        let place = s.books[0].editions[j].revision()
+        s.curate(.Separate { item: id.clone() })
+        send_edition(mut s)
+        assert s.books.len() == 2 && s.net.notice == "Editions separated."
+        manage_book(mut s, id)
+        s.curate(.Join { item: id.clone() })
+        s.curate(.Choose { item: audio.clone() })
+        send_edition(mut s)
+        assert s.books.len() == 1 && s.books[0].audio == audio && s.net.notice == "Editions joined."
+        login_client(mut other, "matched")
+        manage_book(mut other, id)
+        other.curate(.Edit { item: id.clone() })
+        other.curate(.Set { field: 0, text: "Stale Train" })
+        other.curate(.Review)
+        manage_book(mut s, id)
+        s.curate(.Edit { item: id.clone() })
+        let values = ["Morning Train", "Clare; Tom", "Rail", "3.5", "Travel; Fiction, History", "The first light."]
+        for field in 0..6 { s.curate(.Set { field, text: values[field].clone() }) }
+        s.curate(.Review)
+        send_edition(mut s)
+        assert s.net.notice == "Changes saved."
+        let .Some(k) = s.books[0].edition_index(id) else { assert false; return }
+        let ed = s.books[0].editions[k]
+        assert ed.title == values[0] && ed.contributors.len() == 2 && ed.genres.len() == 2
+        assert ed.number == values[3] && ed.series == values[2] && ed.description == values[5] && ed.revision() == place
+        send_edition(mut other)
+        assert other.net.notice.contains("changed") && other.books[0].title == values[0]
+    }
+}
+
+test "native description input keeps paragraphs, empty lines and tabs across a one-word edit" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = curator()
+        let body = "North\r\n\r\nSecond\ttrain\nEast\nWest\nNext\nLast"
+        s.books[0].editions[0].description = body.clone()
+        s.net.request = 1
+        s.net.progress.path = "unused"
+        s.net.curation.path = "unused"
+        let shell = ui.FakeShell {}
+        let scene = ui.Scene.new<Msg>(355.0, 480.0)
+        let cmds = ui.Cmds.new<Msg>()
+        s.edition_event(.Edit { item: "letter" }, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        let c = s.net.curation
+        assert c.description.more() && c.description.text() == body
+        let root = ui.key("window").child("page").child("curate").child("${c.page}")
+        let row = root.child("field-5")
+        for _ in 0..7 { form_key(mut s, mut scene, mut shell, .Tab) }
+        expect_in_view(scene, root, row.child("line-2"))
+        form_key(mut s, mut scene, mut shell, .End)
+        scene.input_with(mut s, .Commit { text: " departs" }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        let next = "North\r\n\r\nSecond\ttrain departs\nEast\nWest\nNext\nLast"
+        assert s.net.curation.values[5] == next
+        s.edition_event(.Lines { offset: 6 }, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, row.child("line-6"))
+        assert s.net.curation.description.text() == next
+        s.curate(.Review)
+        let .Some(op) = s.net.curation.draft else { assert false; return }
+        assert op.fields.len() == 1 && op.wire().contains(std.json.encode(next))
+        scene.close()
+    }
+}
+
+test "paired edition tools have distinct focus targets and restore the opener" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = curator()
+        s.books = works(Catalog { items: [catalog_edition("letter", false, "voice"), catalog_edition("voice", true, "letter")] })
+        s.net.request = 1
+        let shell = ui.FakeShell {}
+        let scene = ui.Scene.new<Msg>(320.0, 400.0)
+        let cmds = ui.Cmds.new<Msg>()
+        let parent = ui.key("window").child("page").child("panel").child("book-letter-${s.panel}")
+        let trigger = parent.child("curate-actions").child("Separate editions")
+        settle_form(mut s, mut scene, mut shell)
+        assert scene.control(trigger).is_some()
+        let ebook = parent.child("editions").child("Ebook")
+        s.form_target(ebook, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, parent, ebook)
+        s.edition_event(.Separate { item: "letter" }, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.net.curation.page == .Review
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, parent, trigger)
+        s.net.curation.stored = "outdated"
+        s.edition_event(.Recover, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.net.curation.page == .Recovery
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, parent, parent.child("pending-edition").child("Review"))
+        scene.close()
+    }
+}
+
+test "a save with no HTTP handle schedules a full reload and keeps its recovery action on the book" {
+    provide { std.sys.Host, std.os.Libc, Audio } {
+        for failed in [true, false] {
+            let s = curator()
+            let id = std.Uuid.v4()?
+            let base = "edition-test-${id.text()}"
+            let path = "$base.edition"
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(".$path.lock.lock"))
+            s.net.progress.path = base.clone()
+            let ed = s.books[0].editions[0].clone()
+            s.curate(.Edit { item: ed.id.clone() })
+            s.curate(.Set { field: 0, text: "Early Train" })
+            s.curate(.Review)
+            s.curate(.Confirm)
+            s.prepare_curation()
+            s.schedule(false)
+            assert s.net.job == .SaveEdition && s.net.request == 0
+            s.request_failed()
+            assert s.net.job == .Idle && s.net.reload && s.net.curation.page == .Closed && s.net.feedback == UNKNOWN_EDITION
+            s.schedule(false)
+            assert s.net.job == .Catalog
+            if failed {
+                s.network_error("Offline.")
+                assert s.net.notice.contains(UNKNOWN_EDITION)
+            } else {
+                s.publish(Catalog { items: [ed] })
+                s.net.progress.path = base.clone()
+                s.prepare_curation()
+                assert s.panel == .Details && s.current == .Some(0)
+                let scene = ui.Scene.new<Msg>(320.0, 400.0)
+                let shell = ui.FakeShell {}
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.control(ui.key("window").child("page").child("pending-edition").child("Review")).is_some()
+                scene.close()
+            }
+            assert stored_commit(path) is .Some(record) && !record.is_empty()
+        }
+    }
+}
+
+test "a conflicted edition that moved to Private cannot broaden the Shared scope" {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.set_scope("shared")
+    s.await_catalog(false)
+    s.net.reopen = "e"
+    s.net.reopen_edition = true
+    s.net.feedback = "The editions changed."
+    s.net.job = .Catalog
+    reply(mut s, 200, page)
+    assert s.browser.scope == "shared" && s.current.is_none() && s.net.catalog_ready
+    assert s.books.len() == 1 && s.net.shelf[0].audio == "a" && s.net.shelf[0].ebook.is_empty()
+}

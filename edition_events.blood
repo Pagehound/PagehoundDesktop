@@ -1,0 +1,195 @@
+namespace pagehound_desktop
+
+enum EditionEvent {
+    Edit { item: str }
+    Join { item: str }
+    Separate { item: str }
+    Set { field: u64, text: str }
+    Paragraph { n: u64, change: ui.FieldChange }
+    Lines { offset: u64 }
+    Append
+    Filter { text: str }
+    Page { offset: u64 }
+    Choose { item: str }
+    Review
+    Confirm
+    Back
+    Leave
+    Recover
+    Discard
+}
+
+fn State.begin_curation(mut s: State, item: str, kind: str) {
+    if !s.can_curate() || s.panel != .Actions || !s.net.curation.stored.is_empty() || !s.net.curation.error.is_empty() { return }
+    let .Some(a) = s.net.account else { return }
+    let .Some(i) = s.current else { return }
+    let .Some(j) = s.books[i].edition_index(item) else { return }
+    let ed = s.books[i].editions[j]
+    if !s.curator_sees(ed) { return }
+    let op = EditionChange { kind: kind.clone(), first: ed.stamp(s.net.advertised) }
+    if kind == "metadata" {
+        if !a.metadata { return }
+        s.net.curation.values = ed.metadata_text()
+        s.net.curation.description = description_input(ed.description)
+        s.net.curation.page = .Edit
+    } else if kind == "separate" {
+        let .Some(other) = ed.pair else { return }
+        let .Some(k) = s.books[i].edition_index(other) else { return }
+        let mate = s.books[i].editions[k]
+        if !s.can_match(ed, mate, true) { return }
+        op.second = .Some(mate.stamp(s.net.advertised))
+        s.net.curation.page = .Review
+    } else {
+        if s.matches_for(ed, "", 0, 1).is_empty() { return }
+        s.net.curation.page = .Search
+    }
+    s.net.curation.draft = .Some(move op)
+}
+
+const MATCH_BATCH: u64 = 12
+
+fn State.matches_for(s: State, ed: Edition, query: str, skip: u64, limit: u64) -> Vec<(u64, u64)> {
+    let rows: Vec<(u64, u64)> = []
+    let needle = search_fold(query.trim())
+    let seen: u64 = 0
+    for i in 0..s.books.len() {
+        for j in 0..s.books[i].editions.len() {
+            let other = s.books[i].editions[j]
+            if other.pair.is_some() || other.kind == ed.kind || !s.can_match(ed, other, false) { continue }
+            if !needle.is_empty() && !search_fold("${other.title} ${other.author}").contains(needle) { continue }
+            if seen < skip { seen += 1; continue }
+            rows.push((i, j))
+            if rows.len() >= limit { return move rows }
+        }
+    }
+    move rows
+}
+
+fn State.curate(mut s: State, event: EditionEvent) {
+    let page = s.net.curation.page
+    if page == .Saving { return }
+    if page == .Closed {
+        match event {
+            .Edit { item } => s.begin_curation(item, "metadata")
+            .Separate { item } => s.begin_curation(item, "separate")
+            .Join { item } => s.begin_curation(item, "join")
+            .Recover => {
+                if s.net.curation.stored.is_empty() || !s.can_curate() { return }
+                let op = s.net.curation.recover(s)
+                s.net.curation.draft = move op
+                s.net.curation.page = .Recovery
+            }
+            _ => {}
+        }
+        return
+    }
+    s.net.curation.error = ""
+    if page == .Recovery && event is .Discard && s.can_curate() {
+        // Discard the local copy only. A timed-out operation may have committed.
+        s.net.curation.settled = true
+        s.net.curation.discard = true
+        s.net.curation.page = .Saving
+        return
+    }
+    if (page == .Leave && event is .Leave) || (page == .Recovery && event is .Back) {
+        s.net.curation.close()
+        return
+    }
+    let .Some(op) = s.net.curation.draft else { return }
+    let .Some((i, j)) = s.edition_at(op.first.item) else { s.net.curation.close(); return }
+    let ed = s.books[i].editions[j]
+    if event is .Back {
+        if page == .Review && op.kind == "join" { s.net.curation.page = .Search }
+        else if page == .Leave || (page == .Review && op.kind == "metadata") { s.net.curation.page = .Edit }
+        else if page == .Edit && !metadata_edits(ed, s.net.curation.values).is_empty() { s.net.curation.page = .Leave }
+        else { s.net.curation.close() }
+        return
+    }
+    if !s.can_curate() || ed.stamp(s.net.advertised) != op.first {
+        s.net.curation.error = "The library changed. Return to the book and refresh."
+        return
+    }
+    if page == .Search {
+        if event is .Filter { text } {
+            s.net.curation.query = text.clone()
+            s.net.curation.start = 0
+        } else if event is .Page { offset } {
+            if offset == 0 || !s.matches_for(ed, s.net.curation.query, offset, 1).is_empty() { s.net.curation.start = offset }
+        } else if event is .Choose { item } && s.edition_at(item) is .Some((k, l)) {
+            let other = s.books[k].editions[l]
+            if !s.can_match(ed, other, false) { return }
+            let updated = op.clone()
+            updated.second = .Some(other.stamp(s.net.advertised))
+            s.net.curation.draft = .Some(move updated)
+            s.net.curation.page = .Review
+        }
+    } else if page == .Edit {
+        if event is .Paragraph { n, change } {
+            s.net.curation.edit_paragraph(n, change)
+        } else if event is .Append {
+            let d = s.net.curation.description
+            if d.more() || d.lines.is_empty() || d.lines[d.lines.len() - 1].value.is_empty() { return }
+            let start = if d.lines.len() == DESCRIPTION_ROWS { d.offset + DESCRIPTION_ROWS } else { d.offset }
+            s.net.curation.values[5].push("\n")
+            let next = description_input(s.net.curation.values[5], start)
+            s.net.curation.description = move next
+        } else if event is .Lines { offset } {
+            let next = description_input(s.net.curation.values[5], offset)
+            if !next.lines.is_empty() { s.net.curation.description = move next }
+        } else if event is .Set { field, text } && field < s.net.curation.values.len() {
+            s.net.curation.values[field] = text.clone()
+            if field == 5 { s.net.curation.description = description_input(text) }
+        } else if event is .Review {
+            let updated = op.clone()
+            updated.fields = metadata_edits(ed, s.net.curation.values)
+            s.net.curation.error = metadata_problem(updated.fields, s.net.curation.values)
+            if !s.net.curation.error.is_empty() { return }
+            s.net.curation.draft = .Some(move updated)
+            s.net.curation.page = .Review
+        }
+    } else if (page == .Review || page == .Recovery) && event is .Confirm {
+        if !op.bound(s) { s.net.curation.error = "Review the latest editions before trying again."; return }
+        s.net.curation.page = .Saving
+    }
+}
+
+fn State.edition_event(mut s: State, event: EditionEvent, mut cmds: ui.Cmds<Msg>) {
+    let from = s.net.curation.page
+    let prior = s.net.curation.start
+    let trigger = ui.Id.none()
+    let body = ui.key("window").child("page")
+    if event is .Back || event is .Leave {
+        if from == .Recovery {
+            let notice = if s.panel == .Actions && s.current is .Some(i) {
+                body.child("panel").child("book-${s.books[i].id()}-${s.panel}")
+            } else { body }
+            trigger = notice.child("pending-edition").child("Review")
+        } else if s.net.curation.draft is .Some(op) && s.edition_at(op.first.item) is .Some((i, j)) {
+            let b = s.books[i]
+            let label = if op.kind == "metadata" { edit_format(b.editions[j]) }
+                else if op.kind == "join" { "Join editions" } else { "Separate editions" }
+            trigger = body.child("panel").child("book-${b.id()}-${s.panel}").child("curate-actions").child(label)
+        }
+    }
+    s.curate(event)
+    let page = s.net.curation.page
+    if from == page && !(event is .Page || event is .Lines || event is .Append) { return }
+    let root = body.child("curate")
+    if page == .Closed && !trigger.is_none() { s.form_target(trigger, mut cmds) }
+    else if page == .Edit && (event is .Lines || event is .Append) && !s.net.curation.description.lines.is_empty() {
+        let d = s.net.curation.description
+        let line = if event is .Append { d.offset + d.lines.len() - 1 } else { d.offset }
+        s.form_target(root.child("$page").child("field-5").child("line-$line"), mut cmds)
+    } else if page == .Search && event is .Page { offset } {
+        let c = s.net.curation
+        if c.draft is .Some(op) && s.edition_at(op.first.item) is .Some((i, j)) {
+            let rows = s.matches_for(s.books[i].editions[j], c.query, c.start, MATCH_BATCH + 1)
+            let label = if (prior < offset && rows.len() > MATCH_BATCH) || offset == 0 { "Next" } else { "Previous" }
+            s.form_target(root.child("$page").child("pages").child(label), mut cmds)
+        }
+    } else if page == .Edit { s.form_target(root.child("$page").child("field-0").child("value"), mut cmds) }
+    else if page == .Search { s.form_target(root.child("$page").child("search"), mut cmds) }
+    else if page == .Review || page == .Recovery || page == .Leave {
+        s.form_target(root.child("buttons").child("Back"), mut cmds)
+    }
+}

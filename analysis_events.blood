@@ -7,7 +7,7 @@ fn State.analysis_surface(s: State) -> bool {
 
 fn State.live_work(s: State) -> bool {
     let q = s.net.work
-    if !s.online() || !s.net.foreground || !s.net.catalog_ready || s.preview.is_some() ||
+    if s.net.curation.page != .Closed || !s.online() || !s.net.foreground || !s.net.catalog_ready || s.preview.is_some() ||
         s.net.transfer.stage != .Closed || q.consent.is_some() || !q.free() { return false }
     if s.settings == .Jobs && q.feed_error.is_empty() {
         for row in q.rows { if !row.expired && running_job(row.state) { return true } }

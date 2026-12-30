@@ -207,6 +207,7 @@ fn State.cancel_transfer(mut s: State) {
 fn State.finish_transfer(mut s: State, item: str, message: str) {
     s.net.clear_review_art()
     s.net.transfer = Transfer {}
+    s.net.reopen_edition = false
     s.net.reopen = item.clone()
     s.net.feedback = message.clone()
     s.net.reload = true

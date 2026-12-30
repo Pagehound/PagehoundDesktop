@@ -46,7 +46,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [x] AUTH-03 · [Activity tests](../session_use_tests.blood) cover input, focus, renewal, sleep and closing. [Disposable playback checks](../stream_tests.blood) verify which ranges count toward recent use.
 - [x] PREF-01 · [Account tests](../personal_tests.blood) verify switching, highlighting, finish defaults, storage and library totals, and revoking other sessions. Linux checks covered a stale session count, drafts and confirmation at 320–1440 px.
 - [ ] MGMT-01 · [Activity and analysis](../analysis_tests.blood) cover active jobs, retry, pause, cancel, requests and expired results. Verify successful speech processing, approval and conversion controls.
-- [ ] MGMT-03 · Join and separate editions, edit metadata and handle concurrent changes.
+- [x] MGMT-03 · [Manage editions](../edition_views.blood) matches an ebook and audiobook, separates them and edits metadata. [Tests](../curation_tests.blood) cover permissions, recovery and keyboard review. Two clients on a disposable server verified the split, join, six edited fields and a stale save that kept the newer title.
 - [ ] NET-02 · Use native file, folder and save dialogs on all targets.
 - [ ] MGMT-02 · Cover permitted administration, invitation, theme, matching, portrait, artwork, conversion and EPUB inspection workflows.
 - [ ] MGMT-04 · Upload, preview, cancel and recover interrupted transfers. Export original and converted files explicitly.

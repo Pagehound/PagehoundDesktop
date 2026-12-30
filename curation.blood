@@ -1,0 +1,162 @@
+namespace pagehound_desktop
+
+// The confirmation and any later retry refer to the exact editions reviewed.
+// Include the labels' revision even when only changing the match.
+@derive(std.Json, Eq)
+struct EditionStamp {
+    item: str
+    generation: str
+    library: str
+    visibility: str
+    audience: Option<u64>
+    metadata: u64
+    pair: u64
+}
+
+fn Edition.stamp(ed: Edition, negotiated: bool) -> EditionStamp {
+    EditionStamp { item: ed.id.clone(), generation: ed.generation.clone(), library: ed.library_id(),
+        visibility: ed.visibility.clone(), audience: if negotiated { ed.audienceRevision } else { .None },
+        metadata: ed.metadataRevision, pair: ed.pairRevision }
+}
+
+fn State.curator_sees(s: State, ed: Edition) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let scope = s.browser.scope
+    safe_item(ed.id) && !ed.generation.is_empty() && (ed.kind == "epub" || ed.kind == "audio") &&
+        a.privateLibrariesV1 == s.net.advertised && s.net.permitted(a, ed) &&
+        (scope.is_empty() || scope == ed.visibility || (scope == "shared" && !a.privateLibrariesV1) ||
+            scope == "id:${ed.library_id()}")
+}
+
+fn State.edition_at(s: State, id: str) -> Option<(u64, u64)> {
+    for i in 0..s.books.len() {
+        if s.books[i].edition_index(id) is .Some(j) { return .Some((i, j)) }
+    }
+    .None
+}
+
+fn State.can_match(s: State, ed: Edition, mate: Edition, separate: bool) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    if ed.kind == mate.kind || !s.curator_sees(ed) || !s.curator_sees(mate) { return false }
+    if !a.manage && !(a.privateLibrariesV1 && (ed.visibility == "private" || mate.visibility == "private")) { return false }
+    if separate { ed.pair == .Some(mate.id.clone()) && mate.pair == .Some(ed.id.clone()) }
+    else { ed.pair.is_none() && mate.pair.is_none() }
+}
+
+fn Edition.metadata_text(ed: Edition) -> Vec<str> {
+    let names: Vec<str> = []
+    for person in ed.contributors { names.push(person.name.clone()) }
+    let author = if names.is_empty() { ed.author.clone() } else { std.text.join(names, "; ") }
+    let series = if ed.seriesList.is_empty() { ed.series.clone() } else { ed.seriesList[0].name.clone() }
+    let number = if ed.seriesList.is_empty() { ed.number.clone() } else { ed.seriesList[0].number.clone() }
+    [ed.title.clone(), move author, move series, move number, std.text.join(ed.genres, "; "), ed.description.clone()]
+}
+
+fn metadata_label(field: u64) -> str {
+    match field {
+        0 => "Title"
+        1 => "Authors"
+        2 => "Series"
+        3 => "Number"
+        4 => "Genres"
+        _ => "Description"
+    }
+}
+
+@derive(std.Json, Eq)
+struct FieldEdit { field: u64, value: str }
+
+fn genre_names(text: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in text.split(";") {
+        if !name.trim().is_empty() { names.push(name.trim()) }
+    }
+    move names
+}
+
+fn metadata_edits(ed: Edition, values: Vec<str>) -> Vec<FieldEdit> {
+    let fields: Vec<FieldEdit> = []
+    let prior = ed.metadata_text()
+    if values.len() == prior.len() {
+        for field in 0..values.len() {
+            if values[field].trim() != prior[field].trim() {
+                if field == 4 && genre_names(values[field]) == ed.genres { continue }
+                fields.push(FieldEdit { field, value: values[field].trim() })
+            }
+        }
+    }
+    move fields
+}
+
+fn metadata_problem(fields: Vec<FieldEdit>, values: Vec<str>) -> str {
+    if fields.is_empty() { return "Change a field before reviewing." }
+    for edit in fields {
+        let n = edit.field
+        if n == 0 && edit.value.is_empty() { return "Enter a title." }
+        if n == 4 {
+            let genres = genre_names(edit.value)
+            if genres.len() > 256 { return "Use up to 256 genres." }
+            for g in genres { if g.len() > 256 { return "One of the genres is too long." } }
+        } else if edit.value.len() > (if n == 3 { 128 } else if n == 5 { 64000 } else { 4096 }) {
+            return "Shorten the ${metadata_label(n)} field."
+        }
+        if (n == 2 || n == 3) && values[2].trim().is_empty() && !values[3].trim().is_empty() {
+            return "Enter a series or clear its number."
+        }
+    }
+    ""
+}
+
+@derive(std.Json)
+struct EditionChange {
+    id: str = ""
+    kind: str
+    first: EditionStamp
+    second: Option<EditionStamp> = .None
+    fields: Vec<FieldEdit> = []
+}
+
+fn EditionChange.bound(op: EditionChange, s: State) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let .Some((i, j)) = s.edition_at(op.first.item) else { return false }
+    let ed = s.books[i].editions[j]
+    if !s.curator_sees(ed) || op.first != ed.stamp(s.net.advertised) { return false }
+    if op.kind == "metadata" {
+        if !a.metadata || op.second.is_some() { return false }
+        let values = ed.metadata_text()
+        for edit in op.fields {
+            if edit.field >= values.len() { return false }
+            values[edit.field] = edit.value.clone()
+        }
+        return metadata_problem(op.fields, values).is_empty() && metadata_edits(ed, values) == op.fields
+    }
+    if (op.kind != "join" && op.kind != "separate") || !op.fields.is_empty() { return false }
+    let .Some(second) = op.second else { return false }
+    let .Some((k, l)) = s.edition_at(second.item) else { return false }
+    let mate = s.books[k].editions[l]
+    second == mate.stamp(s.net.advertised) && s.can_match(ed, mate, op.kind == "separate")
+}
+
+// Optional fields must be absent, including on servers without audiences.
+// A null is a write for some metadata fields and an error for others.
+fn EditionChange.wire(op: EditionChange) -> str {
+    let ed = op.first
+    let base = if op.kind == "metadata" { ed.metadata } else { ed.pair }
+    let parts: Vec<str> = ["\"id\":${std.json.encode(op.id)}", "\"kind\":${std.json.encode(op.kind)}",
+        "\"item\":${std.json.encode(ed.item)}", "\"generation\":${std.json.encode(ed.generation)}", "\"base\":$base"]
+    if ed.audience is .Some(rev) { parts.push("\"audienceRevision\":$rev") }
+    if op.second is .Some(mate) {
+        parts.push("\"pairRevision\":$base")
+        parts.push("\"other\":${std.json.encode(mate.item)}")
+        parts.push("\"otherGeneration\":${std.json.encode(mate.generation)}")
+        parts.push("\"otherBase\":${mate.pair}")
+        if mate.audience is .Some(rev) { parts.push("\"otherAudienceRevision\":$rev") }
+    }
+    let keys = ["title", "author", "series", "number", "genres", "description"]
+    for edit in op.fields {
+        if edit.field >= keys.len() { return "" }
+        let value = if edit.field == 4 { std.json.encode(genre_names(edit.value)) } else { std.json.encode(edit.value) }
+        parts.push("\"${keys[edit.field]}\":$value")
+    }
+    "{${std.text.join(parts, ",")}}"
+}

@@ -22,6 +22,7 @@ fn progress_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
         confirm_progress(mut v, b, p, intent, t)
         return
     }
+    edition_actions(mut v, s, b, t, width)
     let tools = if width >= 460.0 { v.open_row("tools", ui.Box { gap: 8.0 }) }
         else { v.open_col("tools", ui.Box { gap: 4.0 }) }
     action(mut v, t, "Add to collection", .Show { panel: .Collections })

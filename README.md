@@ -29,7 +29,9 @@ Open **Contents** to jump to a section or find a passage. Use **Text** to adjust
 
 Select a book and open **••• → Book details** to see its editions, saved places and publishing information.
 
-Open **••• → Manage editions** and select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
+Under **••• → Manage editions**, choose **Join editions** to find the other format by title or author. **Separate editions** splits the book again. You can also edit the details of each format. These actions depend on your library permissions.
+
+To change your progress, select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
 
 If another app saved a different listening time, **Review listening times** lets you choose which one to keep.
 

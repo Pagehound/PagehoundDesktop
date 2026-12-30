@@ -1,0 +1,136 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq, std.Show)
+enum CuratePage { Closed, Search, Edit, Review, Saving, Recovery, Leave }
+
+struct Curation {
+    page: CuratePage = .Closed
+    draft: Option<EditionChange> = .None
+    values: Vec<str> = []
+    description: DescriptionInput = DescriptionInput {}
+    query: str = ""
+    start: u64 = 0
+    error: str = ""
+    path: str = ""
+    stored: str = ""
+    ready: bool = false
+    settled: bool = false
+    discard: bool = false
+    feedback: str = ""
+}
+
+fn Curation.close(mut c: Curation) {
+    let path = std.mem.take(mut c.path)
+    let stored = std.mem.take(mut c.stored)
+    c = Curation { path, stored }
+}
+
+fn State.can_curate(s: State) -> bool {
+    s.transfer_ready() && s.mini.is_none() && !s.player.playing && s.edit is .None &&
+        s.preview.is_none() && s.settings == .Closed && s.net.parked_upload.is_none() &&
+        s.net.decisions.draft.is_none() && !s.net.decisions.failed && !s.net.update_pairs &&
+        s.net.check_media.is_empty() && !s.net.conflict && !s.net.confirm_logout
+}
+
+fn State.curation_request(s: State, bearer: str) -> Option<Request> {
+    let c = s.net.curation
+    let .Some(op) = c.draft else { return .None }
+    if !s.can_curate() || c.page != .Saving || !c.ready || !op.bound(s) || (try std.Uuid.parse(op.id)) is .Err ||
+        c.stored != std.json.encode(op) { return .None }
+    .Some(Request { method: 1, path: "/v1/change", token: bearer.clone(), body: op.wire() })
+}
+
+@derive(std.Json, Copy)
+struct EditionReceipt { revision: u64, otherRevision: Option<u64> = .None }
+
+fn EditionChange.accepts(op: EditionChange, data: str) -> bool {
+    let .Ok(r) = try std.json.decode<EditionReceipt>(data) else { return false }
+    if op.second is .Some(mate) {
+        return r.revision > op.first.pair && r.otherRevision is .Some(other) && other > mate.pair
+    }
+    r.revision > op.first.metadata && r.otherRevision.is_none()
+}
+
+const UNKNOWN_EDITION: str = "The server didn’t confirm the edition change."
+
+fn State.curation_result(mut s: State, code: i32, data: str) {
+    let .Some(op) = s.net.curation.draft else { return }
+    let success = code == 200 && op.accepts(data)
+    let known = success || code == 400 || code == 403 || code == 404 || code == 409 || code == 422 || code == 426
+    s.net.curation.ready = false
+    s.net.curation.settled = true
+    s.net.curation.discard = known
+    s.net.curation.feedback = if !known { UNKNOWN_EDITION }
+        else if code == 403 { "You don’t have permission to make this change." }
+        else if code == 409 || code == 404 { "The editions changed. Review the latest details before trying again." }
+        else if !success { "The server declined this change." }
+        else if op.kind == "join" { "Editions joined." }
+        else if op.kind == "separate" { "Editions separated." }
+        else { "Changes saved." }
+    if code == 426 { s.net.reauthenticate = true }
+}
+
+fn Curation.recover(c: Curation, s: State) -> Option<EditionChange> {
+    if (try std.json.decode<EditionChange>(c.stored)) is .Ok(op) && (try std.Uuid.parse(op.id)) is .Ok &&
+        std.json.encode(op) == c.stored && op.bound(s) { return .Some(move op) }
+    .None
+}
+
+fn State.prepare_curation(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !s.online() || !s.net.catalog_ready { return }
+    if s.net.progress.path.is_empty() {
+        if s.net.curation.page == .Saving {
+            s.net.curation.page = .Review
+            s.net.curation.error = "Can’t save this change on this device."
+        }
+        return
+    }
+    let failed = "Can’t save this change. Check storage and close other Pagehound windows."
+    if s.net.curation.path.is_empty() {
+        let path = "${s.net.progress.path}.edition"
+        let .Some(data) = stored_commit(path) else {
+            s.net.curation.path = move path
+            s.net.curation.page = .Closed
+            s.net.curation.error = "Can’t read the saved edition change."
+            return
+        }
+        s.net.curation.path = move path
+        s.net.curation.stored = move data
+    }
+    if s.net.curation.settled {
+        let feedback = std.mem.take(mut s.net.curation.feedback)
+        if s.net.curation.discard && !store_record(s.net.curation.path, s.net.curation.stored, "") {
+            feedback = "Check the latest details. The saved request couldn’t be cleared."
+        }
+        let item = if s.net.curation.draft is .Some(op) { op.first.item.clone() } else { "" }
+        // A title edit can also change an automatic match. Rebuild from
+        // scratch, including the server's current places for both editions.
+        s.await_catalog(false)
+        s.net.feedback = move feedback
+        s.net.reopen = move item
+        s.net.reopen_edition = true
+        s.net.reload = true
+        return
+    }
+    if s.net.curation.page != .Saving || s.net.curation.ready { return }
+    let .Some(op) = s.net.curation.draft.clone() else { return }
+    let prior = s.net.curation.stored.clone()
+    s.net.curation.page = if prior.is_empty() { .Review } else { .Recovery }
+    if !s.can_curate() || !op.bound(s) {
+        s.net.curation.error = "The editions or your permissions changed."
+        return
+    }
+    if prior.is_empty() {
+        let .Ok(id) = try std.Uuid.v4() else { s.net.curation.error = failed; return }
+        op.id = id.text()
+    }
+    let data = std.json.encode(op)
+    if (!prior.is_empty() && prior != data) || !store_record(s.net.curation.path, prior, data) {
+        s.net.curation.error = failed
+        return
+    }
+    s.net.curation.stored = move data
+    s.net.curation.draft = .Some(move op)
+    s.net.curation.page = .Saving
+    s.net.curation.ready = true
+}

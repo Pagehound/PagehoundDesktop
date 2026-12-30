@@ -41,6 +41,7 @@ fn State.request_for(s: State) -> Option<Request> {
             c.transfer.request(bearer, c.advertised)
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs => s.work_request(bearer)
+        .SaveEdition => s.curation_request(bearer)
         .SaveCollection => c.collections.request(bearer)
         .RefreshLists => .Some(Request { path: "/v1/catalog", token: bearer.clone(), limit: 8388608 })
         .Discover => .Some(Request { path: "/v1/info" })
@@ -153,6 +154,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.check_follow() { .CheckFollow } else { .SavePlace }
     } else if s.net.edits.pending.is_some() && !s.net.edits.dirty && s.net.edits.problem.is_empty() {
         s.net.job = if s.net.edits.reviewing { .RefreshEdit } else { .SaveEdit }
+    } else if s.net.curation.ready {
+        s.net.job = .SaveEdition
     } else if s.net.collections.ready() {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
@@ -477,6 +480,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .SaveEdition { s.curation_result(-1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
             if job == .Biography { return }
@@ -513,6 +517,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.negotiated(bytes.to_str() ?? "")
         return
     }
+    if job == .SaveEdition { s.curation_result(code, bytes.to_str() ?? ""); return }
     if work_job(job) { s.work_result(job, code, bytes.to_str() ?? ""); return }
     if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, code, bytes.to_str() ?? ""); return }
     if job == .Transfer { s.transfer_result(code, bytes.to_str() ?? ""); return }
@@ -669,6 +674,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.edits.dirty { s.prepare_edits() }
     if s.net.collections.dirty { s.prepare_collections() }
     if s.net.work.dirty { s.prepare_work() }
+    if s.net.curation.page == .Saving && !s.net.curation.ready { s.prepare_curation() }
     if s.net.request != 0 {
         if !poll && s.net.job != .Cover { return }
         let id = s.net.request
@@ -696,6 +702,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     s.prepare_edits()
     s.prepare_collections()
     s.prepare_work()
+    s.prepare_curation()
     s.prepare_transfer()
     if s.net.reauthenticate {
         let message = if s.net.confirm_clear || s.net.collections.dirty || s.net.work.dirty { "Check the saved request after signing in again." }
@@ -723,7 +730,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     if s.net.job == .Ebook && s.net.ranged is .Some(r) && std.sys.Clock.now() / 1000000 < r.retry_at { return }
     s.net.usage.sent = s.net.usage.latest
-    let .Some(req) = s.request_for() else { s.receive(-1, []); return }
+    let .Some(req) = s.request_for() else { s.request_failed(); return }
     if s.net.job == .SaveEdit && s.net.edits.requested.is_none() {
         s.net.edits.requested = .Some(s.net.edits.now)
     }
@@ -740,7 +747,14 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     if s.net.job == .Login { s.net.clear_password() }
     if s.net.request == 0 {
-        if s.net.job == .SaveEdit { s.net.edits.requested = .None }
-        s.receive(-1, [])
+        s.request_failed()
     }
+}
+
+// A rejected request never creates a handle to poll. Finish its local
+// journal transition now so the next frame can start the replacement load.
+fn State.request_failed(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.job == .SaveEdit { s.net.edits.requested = .None }
+    s.receive(-1, [])
+    if s.net.curation.settled { s.prepare_curation() }
 }

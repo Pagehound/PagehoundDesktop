@@ -36,6 +36,8 @@ A separate pending edit file can contain the edition, request ID, kind of edit, 
 
 Desktop sends collection names and the books you add or remove to your server. While an edit is pending, a separate file in your Pagehound data folder can contain the collection name and ID, edition IDs, action, revisions and request IDs. If you quit or sign out before the reply arrives, Desktop asks before retrying the change on that account. A confirmed or discarded request clears the file. Discarding a request leaves any completed steps on the server.
 
+When you join or separate editions, Desktop sends both edition IDs and their versions to your server. An edit sends the edition ID, its version and the fields you changed, which may include a description or contributor names. Desktop saves the request in your Pagehound data folder until the server responds or you discard the request. Discarding a request cannot undo a change the server already accepted.
+
 When you open Activity, Desktop requests the jobs visible to your account. It checks active jobs while their screen is in focus. Analysis commands identify both editions, the job, the action and the revisions you reviewed. Desktop saves this request and its ID in your Pagehound data folder until the server responds or you discard it. After an interruption, Desktop asks before retrying the same change on your account.
 
 When you apply Theme or Style while signed in, Desktop saves that choice to your account if the server supports it.
@@ -58,7 +60,7 @@ If you build it from source, the build tools may download software from GitHub a
 
 Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login and cached server artwork. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
 
-To discard pending positions and edits for all accounts, quit Desktop and delete the files named `place-*.json`, `place-*.json.book`, `place-*.json.analysis`, `place-*.json.collection` and `place-*.json.transfer` in the Pagehound/Desktop application data folder. An unsent change removed this way cannot be recovered.
+To discard pending positions and edits for all accounts, quit Desktop and delete the files named `place-*.json`, `place-*.json.book`, `place-*.json.analysis`, `place-*.json.collection`, `place-*.json.edition` and `place-*.json.transfer` in the Pagehound/Desktop application data folder. An unsent change removed this way cannot be recovered.
 
 Choose Remove from library on a device book to remove its entry and local cover. The original file stays where you put it. To clear all device entries and covers, quit Desktop and remove device-books.json and cover-*.jpg from the Pagehound/Desktop application data folder. You can also delete the artwork folder to clear cached server images.
 

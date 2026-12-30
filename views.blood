@@ -37,6 +37,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
     match msg {
         .Select { mode } => .Some(mode_glyph(mode))
         .StartAt { source } => .Some(mode_glyph(source))
+        .Curate { event: .Edit { .. } } => .Some(if label == "Edit ebook" { .Book } else { .Headphones })
+        .Curate { event: .Join { .. } } => .Some(.Narration)
         .ManageEdition { value: .Audio } => .Some(.Headphones)
         .ManageEdition { value: .Ebooks } => .Some(.Book)
         .CloseAudio => .Some(.Close)
@@ -275,6 +277,15 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let margin = page_margin(v.width())
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     quit_keys(mut v)
+    if s.net.curation.page != .Closed {
+        v.key(.Escape, ui.Mods {}, .Curate { event: .Back })
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, 0.0),
+            style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+            form_tabs(mut v)
+            curation_page(mut v, s, t, width)
+        }
+        return
+    }
     if s.preview.is_none() && s.book_page != .Options {
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
     }
@@ -333,6 +344,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
         if s.form_root() == v.scope_id() { form_tabs(mut v) }
         if !s.reading_page() { masthead(mut v, s, t, width) }
+        if (s.current.is_none() || (s.panel == .Details && s.book_page == .Summary)) &&
+            !s.net.curation.stored.is_empty() && s.can_curate() { pending_edition(mut v, s, t) }
         if s.online() && !s.net.work.problem.is_empty() { work_notice(mut v, s, t) }
         if s.online() && !s.net.collections.problem.is_empty() { collection_notice(mut v, s.net.collections, t) }
         if s.online() && !s.net.edits.problem.is_empty() { edit_notice(mut v, s.net.edits, t) }
