@@ -121,6 +121,10 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
     if msg is .SearchFocus { id } { cmds.focus(id); return true }
     if msg is .Quit { return false }
+    if msg is .ForgetLogin {
+        if !s.online() && !s.net.loading() { s.disconnect("") }
+        return true
+    }
     if msg is .SignOut {
         if s.net.job != .Logout { s.leave_account() }
         return true
@@ -373,6 +377,7 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .RestoreLogin && !s.online() && !s.net.loading() { s.restore_login(); return }
     if msg is .SignIn { s.net.usage.now = wall_ms() }
     if s.online() {
         s.net.edits.now = std.sys.Clock.now() / 1000000

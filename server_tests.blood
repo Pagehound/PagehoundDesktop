@@ -635,3 +635,50 @@ test "stale preview survives navigation but never suppresses a new request" {
     reply(mut s, 404)
     assert s.books[0].cover.is_none() && s.net.release.len() == 1
 }
+
+priv fn restoring_fixture(mut s: State) {
+    let .Ok(server) = try std.json.decode<ServerId>(empty_page()) else { assert false; return }
+    let r = LoginRecord { server, origin: "https://books.example.org", install: "fixture", user: "a", private_scope: false,
+        tokens: Tokens { accessToken: "bearer", refreshToken: "rotate" } }
+    assert r.valid("fixture") && !r.valid("other")
+    s.login.record = .Some(r.clone())
+    s.net = Connection { job: .Discover, origin: r.origin.clone(), restoring: true, saved: true }
+    let .Some(req) = s.request_for() else { assert false; return }
+    assert req.path == "/v1/info" && req.token.is_empty() && req.body.is_empty()
+}
+
+test "restore checks the instance first and preserves a saved login during outages" {
+    let s = State { books: [] }
+    restoring_fixture(mut s)
+    reply(mut s, 200, empty_page().replace("one", "other"))
+    assert s.login.forget && s.net.job == .Idle && s.net.tokens.accessToken.is_empty()
+    for stage in 0..3 {
+        let q = State { books: [] }
+        restoring_fixture(mut q)
+        if stage > 0 {
+            reply(mut q, 200, empty_page())
+            assert q.net.job == .Catalog && q.net.tokens.accessToken == "bearer" && !q.online()
+            if stage == 2 { reply(mut q, 401); assert q.net.job == .Renew }
+        }
+        reply(mut q, 503)
+        assert !q.login.forget && q.net.saved && !q.online() && q.net.job == .Idle && q.net.tokens.refreshToken.is_empty()
+    }
+}
+
+test "restore publishes only a verified catalog and handles revocation and upgraded grants" {
+    let s = State { books: [] }
+    restoring_fixture(mut s)
+    reply(mut s, 200, empty_page())
+    reply(mut s, 200, empty_page())
+    assert s.online() && !s.net.restoring && s.net.catalog_ready
+    s.leave_account()
+    assert s.login.forget && s.net.job == .Logout
+    let q = State { books: [] }
+    restoring_fixture(mut q)
+    reply(mut q, 200, empty_page().replace("\"product\":", "\"privateLibrariesV1\":true,\"product\":"))
+    let .Some(req) = q.request_for() else { assert false; return }
+    assert req.path == "/v1/session/capabilities" && req.token == "bearer"
+    reply(mut q, 401)
+    reply(mut q, 401)
+    assert q.login.forget && !q.online() && q.net.tokens.accessToken.is_empty()
+}

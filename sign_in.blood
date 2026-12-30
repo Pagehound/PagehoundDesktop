@@ -15,6 +15,7 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
             v.describe_heading()
             if c.loading() {
                 let text = match c.job {
+                    .Idle => "Opening saved sign-in…"
                     .Discover => "Checking the server…"
                     .Login => "Signing in…"
                     .Logout => "Signing out…"
@@ -22,7 +23,16 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
                 }
                 account_text(mut v, t, "progress", text)
                 v.describe_live_polite()
-                if c.job != .Logout { action(mut v, t, "Cancel", .SignOut) }
+                if c.job != .Logout { action(mut v, t, if c.restoring || c.opening_store { "Forget sign-in" } else { "Cancel" }, .SignOut) }
+                return
+            }
+            if c.saved {
+                account_text(mut v, t, "server", c.origin)
+                account_text(mut v, t, "error", c.notice)
+                v.row("recovery", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Forget sign-in", .ForgetLogin)
+                    action(mut v, t, "Try again", .RestoreLogin, true)
+                }
                 return
             }
             let label = v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))
@@ -57,6 +67,7 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
 
 fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
     let c = s.net
+    if s.online() && !c.catalog_ready && !c.loading() && !c.reload && !c.conflict { action(mut v, t, "Retry", .Reload, true) }
     if !s.online() {
         action(mut v, t, "Sign in to Pagehound", .Settings { screen: .Account }, true)
         return
@@ -85,8 +96,7 @@ fn account_notice(mut v: ui.View<Msg>, c: Connection, t: Palette) {
         account_text(mut v, t, "message", c.notice)
         v.describe_live_polite()
         v.row("resolve", ui.Box { gap: 8.0 }) { mut v =>
-            if !c.catalog_ready { action(mut v, t, "Retry", .Reload, true) }
-            else if c.conflict {
+            if c.conflict {
                 action(mut v, t, "Review", .ReviewLook, true)
                 action(mut v, t, "Discard", .DiscardLook)
             } else { action(mut v, t, "Dismiss", .DismissNotice) }

@@ -68,6 +68,9 @@ enum Msg {
     ConfirmAction
     CancelAction
     SignIn
+    RestoreLogin
+    ForgetLogin
+    LocalLibrary
     SignOut
     Reload
     Poll
@@ -139,6 +142,7 @@ struct State {
     from_login: bool = false
     net: Connection = Connection {}
     artwork: Artwork = Artwork {}
+    login: LoginStore = LoginStore {}
     folds: Map<u32, str> = Map.new<u32, str>()
     decoder: bool = false
     stream: Stream = Stream {}
@@ -204,7 +208,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
-    if s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
+    if s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(45), .Poll)
     }
     if s.online() && s.panel == .Marks && s.current is .Some(i) {
@@ -424,7 +428,16 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
         }
         let state = samples(root)?
         let home = data_folder()
-        if !home.is_empty() { state.artwork.root = "${home}artwork" }
+        if home.is_empty() { std.sys.Stdio.eprintln("Pagehound could not open its data folder."); return 2 }
+        let .Ok(guard) = try std.sys.Fs.try_lock_path("${home}library") else { return 2 }
+        let .Some(lock) = move guard else {
+            std.sys.Stdio.eprintln("Pagehound is already open.")
+            return 2
+        }
+        defer lock.release()
+        state.artwork.root = "${home}artwork"
+        state.login.home = home.clone()
+        state.login.marker = read_journal("${home}signed-in") ?? ""
         state.decoder = Media.available() != 0
         state.settings = .Account
         state.policy = std.sys.Fs.read_text("${root}PRIVACY.md") ?? ""
@@ -452,11 +465,15 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
             std.sys.Stdio.eprintln("Pagehound could not open a native window. Check your display and graphics driver.")
             return 2
         }
+        state.restore_login()
+        app.invalidate(1)
         while app.next(mut state, shell, draw, |mut s, move msg, mut cmds| {
             s.update_client(move msg, mut cmds)
         }) {
             state.measure_reader(mut app)
+            state.sync_login()
             state.sync_art()
+            if state.net.job == .Discover && state.net.request == 0 { state.pump(false) }
             if !state.net.image.is_empty() || !state.net.lookup.is_empty() || !state.net.release.is_empty() {
                 let _ = app.with_window(1) { mut w => state.images(mut w) }
                 app.invalidate(1)
@@ -488,10 +505,15 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
                 let listing = state.net.collections.pending.is_some() && state.net.collections.problem.is_empty()
                 let draft = state.net.transfer.stage
                 let reporting = state.net.usage.pending || state.net.job == .Activity || state.net.retry == .Activity
-                if !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
+                if state.net.job != .Renew && !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
                 state.pump(true)
                 std.time.sleep(std.time.millis(15))
             }
+        }
+        for _ in 0..200 {
+            state.sync_login()
+            if state.login.worker == 0 { break }
+            std.time.sleep(std.time.millis(10))
         }
         state.sync_art()
         0

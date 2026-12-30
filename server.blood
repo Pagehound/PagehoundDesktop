@@ -1,6 +1,8 @@
 namespace pagehound_desktop
 
 extern service HTTPS {
+    fn vault_start(operation: i32, data: [u8]) -> i32 = "ph_vault_start"
+    fn vault_finish(mut out: [u8]) -> i32 = "ph_vault_finish"
     fn pick(mut out: [u8]) -> i32 = "ph_pick"
     fn open_file(path: [u8]) -> u64 = "ph_open_file"
     fn file_size(handle: u64) -> u64 = "ph_file_size"
@@ -40,6 +42,7 @@ fn State.request_for(s: State) -> Option<Request> {
         .SaveCollection => c.collections.request(bearer)
         .RefreshLists => .Some(Request { path: "/v1/catalog", token: bearer.clone(), limit: 8388608 })
         .Discover => .Some(Request { path: "/v1/info" })
+        .Capabilities => .Some(Request { method: 1, path: "/v1/session/capabilities", token: bearer.clone(), body: "{\"capabilities\":[\"privateLibrariesV1\"]}" })
         .Login => .Some(Request { method: 1, path: "/v1/session",
             body: c.login_body() })
         .Renew => .Some(Request { method: 1, path: "/v1/refresh",
@@ -181,6 +184,7 @@ fn State.network_error(mut s: State, reason: str) {
     s.net.bytes = 0
     s.net.job = .Idle
     s.net.retry = .Idle
+    if s.net.restoring { s.restore_error(reason); return }
     if s.net.keep_settings {
         // Keep a same-account draft even if the new catalog is unavailable.
         // Until a retry succeeds, no edition can use stale switching revisions.
@@ -225,6 +229,15 @@ fn State.authenticated(mut s: State, data: str) {
     if s.net.server != .Some(id) || account.userId.is_empty() || account.username.is_empty() ||
         !valid_token(tokens.accessToken) || !valid_token(tokens.refreshToken) { s.disconnect(invalid); return }
     let previous = s.net.targets()
+    if s.net.restoring && s.net.retry == .Capabilities && !account.privateLibrariesV1 {
+        if s.net.account is .Some(old) && old.userId == account.userId {
+            s.net.tokens = move tokens
+            s.net.job = .Capabilities
+            return
+        }
+        s.disconnect(invalid)
+        return
+    }
     if !s.net.grants(account, data) { s.disconnect("Unable to verify library access. Sign in again."); return }
     let next = s.net.retry
     if s.net.account is .Some(old) {
@@ -274,7 +287,8 @@ fn State.accept_page(mut s: State, data: str) {
         return
     }
     if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
-    if account != grants {
+    if s.net.restoring && s.net.pages.is_empty() { s.net.account = .Some(grants.clone()) }
+    else if account != grants {
         s.clear_remote()
         s.net.account = .Some(grants.clone())
         // The first page following a 410 already starts a fresh snapshot.
@@ -374,6 +388,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
     }
     if job == .Renew {
         if code != 200 {
+            if s.net.restoring && (code < 1 || code >= 500 || code == 429) { s.restore_error("Couldn’t renew your session."); return }
             if code == 401 || !s.online() { s.disconnect("The session couldn’t be renewed. Sign in again."); return }
             let job = s.net.retry
             s.net.retry = .Idle
@@ -382,12 +397,17 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
             if job == .Personal { s.personal_reply(-1, ""); return }
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
-            if work_job(job) { s.work_result(job, -1, ""); return }
+            if s.net.restoring && (code == 403 || code == 426) { s.disconnect("Access changed. Sign in again."); return }
+    if job == .Capabilities && code == 200 {
+        s.negotiated(bytes.to_str() ?? "")
+        return
+    }
+    if work_job(job) { s.work_result(job, -1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
-            if job == .Cover { return }
+            if job == .Cover { s.net.covers.clear(); return }
             if job == .ShareCover { s.net.review_next += 1; return }
-            if job == .CheckMedia { s.clear_remote(); s.network_error("Refresh your library to check access."); return }
+            if job == .CheckMedia { s.clear_remote(false); s.network_error("Refresh your library to check access."); return }
             if job == .CheckDecisions { s.decisions_error(); return }
             if edit_job(job) {
                 if s.net.edits.changed { return }
@@ -413,6 +433,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         s.disconnect("Your session expired. Sign in again.")
         return
     }
+    if s.net.restoring && (code == 403 || code == 426) { s.disconnect("Access changed. Sign in again."); return }
+    if job == .Capabilities && code == 200 {
+        s.negotiated(bytes.to_str() ?? "")
+        return
+    }
     if work_job(job) { s.work_result(job, code, bytes.to_str() ?? ""); return }
     if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, code, bytes.to_str() ?? ""); return }
     if job == .Transfer { s.transfer_result(code, bytes.to_str() ?? ""); return }
@@ -422,7 +447,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
             ed.id == item && s.same_audience(bytes.to_str() ?? "") {
             s.net.read_error = "The server can’t open this file. Check that the library is mounted."
         } else {
-            s.clear_remote()
+            s.clear_remote(code == 401 || code == 403 || code == 404 || code == 200)
             s.settings = .Appearance
             s.network_error("Couldn’t confirm access to this book. Refresh your library.")
         }
@@ -504,6 +529,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         }
         let .Ok(features) = try std.json.decode<Features>(data) else { s.network_error("Couldn’t verify the server features."); return }
         s.net.advertised = features.privateLibrariesV1
+        if s.net.restoring { s.verified_server(id); return }
         s.net.server = .Some(move id)
         s.net.job = .Login
     } else if job == .Login {

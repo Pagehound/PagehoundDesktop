@@ -1,0 +1,146 @@
+namespace pagehound_desktop
+
+// Only this record goes into the OS vault. Rebuild all grants from the live
+// catalog, and never put the password, a token, or a user ID in the marker.
+@derive(std.Json)
+struct LoginRecord {
+    install: str
+    origin: str
+    server: ServerId
+    user: str
+    private_scope: bool
+    tokens: Tokens
+}
+
+struct LoginStore {
+    home: str = ""
+    marker: str = ""
+    record: Option<LoginRecord> = .None
+    worker: i32 = 0
+    forget: bool = false
+    failed: bool = false
+}
+
+fn LoginRecord.valid(r: LoginRecord, marker: str) -> bool {
+    !marker.is_empty() && r.install == marker && server_origin(r.origin) == .Some(r.origin.clone()) &&
+        r.server.product == "Pagehound" && r.server.version == 1 && !r.server.instance.is_empty() &&
+        r.server.generation > 0 && !r.user.is_empty() && valid_token(r.tokens.accessToken) && valid_token(r.tokens.refreshToken)
+}
+
+fn State.restore_login(mut s: State) needs { HTTPS } {
+    if s.login.home.is_empty() || s.login.worker != 0 || s.login.forget { return }
+    s.settings = .Account
+    s.net.notice = ""
+    if s.login.record.is_some() {
+        s.net.saved = true
+        s.net.restoring = true
+        s.net.job = .Discover
+        return
+    }
+    if s.login.marker.is_empty() { return }
+    if HTTPS.vault_start(1, []) == 0 { s.net.saved = true; s.net.notice = "Unlock the saved sign-in and try again."; return }
+    s.login.worker = 1
+    s.net.opening_store = true
+}
+
+fn State.restore_error(mut s: State, reason: str) {
+    let origin = std.mem.take(mut s.net.origin)
+    let release = std.mem.take(mut s.net.release)
+    s.net = Connection { origin, release, saved: true, notice: reason.clone() }
+    s.settings = .Account
+}
+
+fn State.verified_server(mut s: State, id: ServerId) {
+    let .Some(r) = s.login.record else { s.disconnect("Sign in again."); return }
+    if r.server != id || s.net.origin != r.origin || (!s.net.advertised && r.private_scope) {
+        s.disconnect("This server has changed. Sign in again.")
+        return
+    }
+    s.net.server = .Some(id.clone())
+    s.net.account = .Some(Account { userId: r.user.clone(), username: "", libraries: [], download: false,
+        privateLibrariesV1: r.private_scope })
+    s.net.tokens = r.tokens.clone()
+    s.net.job = if s.net.advertised && !r.private_scope { .Capabilities } else { .Catalog }
+}
+
+fn State.negotiated(mut s: State, data: str) {
+    let .Some(r) = s.login.record else { s.disconnect("Sign in again."); return }
+    if (try std.json.decode<ServerId>(data)) is .Ok(id) && id == r.server &&
+        (try std.json.decode<Account>(data)) is .Ok(a) && a.userId == r.user && a.privateLibrariesV1 && s.net.grants(a, data) {
+        s.net.account = .Some(move a)
+        s.net.job = .Catalog
+        return
+    }
+    s.disconnect("Couldn’t verify library access. Sign in again.")
+}
+
+priv fn State.store_failure(mut s: State) {
+    s.login.failed = true
+    s.net.notice = "Sign-in couldn’t be saved. You’ll need to sign in next time."
+}
+
+fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std.os.Libc } {
+    if s.login.home.is_empty() { return }
+    let path = "${s.login.home}signed-in"
+    if s.login.forget {
+        s.login.record = .None
+        s.login.failed = false
+        s.net.saved = false
+        if !s.login.marker.is_empty() && (try std.sys.Fs.write_atomic(path, [])) is .Ok { s.login.marker = "" }
+    }
+    if s.login.worker != 0 {
+        let buf = Vec.filled<u8>(16384, 0)
+        let n = HTTPS.vault_finish(mut buf)
+        if n == -2 { return }
+        let op = std.mem.replace(mut s.login.worker, 0)
+        s.net.opening_store = false
+        if op == 3 {
+            s.login.forget = false
+            if n < 0 {
+                s.net.notice = "Couldn’t clear the login from secure storage. Unlock it and try again."
+                s.net.saved = true
+            } else { s.login.marker = "" }
+            return
+        }
+        if !s.login.forget && op == 1 {
+            if n < 0 { s.restore_error("Unlock the saved sign-in and try again."); return }
+            if n > 0 && n.to_u64() <= buf.len() && (try buf[0..n.to_u64()].to_str()) is .Ok(text) &&
+                (try std.json.decode<LoginRecord>(text)) is .Ok(r) && r.valid(s.login.marker) {
+                s.net.origin = r.origin.clone()
+                s.login.record = .Some(move r)
+                s.restore_login()
+                return
+            }
+            s.login.forget = true
+            s.artwork.purge = true
+        }
+        if !s.login.forget && op == 2 {
+            if n < 0 || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(s.login.marker))) is .Err {
+                s.store_failure()
+                s.login.record = .None
+                if (try std.sys.Fs.write_atomic(path, [])) is .Ok { s.login.marker = "" }
+                return
+            }
+        }
+    }
+    if s.login.forget {
+        if HTTPS.vault_start(3, []) != 0 { s.login.worker = 3 }
+        else { s.login.forget = false; s.net.saved = true; s.net.notice = "Couldn’t clear the saved sign-in." }
+        return
+    }
+    if s.login.failed || (!s.online() && !s.net.restoring) || s.net.job == .Logout || s.net.retry == .Logout { return }
+    let .Some(server) = s.net.server else { return }
+    let .Some(a) = s.net.account else { return }
+    if s.login.record is .Some(old) && old.tokens.refreshToken == s.net.tokens.refreshToken &&
+        old.tokens.accessToken == s.net.tokens.accessToken && old.private_scope == a.privateLibrariesV1 { return }
+    if s.login.marker.is_empty() {
+        let .Ok(nonce) = try std.Uuid.v4() else { s.store_failure(); return }
+        s.login.marker = nonce.text()
+    }
+    let record = LoginRecord { install: s.login.marker.clone(), origin: s.net.origin.clone(), server: server.clone(),
+        user: a.userId.clone(), private_scope: a.privateLibrariesV1, tokens: s.net.tokens.clone() }
+    if !record.valid(s.login.marker) { return }
+    if HTTPS.vault_start(2, std.bytes.of_str(std.json.encode(record))) == 0 { s.store_failure(); return }
+    s.login.record = .Some(move record)
+    s.login.worker = 2
+}

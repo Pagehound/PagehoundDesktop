@@ -24,7 +24,7 @@ fn State.art_key(s: State, picture: Picture) -> str {
     let .Some(a) = s.net.account else { return "" }
     let .Some(server) = s.net.server else { return "" }
     if !a.download { return "" }
-    let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone()]
+    let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone(), "${a.privateLibrariesV1}"]
     if picture is .Portrait { id } && safe_item(id) {
         fields.push("portrait")
         fields.push(id.clone())
@@ -33,7 +33,7 @@ fn State.art_key(s: State, picture: Picture) -> str {
         for ed in s.books[index].editions {
             fields.push(ed.id.clone())
             fields.push(ed.generation.clone())
-            fields.push(ed.libraryId.clone())
+            fields.push(ed.library_id())
             fields.push("${ed.audienceRevision ?? 0}")
             fields.push((ed.pair ?? "").clone())
         }
@@ -63,7 +63,7 @@ fn Artwork.room(mut cache: Artwork, bytes: u64) -> bool needs { std.os.Libc } {
     while cache.entries.len() >= 512 || cache.bytes + bytes > 67108864 {
         if cache.entries.is_empty() { return false }
         let key = cache.entries[0].name.clone()
-        if (try std.os.unlink("${cache.root}/$key")) is .Err { return false }
+        if (try std.os.unlink("${cache.root}/$key")) is .Err && (std.os.exists("${cache.root}/$key") ?? true) { return false }
         cache.bytes -= cache.entries[0].bytes
         if (try cache.entries.remove(0)) is .Err { return false }
     }
