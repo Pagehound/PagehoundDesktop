@@ -124,6 +124,8 @@ fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool) {
         v.on_key(.Space, ui.Mods {}, msg.clone())
         v.on_key(.Enter, ui.Mods {}, msg.clone())
         let detail = if !resume { b.author.clone() }
+            else if b.source.is_some() && b.resume == .Read { "Paragraph ${b.unmapped_paragraph + 1}" }
+            else if b.source.is_some() { "${timestamp(b.frame)} elapsed" }
             else if b.pcm.is_empty() && b.text.is_empty() { std.text.join(saved_places(b, true), " · ") }
             else if b.resume == .Read { "Page ${page_start(b) / 2 + 1} of ${(b.text.len() + 1) / 2}" }
             else { "${timestamp(b.frames() - b.frame)} left" }

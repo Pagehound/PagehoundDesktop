@@ -4,12 +4,12 @@ prefix=$1 sdk=$2 out=$3
 shift 3
 case "$out" in
     *.dll) flags=(-shared -Wl,--out-implib,"$sdk/lib/PagehoundAudio.lib" -static-libgcc)
-        libs=(-lbcrypt -lws2_32 -lsecur32 -lole32 -luuid) ;;
+        libs=(-lm -lbcrypt -lws2_32 -lsecur32 -lole32 -luuid) ;;
     *.dylib) flags=(-dynamiclib -Wl,-install_name,@rpath/libPagehoundAudio.dylib)
-        libs=() ;;
+        libs=(-lm) ;;
     *) flags=(-shared -fPIC -Wl,-soname,libPagehoundAudio.so -Wl,--exclude-libs,ALL -Wl,-z,defs)
-        libs=(-latomic -pthread) ;;
+        libs=(-lm -latomic -pthread) ;;
 esac
 "${CC:-cc}" -std=c11 -O2 -fvisibility=hidden -I"$sdk/include" -I"$prefix/include" "${flags[@]}" "$@" \
     stream.c -L"$prefix/lib" -lavfilter -lavformat -lavcodec -lswresample -lavutil \
-    -L"$sdk/lib" -lSDL2 -lm "${libs[@]}" -o "$out"
+    -L"$sdk/lib" -lSDL2 "${libs[@]}" -o "$out"

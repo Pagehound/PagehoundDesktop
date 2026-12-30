@@ -24,6 +24,22 @@ test "device library reopens EPUB metadata and state without a server" {
         next.open_device()
         assert !next.local.blocked && next.books.len() == 1 && next.lists.len() == 1
         assert next.books[0].rating == 4 && next.books[0].unmapped_paragraph == 1 && next.books[0].marks[0].label == "Look here"
+        next.prepare_device(0)
+        next.current = .Some(0)
+        next.mode = .Read
+        next.align_reader()
+        next.flow.dirty = true
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = next.device_event(.Poll, mut cmds)
+        assert !next.flow.dirty
+        next.books[0].unmapped_paragraph = next.books[0].text.len() - 1
+        next.align_reader()
+        next.flow.height = 840.0
+        assert next.device_event(.FinishText, mut cmds)
+        assert next.books[0].finished
+        let done = State { books: [], login: LoginStore { home: root.clone() } }
+        done.open_device()
+        assert done.books[0].finished
         assert next.net.request == 0 && next.net.progress.pending.is_none()
         std.sys.Fs.write_atomic("${root}device-books.json", [0u8])?
         let broken = State { books: [], login: LoginStore { home: root.clone() } }

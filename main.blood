@@ -240,6 +240,7 @@ fn update_book(mut p: Player, mut b: Book, mut active: Mode, msg: Msg) needs { A
         }
         .ReadAt { paragraph } => {
             if active != .Read || paragraph >= b.text.len() { return }
+            if b.source.is_some() { b.finished = false }
             if b.supports(.Along) {
                 b.frame = b.cues[paragraph].start
             } else {

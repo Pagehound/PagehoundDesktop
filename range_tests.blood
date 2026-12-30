@@ -79,7 +79,7 @@ test "refresh from a changed recording waits for pending writes before leaving t
     assert !s.can_refresh_library() && s.account_event(.Reload, mut c)
     assert s.current == .Some(0) && !s.net.reload
     s.place_result(200, "{\"revision\":1,\"place\":{\"revision\":1,\"seconds\":1},\"tied\":false}")
-    provide { HTTPS, Media } {
+    provide { std.sys.Host, HTTPS, Media } {
         assert s.stream_event(.Scrub { kind: .Start, frame: RATE * 7 }, mut c)
         assert s.stream_event(.Scrub { kind: .Cancel, frame: RATE }, mut c)
         assert s.stream_event(.Play, mut c)

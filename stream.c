@@ -102,16 +102,20 @@ static int open_input(Reader *r, int codec, void *user, int (*read_fn)(void *,ui
     f->pb = r->io;
     f->flags |= AVFMT_FLAG_CUSTOM_IO;
     f->max_streams = 32;
-    // Use the MP3 demuxer's Xing index / CBR byte seek instead of
-    // constructing a linear packet index all the way to the saved place.
-    if (codec == 0) f->flags |= AVFMT_FLAG_FAST_SEEK;
     f->probesize = 524288;
     f->max_analyze_duration = 300000;
     AVDictionary *opts = NULL;
     if (codec == 1 && read_fn == read_block) av_dict_set(&opts, "ignore_chapters", "1", 0);
     int status = avformat_open_input(&r->file, NULL, fmt, &opts);
     av_dict_free(&opts);
-    if (status < 0 || avformat_find_stream_info(f, NULL) < 0) return -1;
+    if (status < 0) return -1;
+    // Before stream analysis FFmpeg sets bit_rate for Xing VBR headers
+    // only. Info-tagged constant-rate files support precise byte seeking.
+    // A Xing TOC has only 100 entries with 8-bit offsets. Never seed the
+    // frame index from it, or the spoken position can drift by seconds.
+    if (codec == 0 && f->nb_streams && f->streams[0]->duration > 0 &&
+        f->streams[0]->codecpar->bit_rate == 0) f->flags |= AVFMT_FLAG_FAST_SEEK;
+    if (avformat_find_stream_info(f, NULL) < 0) return -1;
     return av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
 }
 
@@ -360,7 +364,10 @@ static int read_local(void *user, uint8_t *out, int size) {
 static int64_t seek_local(void *user, int64_t offset, int whence) {
     whence &= ~AVSEEK_FORCE;
     if (whence == AVSEEK_SIZE) return SDL_RWsize(user);
-    return SDL_RWseek(user, offset, whence);
+    if (whence == SEEK_SET) return SDL_RWseek(user, offset, RW_SEEK_SET);
+    if (whence == SEEK_CUR) return SDL_RWseek(user, offset, RW_SEEK_CUR);
+    if (whence == SEEK_END) return SDL_RWseek(user, offset, RW_SEEK_END);
+    return -1;
 }
 
 // File metadata stays local. Fixed-width title and artist slots are followed

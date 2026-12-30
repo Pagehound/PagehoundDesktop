@@ -19,7 +19,7 @@ priv fn narration_sample() -> State {
 }
 
 test "closing partway through a drag saves the last played frame, never the preview" {
-    provide { HTTPS, Media } {
+    provide { std.sys.Host, HTTPS, Media } {
         let s = narration_sample()
         let c = ui.Cmds.new<Msg>()
         s.books[0].frame = 8 * RATE
@@ -35,7 +35,7 @@ test "closing partway through a drag saves the last played frame, never the prev
 }
 
 test "autosave counts playing time across decoder replacement, only advancing on acceptance" {
-    provide { HTTPS, Media } {
+    provide { std.sys.Host, HTTPS, Media } {
         let s = narration_sample()
         s.periodic_audio(0)
         s.periodic_audio(20000000000)
@@ -75,7 +75,7 @@ test "a companion position invalidates old audio before a range response or tick
 }
 
 test "switching from Listen to Read Along with five seconds left preserves the active seek" {
-    provide { HTTPS, Media } {
+    provide { std.sys.Host, HTTPS, Media } {
         let s = narration_sample()
         let c = ui.Cmds.new<Msg>()
         assert s.stream_event(.Seek { frame: 25 * RATE }, mut c)

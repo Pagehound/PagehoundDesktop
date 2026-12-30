@@ -23,6 +23,7 @@ struct DeviceEntry {
     paragraph: u64
     recent: u64
     added: u64
+    completed: bool = false
     marks: Vec<Bookmark>
 }
 
@@ -82,6 +83,7 @@ fn DeviceEntry.book(entry: DeviceEntry) -> Option<Book> {
     b.index_metadata()
     b.frame = std.num.min(entry.frame, b.duration)
     b.remember(if text { .Read } else { .Listen }, entry.recent)
+    if text && entry.completed { b.finished = true; b.started = false }
     .Some(move b)
 }
 
@@ -112,7 +114,7 @@ fn State.save_device(mut s: State) needs { std.sys.Fs, std.os.Libc } {
     for b in s.books {
         let .Some(f) = b.source else { return }
         index.entries.push(DeviceEntry { source: f.clone(), rating: b.rating, paragraph: b.unmapped_paragraph,
-            marks: b.marks.clone(), frame: b.frame, added: b.added, recent: b.recent })
+            marks: b.marks.clone(), completed: b.finished, frame: b.frame, added: b.added, recent: b.recent })
     }
     let text = std.json.encode(index)
     if text == s.local.saved { return }
@@ -183,6 +185,7 @@ priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool need
     scan.try_push(opf)?
     scan.finish()
     let field = ""
+    let part = ""
     let jacket = ""
     let name = "cover"
     loop {
@@ -190,7 +193,7 @@ priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool need
         let buf = scan.buffer()
         if token.kind is .StartTag || token.kind is .EmptyTag {
             for tag in ["title", "creator", "subject"] {
-                if token.named(buf, tag) { field = tag.clone() }
+                if token.named(buf, tag) { field = tag.clone(); part = "" }
             }
             if token.named(buf, "meta") {
                 if attr(token, buf, "name") == "cover" { name = attr(token, buf, "content") }
@@ -199,13 +202,16 @@ priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool need
             if token.named(buf, "item") && (attr(token, buf, "properties").contains("cover-image") ||
                 (!name.is_empty() && attr(token, buf, "id") == name)) { jacket = attr(token, buf, "href") }
         } else if token.kind is .Text && !field.is_empty() {
-            let value = xml.decode(token.content(buf)).trim()
+            if part.len() <= 1024 { part.push(xml.decode(token.content(buf))) }
+        } else if token.kind is .EndTag && !field.is_empty() {
+            let value = part.trim()
             if !value.is_empty() && value.len() <= 1024 {
                 if field == "title" && f.title.is_empty() { f.title = value.clone() }
                 if field == "creator" && f.author.is_empty() { f.author = value.clone() }
                 if field == "subject" && f.genres.len() < 32 { f.genres.push(value.clone()) }
             }
-        } else if token.kind is .EndTag { field = "" }
+            field = ""
+        }
     }
     if !jacket.is_empty() && epub_path(package, jacket) is .Some(path) { cover = archive.bytes(path, limits) ?? [] }
     true
@@ -219,7 +225,13 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
     if st.kind != .File || st.len == 0 || st.len > 8589934592 { return false }
     let f = DeviceFile { path: path.clone(), bytes: st.len, modified: st.modified.ns }
     let id = f.key()
-    for b in s.books { if b.id() == id { return false } }
+    let replacing: Option<u64> = .None
+    for j in 0..s.books.len() {
+        if s.books[j].id() != id { continue }
+        if s.books[j].source is .Some(old) && old.matches() { return false }
+        replacing = .Some(j)
+        break
+    }
     let cover: Vec<u8> = []
     if mime == "application/epub+zip" {
         if st.len > 16777216 || !(f.epub_info(mut cover) ?? false) { return false }
@@ -227,7 +239,10 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
     if !f.matches() { return false }
     if f.title.is_empty() {
         let parts = std.text.split(path, if std.os.windows() { "\\" } else { "/" })
-        f.title = parts[parts.len() - 1].clone()
+        let filename = parts[parts.len() - 1]
+        let ext: u64 = if mime == "application/epub+zip" { 5 } else { 4 }
+        f.title = if filename.len() > ext { std.bytes.of_str(filename)[0..filename.len()-ext].to_str() ?? filename.clone() }
+            else { filename.clone() }
     }
     if !cover.is_empty() && thumbnail(cover, false) is .Some(small) {
         let data = image.jpeg_encode(small, 90) ?? []
@@ -236,7 +251,17 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
     s.clock = s.clock.saturating_add(1)
     let entry = DeviceEntry { source: move f, rating: 0, paragraph: 0, frame: 0, marks: [], recent: 0, added: s.clock }
     let .Some(b) = entry.book() else { return false }
-    s.books.push(move b)
+    if replacing is .Some(j) {
+        let old = s.books[j]
+        b.rating = old.rating
+        b.frame = std.num.min(b.duration, old.frame)
+        b.unmapped_paragraph = old.unmapped_paragraph
+        b.marks = old.marks.clone()
+        b.remember(old.resume, old.recent)
+        if old.finished { b.finished = true; b.started = false }
+        if !old.cover.is_none() { s.net.release.push(old.cover) }
+        s.books[j] = move b
+    } else { s.books.push(move b) }
     true
 }
 
@@ -283,7 +308,7 @@ priv fn State.pick_device(mut s: State) needs { HTTPS } {
 }
 
 fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
-    if msg is .LocalLibrary { s.open_device(); return true }
+    if msg is .LocalLibrary || (!s.online() && s.settings == .Account && msg is .Settings { screen: .Closed }) { s.open_device(); return true }
     if s.online() || !s.local.loaded || s.net.loading() { return false }
     if msg is .AddBooks { s.pick_device(); return true }
     if msg is .DismissNotice { s.local.problem = ""; return true }
@@ -304,7 +329,29 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
         s.queue_covers()
         return true
     }
-    if msg is .ScrollText { points } { s.scroll_text(points, std.sys.Clock.now() / 1000000); return true }
+    if msg is .ScrollText { points } {
+        s.scroll_text(points, std.sys.Clock.now() / 1000000)
+        return true
+    }
+    if msg is .Poll && s.flow.dirty && std.sys.Clock.now() / 1000000 >= s.flow.moved + 450 {
+        if s.reading_index() is .Some(i) {
+            s.books[i].text_waiting = false
+            s.flow.dirty = false
+            s.device_checkpoint(true)
+        }
+    }
+    if msg is .FinishText && s.reading_index() is .Some(i) && s.flow.at_end() &&
+        s.flow.section.end == s.books[i].text.len() {
+        s.books[i].unmapped_paragraph = s.flow.section.end - 1
+        s.books[i].finished = true
+        s.books[i].started = false
+        s.books[i].text_waiting = false
+        s.flow = ReadingFlow {}
+        s.panel = .Details
+        s.inspecting = true
+        s.save_device()
+        return true
+    }
     let target: Option<u64> = match msg {
         .Inspect { index, .. } => .Some(index)
         .Resume { index } => .Some(index)
@@ -344,10 +391,10 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
 }
 
 fn State.device_checkpoint(mut s: State, final: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
-    if !s.local.loaded || s.online() || !s.local.active { return }
+    if !s.local.loaded || s.online() || !s.local.active || s.player.drag.is_some() { return }
     if s.current is .Some(i) && !s.inspecting && s.player.drag.is_none() {
         let now = std.sys.Clock.now()
-        if !final && now - s.local.checkpoint < 3000000000 { return }
+        if !final && now - s.local.checkpoint < 12000000000 { return }
         s.local.checkpoint = now
         if s.books[i].recent != s.clock || s.clock == 0 { s.clock = s.clock.saturating_add(1) }
         s.books[i].remember(s.mode, s.clock)

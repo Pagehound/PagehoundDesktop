@@ -68,7 +68,7 @@ struct Bookmark {
 fn Book.remember(mut b: Book, mode: Mode, clock: u64) {
     b.resume = mode
     b.recent = clock
-    b.finished = b.frames() > 0 && b.frame == b.frames()
+    if b.source.is_none() || b.ebook.is_empty() { b.finished = b.frames() > 0 && b.frame == b.frames() }
     b.started = !b.finished && (b.frame > 0 || b.unmapped_paragraph > 0)
     // Session navigation never clears a recorded place on either edition.
     for ed in b.editions {

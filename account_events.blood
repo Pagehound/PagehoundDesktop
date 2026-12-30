@@ -388,9 +388,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             msg is .Quit || msg is .SignOut || msg is .Shelf || msg is .ByAuthor || msg is .Show ||
             msg is .Select || msg is .Reload) { s.flush_text_place() }
     }
+    let was_playing = s.player.playing
     let was_open = s.current
     let leaving = msg is .Shelf || msg is .ByAuthor
-    let persist = leaving || msg is .Quit || msg is .Play || msg is .Save || msg is .ConfirmRemove ||
+    let persist = leaving || msg is .ReadAt || msg is .Passage || msg is .Scrub { kind: .End, .. } || msg is .Quit || msg is .Play || msg is .Save || msg is .ConfirmRemove ||
         msg is .BookmarkTime || msg is .Rate || msg is .Membership || msg is .Seek || msg is .Show
     let poll = msg is .Poll
     let tick = msg is .Tick
@@ -413,7 +414,8 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             s.books[i].positions.clear()
             s.books[i].toc.clear()
         }
-        if !poll && (persist || s.current.is_some()) { s.device_checkpoint(persist) }
+        if was_playing && !s.player.playing { s.device_checkpoint(true) }
+        else if !poll && (persist || s.current.is_some()) { s.device_checkpoint(persist) }
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }

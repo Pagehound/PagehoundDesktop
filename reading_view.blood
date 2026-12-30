@@ -59,7 +59,7 @@ fn connected_text(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f:
         if f.at_end() && section.end < b.positions.len() {
             v.key(.Right, ui.Mods {}, .ReadAt { paragraph: section.end })
             action(mut v, t, "Next section", .ReadAt { paragraph: section.end })
-        } else if can_finish && f.at_end() && b.edition_index(b.ebook) is .Some(j) {
+        } else if can_finish && !(b.source.is_some() && b.finished) && f.at_end() && b.edition_index(b.ebook) is .Some(j) {
             if !(b.editions[j].place is .Some(p) && p.finished && !f.dirty) {
                 action(mut v, t, "Finish book", .FinishText, true)
             }

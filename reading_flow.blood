@@ -141,6 +141,7 @@ fn State.scroll_text(mut s: State, points: f32, now: u64) {
     s.flow.rows.anchor = ui.Anchor { row: hit.row, within: target - hit.top }
     let row = s.flow.section.start + hit.row
     if row != s.books[i].unmapped_paragraph {
+        if !s.online() { s.books[i].finished = false }
         s.books[i].unmapped_paragraph = row
         s.flow.dirty = true
         s.books[i].text_waiting = true
