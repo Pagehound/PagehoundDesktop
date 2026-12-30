@@ -40,6 +40,7 @@ fn State.request_for(s: State) -> Option<Request> {
     let bearer = c.tokens.accessToken
     match c.job {
         .Idle | .NoResume => .None
+        .Wave => s.wave_request()
         .Transfer => {
             if c.transfer.stage == .Commit && !c.confirmation_ready() { return .None }
             c.transfer.request(bearer, c.advertised)
@@ -210,6 +211,9 @@ fn State.schedule(mut s: State, artwork: bool = true) {
     } else if s.net.author.pending {
         s.net.author.pending = false
         s.net.job = .Biography
+    } else if artwork && s.net.waves.next is .Some(w) && s.net.waves.received.is_empty() &&
+        s.wave_priority(w.index) {
+        s.net.job = .Wave
     } else if artwork && s.net.image.is_empty() && s.net.lookup.is_empty() && !s.net.covers.is_empty() {
         s.net.target = s.net.covers.pop() ?? .None
         s.net.job = .Cover
@@ -219,15 +223,18 @@ fn State.schedule(mut s: State, artwork: bool = true) {
 // The caller owns the live handle. Never cancel a rotation, even one
 // started by the cover. Recheck the route when the picture is picked up.
 fn State.yield_cover(mut s: State) -> bool {
-    if s.net.job != .Cover { return false }
+    let low = s.net.job
+    if low != .Cover && low != .Wave { return false }
     let retry = std.mem.replace(mut s.net.retry, .Idle)
     s.net.job = .Idle
     s.schedule(false)
     if s.net.job == .Idle {
-        s.net.job = .Cover
+        if low == .Wave && s.net.waves.next is .Some(w) && !s.wave_priority(w.index) { return true }
+        s.net.job = low
         s.net.retry = retry
         return false
     }
+    if low == .Wave { return true }
     let art = std.mem.replace(mut s.net.target, .None)
     if art != s.net.yielded_cover && !s.picture_path(art).is_empty() && !s.net.covers.contains(art) {
         s.net.yielded_cover = art.clone()
@@ -496,6 +503,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
             if job == .Biography { return }
+            if job == .Wave { s.net.waves.failed(code); return }
             if job == .Cover { s.net.covers.clear(); return }
             if job == .ShareCover { s.net.review_next += 1; return }
             if job == .CheckMedia { s.clear_remote(false); s.network_error("Refresh your library to check access."); return }
@@ -547,7 +555,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     }
     if job == .Ebook && code == 404 && s.current is .Some(i) { s.check_missing(s.books[i].ebook.clone()); return }
     let protected = job == .CheckFollow || job == .CheckDecisions || edit_job(job) || checks_position(job) || job == .Ebook || job == .SavePlace
-    if (protected && (code == 403 || code == 404)) || ((job == .Conversion || job == .Cover || job == .Biography || job == .LoadTiming) && code == 403) {
+    if (protected && (code == 403 || code == 404)) || ((job == .Conversion || job == .Cover || job == .Wave || job == .Biography || job == .LoadTiming) && code == 403) {
         s.clear_remote()
         s.settings = .Appearance
         s.network_error("Access changed. Refresh the library to check your permissions.")
@@ -605,6 +613,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             s.net.image = move bytes
         }
         s.net.review_next += 1
+        return
+    }
+    if job == .Wave {
+        if code == 200 && !bytes.is_empty() { s.net.waves.received = move bytes }
+        else { s.net.waves.failed(code) }
         return
     }
     if job == .Cover {
@@ -689,7 +702,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.work.dirty { s.prepare_work() }
     if s.net.curation.page == .Saving && !s.net.curation.ready { s.prepare_curation() }
     if s.net.request != 0 {
-        if !poll && s.net.job != .Cover { return }
+        if !poll && s.net.job != .Cover && s.net.job != .Wave { return }
         let id = s.net.request
         let status = HTTPS.status(id)
         if status == 0 {
@@ -725,6 +738,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     s.continue_open()
     s.complete_jump()
+    s.wave_step()
     if s.net.progress.dirty { s.prepare_places() }
     s.schedule()
     if s.net.job == .Activity && !s.net.usage.begin(wall_ms()) {

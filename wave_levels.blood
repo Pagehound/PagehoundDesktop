@@ -1,0 +1,244 @@
+namespace pagehound_desktop
+
+const WAVE_BARS: u64 = 96
+const WAVE_MAX: u64 = 2097152
+const WAVE_BUDGET: u64 = 209715200
+
+@derive(std.Json)
+struct WaveLevels {
+    version: u64
+    item: str
+    generation: str
+    seconds: f64
+    bucketMs: u64
+    floorDb: f64
+    count: u64
+    levels: str
+}
+
+// Match the other Pagehound players. The server already measured loudness
+// in dB. Average each interval and allow at least 6 dB of contrast.
+fn wave_heights(levels: [u8], count: u64 = WAVE_BARS) -> Vec<f32> {
+    if levels.is_empty() || count == 0 || count > WAVE_BARS { return [] }
+    let means: Vec<f64> = []
+    for i in 0..count {
+        let start = i * levels.len() / count
+        let stop = std.num.max(start+1, (i+1) * levels.len() / count)
+        let sum: u64 = 0
+        for j in start..stop { sum += levels[j].to_u64() }
+        means.push(sum.to_f64() / (stop-start).to_f64())
+    }
+    let sorted = means.clone()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let high = sorted[count-1]
+    if high == 0.0 { return Vec.filled<f32>(count, 0.0) }
+    let low = std.num.min(sorted[count/20], high-25.5)
+    let bars: Vec<f32> = []
+    for mean in means {
+        bars.push((0.2 + 0.8 * std.num.clamp<f64>((mean-low)/(high-low), 0.0, 1.0)).to_f32())
+    }
+    move bars
+}
+
+@derive(Eq)
+struct WaveTarget { index: u64, item: str, generation: str, key: str, millis: u64 }
+
+fn WaveTarget.decode(w: WaveTarget, bytes: [u8]) -> Vec<f32> {
+    if bytes.is_empty() || bytes.len() > WAVE_MAX { return [] }
+    let .Ok(reply) = try std.json.decode<WaveLevels>(bytes.to_str() ?? "") else { return [] }
+    if reply.version != 1 || reply.generation != w.generation || reply.item != w.item ||
+        reply.bucketMs != 500 || reply.floorDb != -60.0 || !std.f64.is_finite(reply.seconds) ||
+        reply.seconds <= 0.0 || reply.seconds >= 360000.0 || reply.count == 0 || reply.count > 720000 ||
+        std.f64.abs(reply.seconds * 1000.0 - w.millis.to_f64()) > 1.0 ||
+        reply.levels.len() != ((reply.count+2)/3)*4 { return [] }
+    // The server rounds to samples at 8 kHz before partitioning buckets.
+    let samples = std.f64.round(reply.seconds * 8000.0).to_u64()
+    if (samples + 3999) / 4000 != reply.count { return [] }
+    let .Ok(levels) = try std.enc.base64_decode_vec(std.bytes.of_str(reply.levels), .Standard) else { return [] }
+    if levels.len() != reply.count { return [] }
+    wave_heights(levels)
+}
+
+struct WaveQueue {
+    scan: bool = false
+    background: Vec<u64> = []
+    tried: std.Set<u64> = std.Set.new<u64>()
+    transient: std.Set<u64> = std.Set.new<u64>()
+    retried: std.Set<u64> = std.Set.new<u64>()
+    next: Option<WaveTarget> = .None
+    received: Vec<u8> = []
+}
+
+fn WaveQueue.failed(mut q: WaveQueue, status: i32) {
+    if std.mem.replace(mut q.next, .None) is .Some(w) && temporary_outage(status) && !q.retried.contains(w.index) {
+        let _ = q.transient.insert(w.index)
+    }
+}
+
+fn WaveQueue.reopen(mut q: WaveQueue, i: u64) {
+    if q.transient.remove(i) {
+        let _ = q.retried.insert(i)
+        let _ = q.tried.remove(i)
+    }
+}
+
+fn WaveQueue.pending(q: WaveQueue) -> bool {
+    q.scan || !q.background.is_empty() || q.next.is_some() || !q.received.is_empty()
+}
+
+fn State.wave_target(s: State, i: u64) -> Option<WaveTarget> {
+    if !s.online() || !s.net.catalog_ready || i >= s.books.len() { return .None }
+    let .Some(a) = s.net.account else { return .None }
+    let .Some(server) = s.net.server else { return .None }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.audio) else { return .None }
+    let ed = b.editions[j]
+    if ed.kind != "audio" || !safe_item(ed.id) || ed.waveform != .Some("/v1/waveforms/${ed.id}") || ed.generation.len() != 64 { return .None }
+    let seconds: f64 = 0.0
+    for track in ed.tracks { seconds += track.seconds }
+    if !std.f64.is_finite(seconds) || seconds <= 0.0 || seconds >= 360000.0 { return .None }
+    let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone(),
+        "${a.privateLibrariesV1}", ed.library_id(), "${ed.audienceRevision ?? 0}", ed.id.clone(), ed.generation.clone()]
+    let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(fields))))
+    .Some(WaveTarget { index: i, item: ed.id.clone(), generation: ed.generation.clone(), key,
+        millis: std.f64.round(seconds * 1000.0).to_u64() })
+}
+
+fn State.reconcile_waves(mut s: State) needs { std.os.Libc, std.sys.Fs } {
+    let keep = std.Set.new<str>()
+    if s.net.waves.scan && !s.artwork.purge {
+        for i in 0..s.books.len() {
+            if s.wave_target(i) is .Some(w) {
+                let _ = keep.insert(w.key)
+                if s.books[i].edition_index(w.item) is .Some(j) && s.books[i].editions[j].place is .Some(p) && p.active() {
+                    s.net.waves.background.push(i)
+                }
+            }
+        }
+    }
+    s.net.waves.scan = false
+    s.shapes.entries.clear()
+    s.shapes.bytes = 0
+    if s.shapes.root.is_empty() { return }
+    if !s.shapes.ready() {
+        if keep.is_empty() || (try std.os.mkdir(s.shapes.root, 448)) is .Err || !s.shapes.ready() { return }
+    }
+    let .Ok(files) = try std.sys.Fs.list(s.shapes.root) else { return }
+    for file in files {
+        if file.kind != .File || file.name.len() != 64 || !safe_item(file.name) { continue }
+        let path = "${s.shapes.root}/${file.name}"
+        let .Ok(st) = try std.sys.Fs.lstat(path) else { continue }
+        if !keep.contains(file.name) || st.len == 0 || st.len > WAVE_MAX {
+            std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            continue
+        }
+        s.shapes.entries.push(ArtEntry { name: file.name.clone(), written: st.modified.ns, bytes: st.len })
+        s.shapes.bytes += st.len
+    }
+    s.shapes.entries.sort_by { x, y => if x.written < y.written { .Less } else if x.written == y.written { .Equal } else { .Greater } }
+    if s.shapes.bytes > WAVE_BUDGET { let _ = s.shapes.room(0, WAVE_BUDGET, std.u64.MAX) }
+}
+
+
+fn State.install_wave(mut s: State, w: WaveTarget, bytes: [u8], persist: bool) -> bool
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let .Some(current) = s.wave_target(w.index) else { return false }
+    if w != current { return false }
+    let bars = w.decode(bytes)
+    if bars.len() != WAVE_BARS { return false }
+    if w.index < s.net.shelf.len() && s.net.shelf[w.index].audio == w.item {
+        s.net.shelf[w.index].peaks = bars.clone()
+    }
+    s.books[w.index].peaks = move bars
+    if persist && s.shapes.ready() {
+        s.shapes.forget(w.key)
+        if s.shapes.room(bytes.len(), WAVE_BUDGET, std.u64.MAX) &&
+            (try std.sys.Fs.write_atomic("${s.shapes.root}/${w.key}", bytes)) is .Ok {
+            s.shapes.bytes += bytes.len()
+            s.shapes.entries.push(ArtEntry { name: w.key.clone(), written: std.sys.Clock.wall().ns, bytes: bytes.len() })
+        }
+    }
+    true
+}
+
+priv fn State.wave_candidate(mut s: State, i: u64) -> Option<WaveTarget> {
+    if i >= s.books.len() || !s.books[i].peaks.is_empty() || s.net.waves.tried.contains(i) { return .None }
+    let w = s.wave_target(i)
+    if w.is_some() { let _ = s.net.waves.tried.insert(i) }
+    move w
+}
+
+fn State.listening_index(s: State) -> Option<u64> {
+    if s.audio_mode() != .Listen || (s.mini.is_none() && (s.panel != .None || s.inspecting)) { return .None }
+    let .Some(i) = s.audio_index() else { return .None }
+    if i >= s.books.len() || s.books[i].duration == 0 { return .None }
+    .Some(i)
+}
+
+fn State.home_wave(s: State, i: u64) -> bool {
+    if i >= s.books.len() || s.settings != .Closed || s.current.is_some() || s.browser.section != .Home { return false }
+    if s.projecting() { return s.net.shelf[i].resume_mode() == .Listen && s.net.shelf[i].audio == s.books[i].audio }
+    s.books[i].resume_mode() == .Listen
+}
+
+fn State.wave_priority(s: State, i: u64) -> bool {
+    (s.net.covers.is_empty() && s.net.lookup.is_empty()) ||
+        s.listening_index() == .Some(i) ||
+        (s.home_wave(i) && s.home.active.contains(i))
+}
+
+fn State.next_wave(mut s: State) -> Option<WaveTarget> {
+    if s.listening_index() is .Some(i) {
+        if s.wave_candidate(i) is .Some(w) { return .Some(move w) }
+    }
+    if s.current.is_none() && s.browser.section == .Home {
+        for k in 0..s.home.active.len() {
+            let i = s.home.active[k]
+            if !s.home_wave(i) { continue }
+            if s.wave_candidate(i) is .Some(w) { return .Some(move w) }
+        }
+    }
+    while !s.net.waves.background.is_empty() {
+        let .Ok(i) = try s.net.waves.background.pop() else { break }
+        if s.wave_candidate(i) is .Some(w) { return .Some(move w) }
+    }
+    .None
+}
+
+// Handle at most one cached file per pass. A network miss stays behind
+// foreground work and cannot replace the current player or its clock.
+fn State.wave_step(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if !s.online() || !s.net.catalog_ready || s.net.waves.scan || s.net.job == .Wave || s.net.retry == .Wave { return }
+    if !s.net.waves.received.is_empty() {
+        let raw = std.mem.take(mut s.net.waves.received)
+        if std.mem.replace(mut s.net.waves.next, .None) is .Some(w) {
+            let _ = s.install_wave(w, raw, true)
+        }
+    }
+    if s.net.waves.next is .Some(queued) {
+        let .Some(now) = s.listening_index() else { return }
+        if now == queued.index { return }
+        if s.books[now].peaks.is_empty() && !s.net.waves.tried.contains(now) && s.wave_target(now).is_some() {
+            let i = queued.index
+            s.net.waves.next = .None
+            let _ = s.net.waves.tried.remove(i)
+            s.net.waves.background.push(i)
+        } else { return }
+    }
+    let .Some(w) = s.next_wave() else { return }
+    if s.shapes.ready() {
+        let path = "${s.shapes.root}/${w.key}"
+        if (try std.sys.Fs.read_regular_bounded_nofollow(path, WAVE_MAX)) is .Ok(data) {
+            if s.install_wave(w, data.view_of(), false) { return }
+            s.shapes.forget(w.key)
+        }
+    }
+    s.net.waves.next = .Some(move w)
+}
+
+fn State.wave_request(s: State) -> Option<Request> {
+    let .Some(w) = s.net.waves.next else { return .None }
+    let .Some(current) = s.wave_target(w.index) else { return .None }
+    if current != w { return .None }
+    .Some(Request { path: "/v1/waveforms/${w.item}", token: s.net.tokens.accessToken.clone(), limit: WAVE_MAX, timeout_ms: 8000 })
+}

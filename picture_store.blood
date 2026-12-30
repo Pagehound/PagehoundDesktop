@@ -74,20 +74,21 @@ fn Artwork.forget(mut cache: Artwork, key: str) needs { std.os.Libc, std.sys.Fs 
     }
 }
 
-fn Artwork.room(mut cache: Artwork, bytes: u64) -> bool needs { std.os.Libc } {
+fn Artwork.room(mut cache: Artwork, bytes: u64, limit: u64 = 67108864, count: u64 = 512) -> bool needs { std.os.Libc } {
     // Entries are oldest first. Compact the index once, including on partial failure.
     let removed: u64 = 0
-    while removed < cache.entries.len() && (cache.entries.len() - removed >= 512 || cache.bytes + bytes > 67108864) {
+    while removed < cache.entries.len() && (cache.entries.len() - removed >= count || cache.bytes + bytes > limit) {
         let path = "${cache.root}/${cache.entries[removed].name}"
         if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { break }
         cache.bytes -= cache.entries[removed].bytes
         removed += 1
     }
     if removed > 0 { cache.entries = cache.entries[removed..cache.entries.len()].to_vec() }
-    cache.entries.len() < 512 && cache.bytes + bytes <= 67108864
+    cache.entries.len() < count && cache.bytes + bytes <= limit
 }
 
 fn State.sync_art(mut s: State) needs { std.os.Libc, std.sys.Fs } {
+    if s.artwork.purge || s.net.waves.scan { s.reconcile_waves() }
     if s.artwork.root.is_empty() { return }
     if s.artwork.reconcile || s.artwork.purge {
         let keep = std.Set.new<str>()

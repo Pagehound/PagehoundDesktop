@@ -405,6 +405,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
     let b = s.books[i]
     let p = s.player
     let skip = width >= 540.0 && !p.changed_recording()
+    let shape = width >= 720.0 && s.audio_mode() == .Listen && b.frames() > 0 && !p.changed_recording()
     v.rect("player-rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
     v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
         let surface = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) })
@@ -421,13 +422,17 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
             }
             v.col("track", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 let title = type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)
-                let used: f32 = if skip { 282.0 } else if width >= 440.0 { 170.0 } else { 122.0 }
+                let used: f32 = if shape { 290.0 + std.num.min<f32>(240.0, width * 0.26) } else if skip { 282.0 } else if width >= 440.0 { 170.0 } else { 122.0 }
                 v.text("title", fit_line(mut v, b.title, title, width - used), v.style(title))
                 let time = if p.changed_recording() { "Recording changed" } else if p.failed { "Playback stopped" }
                     else if p.reconnecting { "Reconnecting…" } else if p.buffering { "Buffering…" }
                     else { "${timestamp(b.frame)} / ${timestamp(b.duration)}" }
                 v.text("time", time, v.style(type_style(t.tint(0.74), 14.0)))
             }
+        }
+        if shape {
+            wave_picture(mut v, b.peaks, t, std.num.min<f32>(240.0, width * 0.26), 30.0,
+                b.frame.to_f32() / b.frames().to_f32(), true, 2.0)
         }
         if skip { transport_button(mut v, t, "back", "Back 15 seconds", .Skip { forward: false }, p, 48.0) }
         if !p.changed_recording() { transport_button(mut v, t, "toggle", if p.playing { "Pause" } else if p.failed && p.failure == .Connection { "Retry playback" } else { "Play" }, .Play, p, 44.0) }

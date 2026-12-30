@@ -101,7 +101,9 @@ priv fn home_lead(mut v: ui.View<Msg>, s: State, b: Book, i: u64, t: Palette, wi
             let ratio = if std.f32.is_finite(raw) { std.num.clamp<f32>(raw, 0.0, 1.0) } else { 0.0 }
             if !where.is_empty() && where != b.author {
                 v.col("place", ui.Box { gap: 8.0, max_w: 308.0 }) { mut v =>
-                    if ratio > 0.0 && ratio <= 1.0 {
+                    if b.resume_mode() == .Listen {
+                        wave_picture(mut v, b.peaks, t, std.num.min<f32>(inner, 308.0), 28.0, ratio)
+                    } else if ratio > 0.0 && ratio <= 1.0 {
                         v.row("track", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.0 }) }) { mut v =>
                             v.rect("done", ui.Box { w: .Fixed { pt: std.num.min<f32>(inner, 308.0) * ratio }, h: .Fill,
                                 style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 }) })
@@ -131,7 +133,10 @@ fn home_view(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width:
                 shelf_heading(mut v, t, "In progress", .SeeAll { active: true }, s.home.more)
                 for j in 1..active.len() {
                     let k = active[j]
-                    if k < books.len() { book_row(mut v, books[k], k, t, s.can_continue(books[k]) && s.mini.is_none(), true) }
+                    if k < books.len() {
+                        let row_width = if split { (width - 40.0) * 0.41 } else { width }
+                        book_row(mut v, books[k], k, t, s.can_continue(books[k]) && s.mini.is_none(), true, row_width)
+                    }
                 }
             }
         }

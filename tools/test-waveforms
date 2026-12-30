@@ -1,0 +1,47 @@
+#!/bin/sh
+# Linux. Pass a Pagehound server build with GET /v1/waveforms support.
+set -eu
+cd "$(dirname "$0")/.."
+server=$(realpath "$1")
+test -x "$server"
+umask 077
+dir=$(mktemp -d "$PWD/.blood/wave-check.XXXXXXXX")
+pid=
+cleanup() {
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+mkdir "$dir/books" "$dir/client"
+ffmpeg -v error -f lavfi -i "aevalsrc=0.06*(random(0)-0.5)*pow(abs(sin(t*0.53)+0.6*sin(t*2.31))\,2):s=44100" \
+    -t 46 -b:a 128k -metadata title="Night Mail" -metadata artist="Ellis North" "$dir/books/night.mp3"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext subjectAltName=DNS:localhost -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+pagehound() { LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" "$@"; }
+pagehound init
+pagehound library-add Train "$dir/books"
+printf '%s\n' sample-local-127 | pagehound user-add matched --library Train
+pagehound scan
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
+    --cert "$dir/cert.pem" --key "$dir/key.pem" >"$dir/server.log" 2>&1 &
+pid=$!
+curl -fs --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --cacert "$dir/cert.pem" \
+    "https://localhost:$port/v1/info" >/dev/null
+kill -0 "$pid"
+python3 - "$dir/state/library.sqlite" <<'CHECK'
+import sqlite3, sys, time
+with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
+    for _ in range(200):
+        row = db.execute("SELECT levels FROM native_waveforms WHERE levels IS NOT NULL").fetchone()
+        if row:
+            assert max(row[0]) - min(row[0]) > 40
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("The disposable server did not measure the fixture")
+CHECK
+export XDG_DATA_HOME="$dir/storage" PAGEHOUND_WAVE_PORT="$port" PAGEHOUND_WAVE_HOME="$dir/client"
+export SDL_AUDIODRIVER=dummy BLOOD_NO_VERDICT_CACHE=1
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable recorded waveform' --timeout 60

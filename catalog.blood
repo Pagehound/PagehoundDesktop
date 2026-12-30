@@ -105,6 +105,7 @@ struct Edition {
     held: Vec<Held> = []
     textProfile: Option<TextProfile> = .None
     analysis: Option<Analysis> = .None
+    waveform: Option<str> = .None
     mapId: Option<str> = .None
     follow: str = "ask"
     tracks: Vec<Track> = []

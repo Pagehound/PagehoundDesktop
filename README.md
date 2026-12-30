@@ -57,7 +57,7 @@ For books your server has matched, **Keep together** lets you turn a page and pi
 
 In **Read Along**, the text scrolls with the narration. Scroll on your own or use **Contents** or **Find** to look ahead while the recording plays. Choose **Rejoin audio** to follow along again. Select a matched paragraph to move the recording there. The marker disappears during gaps in the timing data.
 
-Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. Use the **15** arrows to skip back or ahead, or choose **1×** to change speed. A first jump deep into a variable-rate MP3 can take longer while the player indexes the recording.
+Drag the waveform in **Listen** or the progress bar in **Read Along** to seek. When your server has measured a recording, the bars show where it gets louder and quieter. You can still seek along the flat line when measurements are unavailable. Use the **15** arrows to skip back or ahead, or choose **1×** to change speed. A first jump deep into a variable-rate MP3 can take longer while the player indexes the recording.
 
 Select **Library** or press **Esc** with the controls hidden to browse while you listen. Click the title in the bottom player to return to the book. If you paused before leaving, the recording stays paused.
 

@@ -14,10 +14,10 @@ test "Listen dots stay on chapter starts even when dense or starting after an in
     for i in 0..2000 { ch.push(Chapter { frame: i, title: "Section" }) }
     for travel in [280.0f32, 496.0, 20000.0] {
         let dots = chapter_dots(ch, 2000, 4.0, travel)
-        assert !dots.is_empty() && dots.len() + meter_bars(.Listen, 160) + 1 <= 256
+        assert !dots.is_empty() && dots.len() + meter_bars(.Listen) + 1 <= 256
         for i in 1..dots.len() { assert dots[i] - dots[i - 1] >= 8.0 }
     }
-    assert ch.len() == 2000 && meter_bars(.Along, 160) == 0
+    assert ch.len() == 2000 && meter_bars(.Along) == 0
 }
 
 test "pointer seeks preserve integer endpoints of very long audiobooks" {

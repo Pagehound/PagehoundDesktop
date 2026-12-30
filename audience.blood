@@ -135,6 +135,7 @@ fn Book.project(b: Book, scope: str) -> Book {
         if ed.kind == "epub" { row.ebook = ed.id.clone() } else { row.audio = ed.id.clone() }
         row.editions.push(ed.clone())
     }
+    if !row.audio.is_empty() && row.audio == b.audio { row.peaks = b.peaks.clone() }
     row.index_metadata()
     move row
 }

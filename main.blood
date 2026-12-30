@@ -171,6 +171,7 @@ struct State {
     net: Connection = Connection {}
     download: Download = Download {}
     artwork: Artwork = Artwork {}
+    shapes: Artwork = Artwork {}
     fans: Fans = Fans {}
     login: LoginStore = LoginStore {}
     folds: Map<u32, str> = Map.new<u32, str>()
@@ -258,7 +259,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if s.download.handle != 0 || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
+    if s.net.waves.pending() || s.download.handle != 0 || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
@@ -536,6 +537,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         }
         defer lock.release()
         state.artwork.root = "${home}artwork"
+        state.shapes.root = "${home}waveforms"
         state.login.home = home.clone()
         state.options.restore(home)
         state.login.marker = read_journal("${home}signed-in") ?? ""

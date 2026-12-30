@@ -48,8 +48,10 @@ fn State.request_mode(mut s: State, mode: Mode) {
     s.stream.continuing = s.panel == .None && s.mode != .Read && mode != .Read
     s.net.handoff = Handoff { switching: s.panel == .None && ((s.mode == .Read) != (mode == .Read)) }
     s.panel = .Details
+    if mode == .Listen { s.net.waves.reopen(i) }
     s.net.after_save = .Some(mode)
     if s.net.job == .Biography || s.net.retry == .Biography { s.net.clear_author() }
+    if s.net.job == .Wave { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
     if s.net.job == .Cover {
         // Opening the book takes priority, but this request was already
         // removed from the stack. Resume it once the content is ready.
@@ -262,7 +264,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             let toolbar = s.current.is_none() && s.net.catalog_ready && !s.net.keep_settings && !s.net.update_pairs &&
                 !s.net.no_changes && !s.net.baseline.token.is_empty() && !s.player.changed_recording()
             if s.current.is_some() { s.return_to_shelf(.Shelf, mut cmds) }
-            if s.net.job == .Cover { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
+            if s.net.job == .Cover || s.net.job == .Wave { s.net.request = 0; s.net.job = .Idle; s.net.retry = .Idle }
             s.net.clear_author()
             s.artwork.refresh = true
             s.net.reload = true

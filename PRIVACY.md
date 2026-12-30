@@ -22,6 +22,8 @@ When you choose Sign in, Desktop checks the HTTPS address you entered. If it ide
 
 When you open an author, Desktop requests their profile from your server. The biography stays in memory while you browse that author’s books. Desktop also keeps recently displayed covers and author portraits in memory. With download permission it can also store thumbnails in the artwork folder in your Pagehound data folder, up to 512 images or 64 MiB. Other people using your computer account may be able to view these files. Refresh checks artwork again, as does opening a cached image after a day.
 
+Desktop also requests loudness measurements for audiobooks you open or have in progress. It saves them in the waveforms folder, up to 200 MiB, even for streaming-only accounts. These files contain recording identifiers, durations and sound levels. They contain no playable audio. Desktop removes outdated files when it loads a different account or learns that a recording changed.
+
 Desktop requests your library, collections, covers, saved positions, bookmarks, ratings and preferences. Choosing Read loads a permitted EPUB into memory. For matched books, Desktop may also load the ebook when you choose Listen. It checks the text against a timing map from the server. Listen and Read Along request portions of a recording as you play or seek. Your server can see your IP address, which files you request and when you use Desktop. Desktop sends an empty activity request when you return to the app and groups interactions over ten minutes. Leaving the window or quitting can send a final report for recent use. Idle windows send no activity reports. Your server operator controls server records, logs and backups.
 
 Searches and filters run on your computer. Desktop sends your reading and listening positions to your server. These include the edition, section and paragraph or playback time, and whether you finished the ebook or recording. For matched books, Desktop can include a timing map ID and a word number. Your server may move both editions according to your follow setting or your choice of starting position. Desktop saves on page changes, during playback and when you pause or seek.
@@ -60,7 +62,7 @@ If you build it from source, the build tools may download software from GitHub a
 
 ## Deleting data
 
-Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login and cached server artwork. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
+Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login, cached server artwork and waveforms. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
 
 To discard pending positions and edits for all accounts, quit Desktop and delete the files named `place-*.json`, `place-*.json.book`, `place-*.json.analysis`, `place-*.json.collection`, `place-*.json.edition` and `place-*.json.transfer` in the Pagehound/Desktop application data folder. An unsent change removed this way cannot be recovered.
 

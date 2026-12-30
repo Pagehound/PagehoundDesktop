@@ -123,7 +123,7 @@ fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette, continuing: bool = fals
     }
 }
 
-priv fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool, continuing: bool = false) {
+priv fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool, continuing: bool = false, row_width: f32 = 0.0) {
     v.row_ix(i, row_target(mut v, t)) { mut v =>
         let msg: Msg = if resume { .Resume { index: i } } else { .Inspect { index: i, trigger: v.scope_id() } }
         v.on_click(msg.clone())
@@ -142,6 +142,10 @@ priv fn book_row(mut v: ui.View<Msg>, b: Book, i: u64, t: Palette, resume: bool,
         v.col("work", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
             v.text_box("by", detail, .Fill, .Hug, v.style(type_style(t.tint(0.76), 15.0)))
+            if row_width > 0.0 && b.resume_mode() == .Listen {
+                let room = row_width - (if v.width() >= 480.0 { 216.0 } else { 152.0 })
+                wave_picture(mut v, b.peaks, t, std.num.clamp<f32>(room, 90.0, 248.0), 19.0, progress_ratio(b))
+            }
             if !resume && v.width() <= 600.0 { book_status(mut v, b, t, continuing) }
         }
         if resume {

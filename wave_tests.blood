@@ -1,0 +1,276 @@
+namespace pagehound_desktop
+
+priv fn measured_book() -> State {
+    let s = curator(false, false)
+    s.decoder = true
+    s.net.get_reading = false
+    s.net.usage = SessionUse {}
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.download = false
+    s.net.account = .Some(move a)
+    let ed = catalog_edition("voice", true, "")
+    ed.pair = .None
+    ed.waveform = .Some("/v1/waveforms/voice")
+    ed.tracks[0].path = "/v1/playback/voice/1"
+    ed.place = .Some(Place { seconds: 12.0, updated: 3 })
+    s.books = works(Catalog { items: [ed] })
+    s.current = .None
+    s.settings = .Closed
+    s.panel = .None
+    s.browser.section = .Home
+    s.home = HomeShelf { active: [0] }
+    s.net.waves.scan = true
+    move s
+}
+
+priv fn wave_fixture() -> WaveLevels {
+    let data: Vec<u8> = []
+    for i in 0..60 { data.push((50 + i * 3).to_u8()) }
+    WaveLevels { version: 1, item: "voice", generation: test_generation("voice"),
+        seconds: 30.0, bucketMs: 500, count: 60, levels: std.enc.base64_str(data, .Standard), floorDb: -60.0 }
+}
+
+test "waveform uses the same mean, minimum contrast and silence as Web and Mobile" {
+    assert wave_heights([90,90,180,180], 4) == [0.2f32,0.2,1.0,1.0]
+    assert wave_heights([0,255,127,128], 2) == [1.0f32,1.0]
+    assert wave_heights([0,0], 3) == [0.0f32,0.0,0.0]
+    assert wave_heights([133], 3) == [1.0f32,1.0,1.0]
+    assert wave_heights([100,101], 2)[0] > 0.96
+    assert wave_heights([], 4).is_empty()
+}
+
+test "waveform response binds to a recording, bucket count and same-origin route" {
+    let s = measured_book()
+    let .Some(w) = s.wave_target(0) else { assert false; return }
+    let data = wave_fixture()
+    assert w.decode(std.bytes.of_str(std.json.encode(data))).len() == 96
+    assert w.decode(Vec.filled<u8>(WAVE_MAX+1, 0)).is_empty()
+    for n in 0..8 {
+        let bad = wave_fixture()
+        if n == 0 { bad.item = "foreign" }
+        if n == 1 { bad.generation = test_generation("prior") }
+        if n == 2 { bad.count = 0 }
+        if n == 3 { bad.version = 2 }
+        if n == 4 { bad.levels = "!!!!" }
+        if n == 5 { bad.bucketMs = 200 }
+        if n == 6 { bad.seconds = 60.0 }
+        if n == 7 { bad.levels = std.enc.base64_str(Vec.filled<u8>(59, 15), .Standard) }
+        assert w.decode(std.bytes.of_str(std.json.encode(bad))).is_empty()
+    }
+    for value in ["", "/v1/waveforms/other", "https://example.com/v1/waveforms/voice"] {
+        s.books[0].editions[0].waveform = .Some(value.clone())
+        assert s.wave_target(0).is_none()
+    }
+    s.books[0].editions[0].waveform = .None
+    assert s.wave_target(0).is_none()
+}
+
+test "an audio waveform yields to foreground work without retrying an unavailable measurement" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = measured_book()
+        s.sync_art()
+        s.wave_step()
+        assert s.net.waves.next.is_some()
+        s.schedule()
+        let .Some(req) = s.request_for() else { assert false; return }
+        assert req.path == "/v1/waveforms/voice"
+        assert s.net.job == .Wave && req.token == "first"
+        s.browser.section = .Books
+        s.net.lookup.push(.Portrait { id: "north" })
+        assert s.yield_cover() && s.net.job == .Idle
+        s.schedule()
+        assert s.net.job == .Idle && s.net.waves.next.is_some()
+        s.net.lookup.clear()
+        s.net.covers.push(.Portrait { id: "north" })
+        s.schedule()
+        assert s.net.job == .Cover
+        reply(mut s, 404)
+        s.schedule()
+        assert s.net.job == .Wave
+        s.net.get_reading = true
+        assert s.yield_cover() && s.net.job == .Reading
+        s.net.job = .Idle
+        s.schedule()
+        assert s.net.job == .Wave
+        reply(mut s, 404)
+        s.wave_step()
+        s.schedule()
+        assert s.net.job == .Idle && !s.net.waves.pending() && s.books[0].peaks.is_empty()
+    }
+}
+
+test "waveform retries one temporary outage on Listen entry and skips ebook-only progress" {
+    provide { std.sys.Host, std.os.Libc } {
+        for status in [503i32, 404] {
+            let s = measured_book()
+            s.sync_art()
+            s.wave_step()
+            s.schedule()
+            reply(mut s, status)
+            s.wave_step()
+            assert s.net.waves.next.is_none()
+            s.inspect_book(0, ui.Id.none())
+            s.request_mode(.Listen)
+            s.wave_step()
+            assert s.net.waves.next.is_some() == (status == 503)
+            if status == 503 {
+                s.net.waves.failed(503)
+                s.net.waves.reopen(0)
+                s.wave_step()
+                assert s.net.waves.next.is_none()
+            }
+        }
+        let s = measured_book()
+        let text = catalog_edition("text", false, "voice")
+        text.place = .Some(Place { paragraph: 4, updated: 20 })
+        s.books[0].editions[0].place = .None
+        s.books[0].editions[0].pair = .Some("text")
+        s.books[0].editions.push(move text)
+        s.books[0].ebook = "text"
+        s.sync_art()
+        s.wave_step()
+        assert s.books[0].resume_mode() == .Read && !s.net.waves.pending()
+    }
+}
+
+test "stream-only waveform survives an offline cache restart, revalidates and follows sign-out" {
+    provide { std.sys.Host, std.os.Libc } {
+        let home = ".blood/wave-test-${std.sys.Clock.wall().ns}"
+        let s = measured_book()
+        s.shapes.root = home.clone()
+        s.sync_art()
+        let .Some(w) = s.wave_target(0) else { assert false; return }
+        let path = "$home/${w.key}"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        s.wave_step()
+        s.schedule()
+        reply(mut s, 200, std.json.encode(wave_fixture()))
+        s.wave_step()
+        assert s.books[0].peaks.len() == 96 && s.shapes.bytes > 0
+        assert s.shapes.room(WAVE_BUDGET, WAVE_BUDGET, std.u64.MAX)
+        assert s.shapes.bytes == 0 && !(std.os.exists(path)?)
+        assert s.install_wave(w, std.bytes.of_str(std.json.encode(wave_fixture())), true)
+        let fresh = measured_book()
+        fresh.shapes.root = home.clone()
+        fresh.sync_art()
+        fresh.wave_step()
+        assert fresh.books[0].peaks == s.books[0].peaks && fresh.net.waves.next.is_none()
+        assert fresh.books[0].project("").peaks == s.books[0].peaks
+        fresh.current = .Some(0)
+        fresh.mode = .Listen
+        fresh.books[0].duration = 30 * RATE
+        fresh.books[0].frame = 12 * RATE
+        fresh.wave_step()
+        assert fresh.net.waves.next.is_none() && fresh.books[0].frame == 12 * RATE && fresh.books[0].peaks[95] == 1.0
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("broken"))?
+        let again = measured_book()
+        again.shapes.root = home.clone()
+        again.sync_art()
+        again.wave_step()
+        assert again.books[0].peaks.is_empty() && again.net.waves.next.is_some()
+        assert !(std.os.exists(path)?)
+        assert again.install_wave(w, std.bytes.of_str(std.json.encode(wave_fixture())), true)
+        again.books[0].editions[0].generation = test_generation("new")
+        again.net.waves.scan = true
+        again.sync_art()
+        assert !(std.os.exists(path)?) && !again.install_wave(w, std.bytes.of_str(std.json.encode(wave_fixture())), true)
+        let other = measured_book()
+        other.shapes.root = home.clone()
+        other.sync_art()
+        assert other.install_wave(w, std.bytes.of_str(std.json.encode(wave_fixture())), true)
+        other.disconnect("")
+        other.sync_art()
+        assert !(std.os.exists(path)?)
+        std.os.rmdir(home)?
+    }
+}
+
+test "disposable recorded waveform reaches Listen and reloads from disk without a second request" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        assert wave_heights([10, 20]).len() == 96
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_WAVE_HOME") else { return }
+        let .Some(raw) = std.sys.Env.var("PAGEHOUND_WAVE_PORT") else { assert false; return }
+        let port = std.num.parse_u64(raw)?
+        assert port >= 1024 && port <= 65535 && !root.is_empty()
+        let s = State { books: [], settings: .Account, decoder: true, login: LoginStore { home: "$root/" } }
+        defer HTTPS.drop(s.net.request)
+        defer s.stop_stream()
+        s.net.origin = "https://localhost:$port"
+        s.shapes.root = "$root/shapes"
+        login_client(mut s, "matched")
+        assert s.net.account is .Some(a) && !a.download
+        s.sync_art()
+        let cmds = ui.Cmds.new<Msg>()
+        s.inspect_book(0, ui.Id.none())
+        assert s.account_event(.ListenBook, mut cmds) && s.mode == .Listen
+        assert s.wave_target(0).is_some()
+        assert s.stream_event(.Seek { frame: 12 * RATE }, mut cmds)
+        exchange(mut s)
+        let heights = s.books[0].peaks.clone()
+        assert heights.len() == WAVE_BARS && heights.contains(1.0) && heights.contains(0.2)
+        assert s.books[0].frame == 12 * RATE && s.shapes.bytes > 0
+        // Recreate the library from permitted metadata, with no socket
+        // calls. A cold catalog itself still requires a connection.
+        let restored = State { books: [], settings: .Account, decoder: true }
+        restored.net.account = s.net.account.clone()
+        restored.net.server = s.net.server.clone()
+        restored.net.origin = s.net.origin.clone()
+        restored.shapes.root = s.shapes.root.clone()
+        restored.publish(Catalog { items: s.books[0].editions.clone() })
+        restored.sync_art()
+        restored.wave_step()
+        assert restored.home.active == [0u64]
+        assert restored.books[0].peaks == heights
+        restored.net.job = .Idle
+        assert restored.net.waves.next.is_none()
+        restored.inspect_book(0, ui.Id.none())
+        assert restored.account_event(.ListenBook, mut cmds)
+        assert restored.books[0].peaks == heights && restored.net.request == 0
+        s.net.job = .Logout
+        exchange(mut s)
+    }
+}
+
+test "inspecting a second book after closing Listen does not prioritize its waveform" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = measured_book()
+        let second = catalog_edition("other", true, "")
+        second.waveform = .Some("/v1/waveforms/other")
+        second.pair = .None
+        s.books.push(works(Catalog { items: [second] })[0].clone())
+        s.books[0].duration = 30 * RATE
+        s.mode = .Listen
+        s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: test_generation("voice"),
+            mode: .Listen, trigger: ui.Id.none() })
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.listening_index() == .Some(0)
+        assert s.player_navigation(.CloseAudio, mut cmds)
+        s.inspect_book(1, ui.Id.none())
+        s.net.lookup.push(.Portrait { id: "north" })
+        assert s.mode == .Listen && s.listening_index().is_none()
+        assert !s.wave_priority(1) && s.next_wave().is_none()
+    }
+}
+
+test "mini player keeps controls at the waveform breakpoint and leaves Read Along plain" {
+    provide { std.sys.Host, Audio } {
+        for width in [320.0f32, 815.0, 816.0, 1220.0] {
+            for mode in [Mode.Listen, Mode.Along] {
+                let s = measured_book()
+                s.books[0].duration = 30 * RATE
+                s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: test_generation("voice"),
+                    mode, trigger: ui.Id.none() })
+                let scene = ui.Scene.new<Msg>(width, 610.0)
+                let shell = ui.FakeShell {}
+                let root = ui.key("window").child("page").child("mini-player")
+                for k in 0..2 {
+                    if k == 1 { s.books[0].peaks = wave_heights([10, 30, 80]); scene.invalidate() }
+                    settle_form(mut s, mut scene, mut shell)
+                    assert scene.control(root.child("toggle")).is_some()
+                    assert scene.rect_of(root.child("wave")).is_some() == (mode == .Listen && width >= 816.0)
+                }
+                scene.close()
+            }
+        }
+    }
+}
