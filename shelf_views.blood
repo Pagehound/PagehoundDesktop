@@ -40,9 +40,11 @@ fn shelf_tiles(mut v: ui.View<Msg>, books: Vec<Book>, t: Palette, width: f32, in
     let count = if related { std.num.min(cols, indices.len()) } else { indices.len() }
     for row in 0..((count + cols - 1) / cols) {
         v.row_ix(row, ui.Box { gap }) { mut v =>
-            for j in row * cols..std.num.min((row + 1) * cols, count) {
+            let end = std.num.min((row + 1) * cols, count)
+            let height = jacket_row_height(books, indices, row * cols, end, cell)
+            for j in row * cols..end {
                 let i = indices[j]
-                if i < books.len() { jacket(mut v, books[i], i, cell, t, related) }
+                if i < books.len() { jacket(mut v, books[i], i, cell, height, t, related) }
             }
         }
     }

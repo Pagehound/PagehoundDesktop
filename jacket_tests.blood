@@ -1,0 +1,150 @@
+namespace pagehound_desktop
+
+test "jacket slots preserve the original image even for a foldout or tall scan" {
+    for ratio in [0.2f32, 0.5, 0.666667, 1.0, 1.5, 1.77778, 5.0] {
+        for h in [72.0f32, 108.0] {
+            let size = jacket_size(ratio, 72.0, h)
+            assert size.w <= 72.0 && size.h <= h
+            assert size.image_w <= size.w && size.image_h <= size.h
+            assert std.f32.abs(size.image_w / size.image_h - ratio) < 0.00001
+            assert size.image_w == 72.0 || size.image_h == h
+        }
+        for n in 1..4 {
+            for j in 0..n {
+                let slot = fan_slot(n, j, ratio, true)
+                let size = jacket_size(ratio, slot.w, slot.h)
+                let angle = std.f32.abs(slot.degrees) * 0.0174532925
+                let c = std.f32.cos(angle)
+                let s = std.f32.sin(angle)
+                let dx = (size.w * c + size.h * s) / 2.0
+                assert slot.x >= dx && slot.x + dx <= 1.0
+                assert size.h * c + size.w * s <= FAN_H.to_f32() / FAN_W.to_f32()
+            }
+        }
+    }
+    assert jacket_size(0.0, 96.0, 144.0).image_h > 143.0
+    assert jacket_size(-1.0, 96.0, 144.0).image_w == 96.0
+    assert fan_slot(3, 0, 1.0, false).w == jacket_pose(3, 0, true).w
+    assert fan_slot(3, 0, 0.5, true).w == jacket_pose(3, 0, false).w
+}
+
+// Lettering near the edges of a front jacket must survive composition.
+// The red vertical strips and blue horizontal strips sit on a black ground.
+test "a linked front cover retains all four margins in a mixed three-book stack" {
+    let id = ui.ImageId { raw: 4 }
+    let books: Vec<Book> = [Book { title: "One", author: "A", ebook: "e", audio: "a", cover: id },
+        Book { title: "Two", author: "B", ebook: "", audio: "b" },
+        Book { title: "Three", author: "C", ebook: "c", audio: "" }]
+    for w in [10u64, 25, 50, 75, 250] {
+        let pixels = Vec.filled<u8>(w * 50 * 4, 0)
+        for y in 0..50 {
+            for x in 0..w {
+                let offset = (y * w + x) * 4
+                if x < w / 10 || x >= w - w / 10 { pixels[offset] = 255 }
+                if y < 5 || y >= 45 { pixels[offset + 2] = 255 }
+                pixels[offset + 3] = 255
+            }
+        }
+        let source = FanSource { id, bitmap: image.Image { w: w.to_u32(), h: 50, pixels: move pixels } }
+        let out = compose_fan([0u64, 1, 2], books, [source])
+        let mid = FAN_H / 2
+        let left = false
+        let right = false
+        let top = false
+        let bottom = false
+        for x in 0..FAN_W {
+            if out[(mid * FAN_W + x) * 4] > 200 {
+                if x < FAN_W / 2 { left = true } else { right = true }
+            }
+        }
+        for y in 0..FAN_H {
+            if out[(y * FAN_W + FAN_W / 2) * 4 + 2] > 200 {
+                if y < mid { top = true } else { bottom = true }
+            }
+        }
+        assert left && right && top && bottom
+    }
+}
+
+priv fn draw_jacket_probe(b: Book, mut v: ui.View<Msg>) {
+    let t = palette(v.width() == 320.0)
+    t.contrast = v.width() == 720.0
+    v.col("detail", ui.Box { align: .Center }) { mut v =>
+        detail_cover(mut v, b, t, 120.0)
+    }
+    v.col("listen", ui.Box { align: .Center }) { mut v =>
+        detail_cover(mut v, b, t, 128.0, CompanionArt {}, true, 128.0)
+    }
+    v.col("thumbnail", ui.Box { align: .Center }) { mut v =>
+        small_cover(mut v, b, 44.0, 66.0)
+    }
+}
+
+test "native cover bounds and missing lettering fit the detail, listen and thumbnail slots" {
+    provide { std.sys.Host } {
+        let b = Book { title: "The North Wind", author: "A", ebook: "paper", audio: "voice" }
+        for width in [320.0f32, 720.0, 1080.0] {
+            let scene = ui.Scene.new<Msg>(width, 640.0)
+            let shell = ui.FakeShell {}
+            b.cover = ui.ImageId.none()
+            let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_jacket_probe)
+            let label = ui.key("detail").child("jacket").child("lettering")
+            assert scene.rect_of(label.child("initial")).is_some()
+            assert scene.rect_of(label.child("title")).is_none()
+            b.cover = ui.ImageId { raw: 1 }
+            for ratio in [0.2f32, 0.5, 1.0, 1.5, 5.0] {
+                b.cover_ratio = ratio
+                scene.invalidate()
+                let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw_jacket_probe)
+                assert scene.rect_of(label).is_none()
+                for root in ["detail", "listen", "thumbnail"] {
+                    let key = ui.key(root).child(if root == "thumbnail" { "art" } else { "jacket" })
+                    let .Some(img) = scene.rect_of(key.child("image")) else { assert false; return }
+                    assert std.f32.abs(img.w / img.h - ratio) < 0.001
+                    if root == "detail" { assert img.w <= 120.0 && img.h <= 180.0 }
+                    if root == "listen" { assert img.w <= 128.0 && img.h <= 128.0 }
+                    if root == "thumbnail" { assert img.w <= 44.0 && img.h <= 66.0 }
+                }
+            }
+        }
+    }
+}
+
+test "all-audio rows reserve less space and stay stable as covers arrive" {
+    let books: Vec<Book> = [Book { title: "Text", author: "A", ebook: "e", audio: "" },
+        Book { title: "Audio", author: "A", ebook: "", audio: "a" }]
+    let order: Vec<u64> = [0, 1]
+    assert jacket_row_height(books, order, 0, 2, 116.0) == 150.0
+    assert jacket_row_height(books, order, 1, 2, 116.0) == 100.0
+    books[1].cover = ui.ImageId { raw: 4 }
+    books[1].cover_ratio = 0.4
+    assert jacket_row_height(books, order, 1, 2, 116.0) == 100.0
+}
+
+priv fn draw_listen_probe(s: State, mut v: ui.View<Msg>) {
+    listen(mut v, s.books[0], s.player, palette(false), 320.0, false, s.net.companion)
+}
+
+test "Listen switches from the primary portrait to its landscape companion and back" {
+    provide { std.sys.Host } {
+        let e = edition("e", "epub", "a")
+        let a = edition("a", "audio", "e")
+        e.cover = "/v1/covers/e"
+        a.cover = "/v1/covers/a"
+        let s = State { books: works(Catalog { items: [a, e] }) }
+        s.books[0].cover = ui.ImageId { raw: 1 }
+        s.books[0].cover_ratio = 0.5
+        let scene = ui.Scene.new<Msg>(320.0, 860.0)
+        let shell = ui.FakeShell {}
+        let key = ui.key("listening").child("spread").child("recording").child("jacket").child("image")
+        for item in ["", "a", "stale"] {
+            if !item.is_empty() { s.net.companion = CompanionArt { item: item.clone(), texture: ui.ImageId { raw: 2 }, ratio: 1.6 } }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_listen_probe)
+            let .Some(img) = scene.rect_of(key) else { assert false; return }
+            assert img.w <= 304.0 && img.h <= 304.0
+            let expected = if item == "a" { 1.6f32 } else { 0.5f32 }
+            assert std.f32.abs(img.w / img.h - expected) < 0.001
+        }
+    }
+}

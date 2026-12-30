@@ -29,6 +29,8 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 Book details shows the jacket for each edition. Listen prefers the audiobook cover. [Artwork](../artwork.blood) loads the second image only for the open book, uses a separate cache entry when downloads are allowed and resumes a cover request interrupted by opening the book.
 
+Desktop keeps the Web fan angles and stacking order. [Cover sizing](../details.blood) fits the whole image inside each slot, including landscape scans that Web crops to a portrait. A missing jacket gets a cloth binding and the title’s initial. List thumbnails and multi-book stacks use a book symbol.
+
 When you finish a book, [the rating prompt](../rating_offer.blood) uses the stars on Book details. A server finish waits for confirmation. **Maybe later** dismisses the prompt for both editions in this session. Dismissal never submits a rating. Reopening the app or recovering a pending save does not create a prompt. [Device tests](../device_tests.blood) cover playback ending while browsing. [Server tests](../server_tests.blood) cover late replies, refresh and dismissal.
 
 ## Library search

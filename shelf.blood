@@ -212,21 +212,10 @@ priv fn fan_view(mut v: ui.View<Msg>, s: State, t: Palette, g: Group, books: Vec
             }
         } else {
             let b = books[members[0]]
-            let pose = jacket_pose(members.len(), 0, b.ebook.is_empty() && !b.audio.is_empty())
-            let w = pose.w * width
-            let h = pose.h * width
-            let jacket = v.style(ui.Style { radius: 5.0, clip_children: true, shadow_blur: 16.0,
-                shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(ui.Color.from_rgb(0x20425a, 1.0)) })
-            v.col("single", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: jacket,
-                align: .Center, justify: .Center }) { mut v =>
-                if !b.cover.is_none() {
-                    let fit = if b.ebook.is_empty() { std.num.min(w, h * b.cover_ratio) } else { std.num.max(w, h * b.cover_ratio) }
-                    v.image("cover", ui.Size.new(fit, fit / b.cover_ratio), b.cover)
-                } else {
-                    glyph(mut v, "book", .Book, std.num.min<f32>(40.0, w * 0.4), ui.Color.from_rgb(0xffffff, 0.75))
-                }
-                v.decorative()
-            }
+            let ratio = if b.cover.is_none() { 0.0f32 } else { b.cover_ratio }
+            let slot = fan_slot(members.len(), 0, ratio, b.ebook.is_empty() && !b.audio.is_empty())
+            detail_cover(mut v, b, t, slot.w * width, CompanionArt {}, false, slot.h * width)
+            v.decorative()
         }
     }
 }
@@ -270,9 +259,11 @@ fn book_grid(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width:
     let cell = std.num.min<f32>(268.0, (width + gap) / cols.to_f32() - gap)
     for row in 0..((matches.len() + cols - 1) / cols) {
         v.row_ix(row, ui.Box { gap }) { mut v =>
-            for j in row * cols..std.num.min((row + 1) * cols, matches.len()) {
+            let end = std.num.min((row + 1) * cols, matches.len())
+            let height = jacket_row_height(books, matches, row * cols, end, cell)
+            for j in row * cols..end {
                 let i = matches[j]
-                jacket(mut v, books[i], i, cell, t, false, s.browser.status == .Continuing)
+                jacket(mut v, books[i], i, cell, height, t, false, s.browser.status == .Continuing)
             }
         }
     }

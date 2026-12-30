@@ -26,6 +26,13 @@ fn jacket_pose(n: u64, index: u64, square: bool) -> JacketPose {
     JacketPose { w: w * scale, h: h * scale, x: 0.5 + offset * w, degrees: angle }
 }
 
+// Pick the Web slot by the shape of the image. Format is a fallback
+// only until artwork arrives (a linked book can have a square jacket).
+fn fan_slot(n: u64, index: u64, aspect: f32, audio_only: bool) -> JacketPose {
+    let known = std.f32.is_finite(aspect) && aspect > 0.0
+    jacket_pose(n, index, if known { aspect >= 0.85 } else { audio_only })
+}
+
 fn fan_members(s: State, g: Group) -> Vec<u64> {
     let books = sorted_books(s, g)
     books.slice(0, std.num.min<u64>(3, books.len()))
@@ -117,15 +124,22 @@ fn compose_fan(members: Vec<u64>, books: Vec<Book>, sources: Vec<FanSource>) -> 
     for layer in 0..members.len() {
         let j = members.len() - layer - 1
         let b = books[members[j]]
-        let square = b.ebook.is_empty() && !b.audio.is_empty()
-        let pose = jacket_pose(members.len(), j, square)
+        let audio = b.ebook.is_empty() && !b.audio.is_empty()
         let found = for src in sources {
-            if src.id == b.cover {
-                paint_jacket(mut out, pose, src.bitmap, square)
+            if src.id == b.cover && !b.cover.is_none() && src.bitmap.w > 0 && src.bitmap.h > 0 {
+                let ratio = src.bitmap.w.to_f32() / src.bitmap.h.to_f32()
+                let pose = fan_slot(members.len(), j, ratio, audio)
+                let size = jacket_size(ratio, pose.w, pose.h)
+                pose.w = size.w
+                pose.h = size.h
+                paint_jacket(mut out, pose, src.bitmap)
                 break true
             }
         } else { false }
-        if !found { paint_jacket(mut out, pose, image.Image { w: 0, h: 0, pixels: [] }, square) }
+        if !found {
+            let pose = fan_slot(members.len(), j, 0.0, audio)
+            paint_jacket(mut out, pose, image.Image { w: 0, h: 0, pixels: [] })
+        }
     }
     move out
 }
@@ -148,7 +162,7 @@ priv fn cloth_stamp(x: f32, y: f32, hw: f32, hh: f32) -> bool {
 
 // Inverse map from the pile to one rounded jacket. Keep a straight-alpha
 // texture for the native compositor, including the soft shadow on bare paper.
-priv fn paint_jacket(mut out: Vec<u8>, pose: JacketPose, src: image.Image, square: bool) {
+priv fn paint_jacket(mut out: Vec<u8>, pose: JacketPose, src: image.Image) {
     let cx = pose.x * FAN_W.to_f32()
     let cy = FAN_H.to_f32() / 2.0
     let hw = pose.w * FAN_W.to_f32() * 0.5
@@ -158,8 +172,8 @@ priv fn paint_jacket(mut out: Vec<u8>, pose: JacketPose, src: image.Image, squar
     let s = std.f32.sin(angle)
     let sx = src.w.to_f32() / (2.0 * hw)
     let sy = src.h.to_f32() / (2.0 * hh)
-    // Web contains audiobook art in a square, but fills portrait jackets.
-    let scale = if square { std.num.max(sx, sy) } else { std.num.min(sx, sy) }
+    // Inverse sampling: the larger ratio keeps all four edges in view.
+    let scale = std.num.max(sx, sy)
     for row in 0..FAN_H {
         let dy = row.to_f32() + 0.5 - cy
         for col in 0..FAN_W {

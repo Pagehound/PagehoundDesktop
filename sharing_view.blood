@@ -69,8 +69,7 @@ fn sharing_book(mut v: ui.View<Msg>, t: Palette, ed: ShareEdition, jacket: Revie
                     v.decorative()
                 }
             } else {
-                let w = std.num.min(size, height * jacket.ratio)
-                art(mut v, jacket.id, w, w / jacket.ratio, 5.0)
+                fitted_art(mut v, jacket.id, jacket.ratio, size, height)
                 v.describe_image("Cover of ${ed.title}")
             }
         }

@@ -218,7 +218,17 @@ fn formats(mut v: ui.View<Msg>, b: Book, color: ui.Color) {
     }
 }
 
-priv fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette, related: bool = false, continuing: bool = false) {
+// Reserve a common baseline before any network art arrives. An all-audio
+// row needs only a square slot, even when one recording has a tall scan.
+fn jacket_row_height(books: Vec<Book>, indices: Vec<u64>, start: u64, end: u64, cell: f32) -> f32 {
+    for j in start..end {
+        let i = indices[j]
+        if i < books.len() && !books[i].ebook.is_empty() { return (cell - 16.0) * 1.5 }
+    }
+    cell - 16.0
+}
+
+priv fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, height: f32, t: Palette, related: bool = false, continuing: bool = false) {
     let muted = t.tint(0.74)
     let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
     v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 12.0, style: target }) { mut v =>
@@ -228,8 +238,8 @@ priv fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, t: Palette, rel
         v.on_key(.Space, ui.Mods {}, visit.clone())
         v.on_key(.Enter, ui.Mods {}, visit)
         v.describe_click_label("Open ${b.title}")
-        v.col("art", ui.Box { h: .Fixed { pt: (width - 16.0) * 1.5 }, align: .Center, justify: .Center }) { mut v =>
-            detail_cover(mut v, b, t, width - 16.0)
+        v.col("art", ui.Box { h: .Fixed { pt: height }, align: .Center, justify: .End }) { mut v =>
+            detail_cover(mut v, b, t, width - 16.0, CompanionArt {}, false, height)
         }
         v.decorative()
         v.col("caption", ui.Box { gap: 4.0 }) { mut v =>
@@ -486,6 +496,7 @@ fn small_cover(mut v: ui.View<Msg>, b: Book, width: f32, height: f32) {
 }
 
 fn fitted_art(mut v: ui.View<Msg>, texture: ui.ImageId, ratio: f32, width: f32, height: f32) {
-    let w = std.num.min(width, height * ratio)
-    art(mut v, texture, w, w / ratio, 4.0)
+    let size = jacket_size(ratio, width, height)
+    let radius = std.num.min<f32>(4.0, std.num.min(size.image_w, size.image_h) * 0.1)
+    art(mut v, texture, size.image_w, size.image_h, radius)
 }

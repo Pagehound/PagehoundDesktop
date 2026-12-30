@@ -84,31 +84,41 @@ fn Book.jacket(b: Book, extra: CompanionArt, listening: bool) -> (ui.ImageId, f3
     (b.cover, b.cover_ratio)
 }
 
-fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, extra: CompanionArt = CompanionArt {}, listening: bool = false) {
+// Fit the entire original inside a bounded slot. An unusually thin scan
+// gets a cloth margin so the jacket still has a visible silhouette.
+@derive(Copy)
+struct JacketSize { w: f32, h: f32, image_w: f32, image_h: f32 }
+
+fn jacket_size(aspect: f32, width: f32, height: f32) -> JacketSize {
+    let ratio = if std.f32.is_finite(aspect) && aspect > 0.0 { aspect } else { 0.666667f32 }
+    let frame = std.num.clamp<f32>(ratio, 1.0 / 3.0, 3.0)
+    let w = std.num.min(width, height * frame)
+    let h = std.num.min(height, width / frame)
+    JacketSize { w, h, image_w: std.num.min(w, h * ratio), image_h: std.num.min(h, w / ratio) }
+}
+
+fn detail_cover(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, extra: CompanionArt = CompanionArt {},
+    listening: bool = false, max_height: f32 = 0.0) {
     let (texture, aspect) = b.jacket(extra, listening)
     let missing = texture.is_none()
-    let ratio = if missing { if b.ebook.is_empty() { 1.0f32 } else { 0.666667f32 } }
-        else { std.num.clamp<f32>(aspect, 0.666667, 1.0) }
-    let height = width / ratio
+    let ratio = if !missing { aspect } else if b.ebook.is_empty() { 1.0f32 } else { 0.666667f32 }
+    let size = jacket_size(ratio, width, if max_height > 0.0 { max_height } else { width * 1.5 })
     let paper = if t.contrast { t.ink } else { binding(b) }
-    let jacket = v.style(ui.Style { radius: 6.0, clip_children: true, shadow_blur: 18.0,
-        shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(paper) })
-    v.col("jacket", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: jacket,
+    let jacket = v.style(ui.Style { radius: std.num.min<f32>(6.0, size.w * 0.075), clip_children: true,
+        shadow_blur: 18.0, shadow_dy: 8.0, shadow_alpha: 0.22, bg: .Some(paper) })
+    v.col("jacket", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: jacket,
         align: .Center, justify: .Center }) { mut v =>
         if !missing {
-            let w = std.num.min(width, height * aspect)
-            v.image("image", ui.Size.new(w, w / aspect), texture)
+            v.image("image", ui.Size.new(size.image_w, size.image_h), texture)
             v.describe_image("Cover of ${b.title}")
         } else {
             let fg = if t.contrast { t.paper } else { ui.Color.from_rgb(0xffefcb, 1.0) }
             let frame = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.mix_srgb(paper, fg, 0.52)), radius: 2.0 })
-            v.col("lettering", ui.Box { w: .Fixed { pt: width * 0.86 }, h: .Fixed { pt: height - width * 0.14 },
-                style: frame, align: .Center, justify: .Center, gap: width * 0.08 }) { mut v =>
-                let title = type_style(fg, std.num.max<f32>(13.0, width * 0.117), ui.FACE_USER)
-                let short = std.text.char_count(b.title) <= 38 && v.measure_text(b.title, title.font) <= width * 1.64
-                if short { centered_caption(mut v, width * 0.74, "title", b.title, title) }
-                else { v.text("initial", initial(b.title), v.style(type_style(fg, width * 0.28, ui.FACE_USER))) }
-                glyph(mut v, "stamp", if b.ebook.is_empty() { .Headphones } else { .Book }, width * 0.16, fg)
+            v.col("lettering", ui.Box { w: .Fixed { pt: size.w * 0.86 }, h: .Fixed { pt: size.h - size.w * 0.14 },
+                style: frame, align: .Center, justify: .Center, gap: size.w * 0.08 }) { mut v =>
+                v.text("initial", initial(b.title), v.style(type_style(fg, size.w * 0.32, ui.FACE_USER)))
+                v.rect("rule", ui.Box { w: .Fixed { pt: size.w * 0.22 }, h: .Fixed { pt: 1.0 },
+                    style: v.style(ui.Style { bg: .Some(fg) }) })
             }
             v.decorative()
         }

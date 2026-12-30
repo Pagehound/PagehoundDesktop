@@ -99,8 +99,7 @@ fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, refre
         let group = if wide { v.open_row("spread", layout) } else { v.open_col("spread", layout) }
         v.col("recording", ui.Box { w: .Fixed { pt: deck }, align: .Center, gap: 12.0 }) { mut v =>
             if cover >= 96.0 {
-                let (_, ratio) = b.jacket(extra, true)
-                detail_cover(mut v, b, t, cover * std.num.clamp<f32>(ratio, 0.666667, 1.0), extra, true)
+                detail_cover(mut v, b, t, cover, extra, true, cover)
             }
             v.col("caption", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
                 centered_caption(mut v, deck, "title", b.title, type_style(t.ink, if deck < 340.0 { 25.0 } else { 29.0 }, ui.FACE_USER))
