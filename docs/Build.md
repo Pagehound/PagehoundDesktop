@@ -32,9 +32,11 @@ git clone https://github.com/Pagehound/PagehoundDesktop.git
 cd PagehoundDesktop
 ```
 
-## Server audio
+## Audio and saved sign-in
 
-For streaming, install libmpv with client API version 2 for your processor. Linux loads `libmpv.so.2` (`sudo apt install libmpv2` on Ubuntu 24.04). On macOS install mpv through Homebrew. On Windows place `libmpv-2.dll` with its dependencies beside Pagehound.exe in `%LOCALAPPDATA%\Programs\Pagehound`. Restart Pagehound after installing the library. The sample player uses the included SDL2 library.
+The packages include SDL2 and [PagehoundAudio](../stream.c). The build compiles an audio-only configuration of FFmpeg 8.1.4. The decoder reads blocks supplied by Desktop and has no network protocols enabled. No separate player or codec installation is needed. Each package includes the decoder sources, build instructions and licenses.
+
+Automatic sign-in uses macOS Keychain, Windows Credential Manager or an unlocked Secret Service provider on Linux. Without a working store, you can sign in for the current session.
 
 ## Linux
 
@@ -43,7 +45,7 @@ Use a Vulkan-capable desktop. The native upload chooser uses GTK 3. On Ubuntu 24
 ```sh
 sudo apt install build-essential bubblewrap curl dpkg-dev unzip \
   libwayland-dev libxcb1-dev libxcb-randr0 libxkbcommon-dev \
-  libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0 libcurl4t64 libmpv2 libgtk-3-0t64
+  libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0 libcurl4t64 libgtk-3-0t64
 ```
 
 Run [the setup script](../tools/setup-linux) again if your SDK predates server support. It downloads Clang 19, LLD, SDL2, libcurl and RandR headers, and wgpu-native 29.0.1.1 into `.blood/linux`. The [Blood wrapper](../tools/blood-linux) uses Bubblewrap to make the headers available during compilation.
@@ -57,7 +59,7 @@ tools/blood-linux build
 ./pagehound_desktop
 ```
 
-Launch `./pagehound_desktop` from the repository root so it can find `assets/`, `fixtures/` and `PRIVACY.md`. Rebuild after moving the checkout because the binary stores the path to its local libraries.
+Launch `./pagehound_desktop` from the repository root so it can find `assets/` and `PRIVACY.md`. Rebuild after moving the checkout because the binary stores the path to its local libraries.
 
 ## macOS
 
@@ -68,11 +70,11 @@ tools/build-macos
 open .blood/macos/Pagehound.app
 ```
 
-[The build script](../tools/build-macos) downloads and verifies SDL2 2.32.10 on the first run. It runs the tests, builds both architectures and signs the app locally. You can move the entire app and launch it from Finder. The bundle includes the fonts, books and audio library. It has an ad hoc signature and hasn’t been notarized.
+[The build script](../tools/build-macos) downloads and verifies SDL2 2.32.10 on the first run. It runs the tests, builds both architectures and signs the app locally. You can move the entire app and launch it from Finder. The bundle includes the fonts, artwork and audio library. It has an ad hoc signature and hasn’t been notarized.
 
 ## Windows
 
-The [x64 build](../tools/release/windows-x64.ps1) uses Windows, the Visual Studio C++ workload, LLVM, 7-Zip, ImageMagick and NSIS. The [ARM64 build](../tools/release/windows) runs on Ubuntu x86-64 with LLVM-MinGW, SDL2 built from source and NSIS. Both use the [same installer](../windows/installer.nsi). The setup program runs as a 32-bit process and checks the native Windows architecture before installing the 64-bit app.
+First run `tools/release/windows audio-x64` on Ubuntu to build the x64 audio library. The workflow transfers the resulting app directory and import library to the Windows runner. The [x64 build](../tools/release/windows-x64.ps1) uses Windows, the Visual Studio C++ workload, LLVM, 7-Zip, ImageMagick and NSIS. The [ARM64 build](../tools/release/windows) runs on Ubuntu x86-64 with LLVM-MinGW, SDL2 built from source and NSIS. Both use the [same installer](../windows/installer.nsi). The setup program runs as a 32-bit process and checks the native Windows architecture before installing the 64-bit app.
 
 ## Release builds
 
@@ -94,6 +96,6 @@ The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. 
 - **macOS** local tests used macOS 26.6.2 and Apple Clang 21. Both architectures opened the relocated app with the source files and build tools set aside. The deployment target is macOS 15. The hosted launch tests use macOS 26 on Apple silicon and macOS 15 on Intel. macOS 15 on Apple silicon remains untested.
 - **Windows** runners installed each package twice, opened a native window, checked protection against reinstalling while open, then uninstalled the app. The tests do not cover a connected account on Windows.
 
-The sample player tests used SDL’s silent driver. The [streaming tests](../tools/test-server) ran with libmpv’s null output on Linux x86-64. A separate macOS test harness ran the [range recovery cases](../range_tests.blood) on Apple Silicon and under Rosetta with libmpv 2 from IINA 1.5.2 in a temporary Frameworks folder. Only that harness trusted the temporary loopback certificate. The app package still requires a separate libmpv installation. Speaker output remains unverified.
+The installed app’s `--check-audio` test opens synthetic MP3 and M4B files, seeks and plays at 1.25× using SDL’s silent driver. [Streaming tests](../tools/test-server) exercise authenticated playback and recovery on Linux x86-64 using a disposable HTTPS server. Speaker output remains unverified.
 
 On Linux, [`tools/check-targets`](../tools/check-targets) checks code generation for all six targets. It requires Clang, `xargs`, `file` and about 400 MB of temporary space. It stops at object files, before native dependencies are compiled or apps are linked.

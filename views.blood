@@ -37,6 +37,7 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .StartAt { source } => .Some(mode_glyph(source))
         .ManageEdition { value: .Audio } => .Some(.Headphones)
         .ManageEdition { value: .Ebooks } => .Some(.Book)
+        .CloseAudio => .Some(.Close)
         .Reload => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
@@ -253,7 +254,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
     if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() {
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { screen: .Appearance })
-        if !s.online() && s.local.loaded {
+        if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .AddBooks)
             v.key(.Char { ch: 'o' }, ui.Mods { ctrl: true }, .AddBooks)
         }
@@ -274,6 +275,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         else if s.panel == .Analysis && s.net.work.consent.is_some() { .CancelJob }
         else if s.panel == .Actions && s.net.decisions.draft.is_some() { .CancelAction }
         else if s.online() && (s.panel == .Reading || (s.panel == .Marks && s.net.from_book)) { .Show { panel: .None } }
+        else if s.current.is_some() && s.panel == .None { .Shelf }
         else if (s.inspecting || s.online()) && s.current.is_some() {
             if s.panel == .Details { .Shelf } else { .Show { panel: .Details } }
         }
@@ -323,6 +325,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     v.text_box("account", a.username, .Fixed { pt: w }, .Hug, v.style(style))
                 }
             } else if details {
+                action(mut v, t, "Library", .Shelf, false, .None, room >= icons + library_width)
+                room -= library_width
                 v.space()
                 action(mut v, t, "Theme", theme, false, .None, room >= labeled)
                 action(mut v, t, "Style", style, false, .None, room >= labeled)
@@ -334,6 +338,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     links.push(("Bookmarks", .Marks))
                     if s.books[open].supports(.Read) { links.push((if s.online() { "Contents" } else { "Reading" }, .Reading)) }
                 } else { links.push(("Back to book", .None)) }
+                let drafting = s.mini.is_some() && !(s.edit is .None)
+                if drafting { links.clear() }
                 for (label, panel) in links { room -= gap + action_width(mut v, label, .Show { panel }) }
                 let detail_words = room >= icons + 44.0 + gap
                 if !detail_words {
@@ -344,7 +350,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                     }
                 }
                 let words = room >= labeled + library_width
-                action(mut v, t, "Library", .Shelf, false, .None, room >= icons + library_width)
+                if !drafting { action(mut v, t, "Library", .Shelf, false, .None, room >= icons + library_width) }
                 v.space()
                 for (label, panel) in links { action(mut v, t, label, .Show { panel }, false, .None, panel == .None || detail_words) }
                 action(mut v, t, "Theme", theme, false, .None, words)
@@ -369,6 +375,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
                                 glyph(mut v, "icon", .Refresh, 21.0, t.tint(0.5))
                                 if words { v.text("refresh", if busy { "Refreshing…" } else { "Refresh" }, v.style(type_style(t.tint(0.6), 15.0))) }
                                 if busy { v.describe_label("Refreshing library"); v.describe_live_polite() }
+                                else { v.describe_label("Refresh unavailable") }
                             }
                         } else { action(mut v, t, "Refresh", .Reload, false, .None, words) }
                     }
@@ -403,5 +410,60 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         } else {
             shelf(mut v, s, t, width)
         }
+        if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+    }
+}
+
+priv fn player_title(mut v: ui.View<Msg>, text: str, style: ui.Style, room: f32) -> str {
+    let end: Vec<u64> = [0]
+    let line = ""
+    for ch in text.chars() {
+        if end.len() > 256 || ch == 10 || ch == 13 { break }
+        std.text.push_char(mut line, ch)
+        end.push(line.len())
+    }
+    if line == text && v.measure_text(line, style.font) <= room { return line }
+    let lo: u64 = 0
+    let hi = end.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if v.measure_text("${line[0..end[mid]]}…", style.font) <= room { lo = mid } else { hi = mid }
+    }
+    "${line[0..end[lo]]}…"
+}
+
+priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let .Some(i) = s.audio_index() else { return }
+    let b = s.books[i]
+    let p = s.player
+    let skip = width >= 540.0 && !p.changed_recording()
+    v.rect("player-rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
+    v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
+        let surface = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) })
+        v.row("return", ui.Box { w: .Fill, style: surface, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            if s.can_return_audio() {
+                v.on_click(.ReturnAudio)
+                v.on_key(.Space, ui.Mods {}, .ReturnAudio)
+                v.on_key(.Enter, ui.Mods {}, .ReturnAudio)
+                v.describe_click_label("Return to ${b.title}")
+            }
+            if width >= 440.0 {
+                if b.cover.is_none() { glyph(mut v, "mode", mode_glyph(s.audio_mode()), 24.0, t.accent) }
+                else { art(mut v, b.cover, 32.0, 48.0, 4.0) }
+            }
+            v.col("track", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                let title = type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)
+                let used: f32 = if skip { 282.0 } else if width >= 440.0 { 170.0 } else { 122.0 }
+                v.text("title", player_title(mut v, b.title, title, width - used), v.style(title))
+                let time = if p.changed_recording() { "Recording changed" } else if p.failed { "Playback stopped" }
+                    else if p.reconnecting { "Reconnecting…" } else if p.buffering { "Buffering…" }
+                    else { "${timestamp(b.frame)} / ${timestamp(b.duration)}" }
+                v.text("time", time, v.style(type_style(t.tint(0.74), 14.0)))
+            }
+        }
+        if skip { transport_button(mut v, t, "back", "Back 15 seconds", .Skip { forward: false }, p, 48.0) }
+        if !p.changed_recording() { transport_button(mut v, t, "toggle", if p.playing { "Pause" } else if p.failed && p.failure == .Connection { "Retry playback" } else { "Play" }, .Play, p, 44.0) }
+        if skip { transport_button(mut v, t, "forward", "Forward 15 seconds", .Skip { forward: true }, p, 48.0) }
+        action(mut v, t, "Close player", .CloseAudio, false, .None, false)
     }
 }

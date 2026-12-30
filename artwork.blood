@@ -70,6 +70,7 @@ fn State.queue_covers(mut s: State) {
             for j in first..last { s.queue_jacket(matches[j]) }
         }
     }
+    if s.mini.is_some() && !s.projecting() && s.audio_index() is .Some(owner) { s.queue_jacket(owner) }
     s.net.covers.reverse()
     if !s.artwork.root.is_empty() && !s.projecting() && s.net.account is .Some(a) && a.download {
         s.net.lookup = std.mem.take(mut s.net.covers)
@@ -171,7 +172,7 @@ priv fn install_jacket(mut books: Vec<Book>, visible: Vec<u64>, index: u64, smal
             if books[i].cover.is_none() { continue }
             count += 1
         }
-        if count >= 3 * PAGE_SIZE {
+        if count >= 3 * PAGE_SIZE + 1 {
             let .Some(i) = evict_candidate(visible, books) else { return }
             window.release_image(books[i].cover)
             books[i].cover = ui.ImageId.none()

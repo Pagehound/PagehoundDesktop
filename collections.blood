@@ -84,9 +84,9 @@ fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> boo
         if s.net.collections.unavailable {
             if s.net.progress.pending.is_some() || !s.net.edits.free() || s.net.save.is_some() ||
                 (!s.net.work.free() && (!s.net.work.locked || s.net.work.pending.is_some())) ||
-                s.net.opening() || s.stream.handle != 0 || (s.current.is_some() && !s.inspecting) ||
+                s.net.opening() || s.mini.is_some() || s.stream.handle != 0 || (s.current.is_some() && !s.inspecting) ||
                 s.net.transfer.stage != .Closed {
-                s.net.collections.problem = "Return to the library and finish pending saves before reloading collections."
+                s.net.collections.problem = if s.mini.is_some() { "Close the player to reload." } else { "Return to the library and finish pending saves before reloading collections." }
                 return true
             }
             if s.current.is_some() { s.leave_book(.Shelf, mut cmds) }

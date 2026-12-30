@@ -139,6 +139,7 @@ fn State.open_device(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
         s.login.forget = false
         s.artwork.purge = false
     }
+    s.from_login = false
     s.net.clear_password()
     s.net.notice = ""
     s.settings = .Closed
@@ -193,7 +194,7 @@ priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool need
         let buf = scan.buffer()
         if token.kind is .StartTag || token.kind is .EmptyTag {
             for tag in ["title", "creator", "subject"] {
-                if token.named(buf, tag) { field = tag.clone(); part = "" }
+                if token.kind is .StartTag && token.named(buf, tag) { field = tag.clone(); part = "" }
             }
             if token.named(buf, "meta") {
                 if attr(token, buf, "name") == "cover" { name = attr(token, buf, "content") }
@@ -257,8 +258,9 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
         b.frame = std.num.min(b.duration, old.frame)
         b.unmapped_paragraph = old.unmapped_paragraph
         b.marks = old.marks.clone()
+        for mark in mut b.marks { mark.frame = std.num.min(mark.frame, b.duration) }
         b.remember(old.resume, old.recent)
-        if old.finished { b.finished = true; b.started = false }
+        if old.finished && !b.ebook.is_empty() { b.finished = true; b.started = false }
         if !old.cover.is_none() { s.net.release.push(old.cover) }
         s.books[j] = move b
     } else { s.books.push(move b) }
@@ -279,6 +281,9 @@ fn State.prepare_device(mut s: State, i: u64) needs { std.sys.Fs } {
     let lines = epub_text(raw, mut positions, mut count, mut toc) ?? []
     if lines.is_empty() { return }
     s.books[i].unmapped_paragraph = std.num.min(s.books[i].unmapped_paragraph, lines.len() - 1)
+    for mark in mut s.books[i].marks {
+        if mark.mode == .Read { mark.paragraph = std.num.min(mark.paragraph, lines.len() - 1) }
+    }
     s.books[i].text = move lines
     s.books[i].positions = move positions
     s.books[i].toc = move toc
@@ -308,7 +313,7 @@ priv fn State.pick_device(mut s: State) needs { HTTPS } {
 }
 
 fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
-    if msg is .LocalLibrary || (!s.online() && s.settings == .Account && msg is .Settings { screen: .Closed }) { s.open_device(); return true }
+    if msg is .LocalLibrary || (!s.online() && (!s.local.active || s.settings == .Account || s.from_login) && msg is .Settings { screen: .Closed }) { s.open_device(); return true }
     if s.online() || !s.local.loaded || s.net.loading() { return false }
     if msg is .AddBooks { s.pick_device(); return true }
     if msg is .DismissNotice { s.local.problem = ""; return true }
@@ -392,12 +397,12 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
 
 fn State.device_checkpoint(mut s: State, final: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
     if !s.local.loaded || s.online() || !s.local.active || s.player.drag.is_some() { return }
-    if s.current is .Some(i) && !s.inspecting && s.player.drag.is_none() {
+    if s.audio_index() is .Some(i) && (!s.inspecting || s.mini.is_some()) && s.player.drag.is_none() {
         let now = std.sys.Clock.now()
         if !final && now - s.local.checkpoint < 12000000000 { return }
         s.local.checkpoint = now
         if s.books[i].recent != s.clock || s.clock == 0 { s.clock = s.clock.saturating_add(1) }
-        s.books[i].remember(s.mode, s.clock)
+        s.books[i].remember(s.audio_mode(), s.clock)
     }
     s.save_device()
 }

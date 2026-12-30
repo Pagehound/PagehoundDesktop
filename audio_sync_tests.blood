@@ -160,3 +160,59 @@ test "a terminal account response saves the origin of an interrupted seek, exclu
     s.checkpoint_disconnect(426)
     assert s.net.progress.pending is .Some(p) && p.request.seconds == 6.0
 }
+
+test "a missing recording or close player never discards a bookmark draft" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let c = ui.Cmds.new<Msg>()
+        let s = narration_sample()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.bookmarkNotes = true
+        s.net.account = .Some(move a)
+        s.player.saved_mark = "here"
+        s.player.saved = .Some(7 * RATE)
+        assert s.player_navigation(.AddNote { token: s.player.notice }, mut c)
+        assert s.mini.is_some() && s.panel == .Marks
+        assert s.book_edit_event(.Draft { text: "Keep me" })
+        assert s.player_navigation(.Shelf, mut c)
+        s.media_failed(404)
+        assert s.panel == .Marks && s.draft == "Keep me" && s.mini.is_some()
+        assert s.player_navigation(.CloseAudio, mut c)
+        assert s.panel == .Marks && s.draft == "Keep me" && s.mini.is_none()
+        assert s.book_edit_event(.Draft { text: "Still editable" })
+        assert s.draft == "Still editable"
+        assert s.book_edit_event(.Cancel) && s.edit is .None
+    }
+}
+
+test "a new bookmark can still be saved after closing the compact player" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let c = ui.Cmds.new<Msg>()
+        let s = narration_sample()
+        s.books[0].frame = 3 * RATE
+        s.stream.checkpoint = s.books[0].frame
+        let marks = Msg.Show { panel: .Marks }
+        assert !s.player_navigation(marks, mut c)
+        assert s.account_event(marks, mut c) && s.net.from_book
+        assert s.book_edit_event(.Edit { task: .AddMark })
+        assert s.book_edit_event(.Draft { text: "Remember this" })
+        assert s.player_navigation(.CloseAudio, mut c)
+        assert s.book_edit_event(.Save)
+        let .Some(p) = s.net.edits.pending else { assert false; return }
+        assert p.kind == "bookmark" && p.label == "Remember this" && p.seconds == 3.0
+    }
+}
+
+test "opening a collection menu preserves a paused player" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let c = ui.Cmds.new<Msg>()
+        let s = narration_sample()
+        let other = edit_sample()
+        s.books.push(other.books[0].clone())
+        assert s.player_navigation(.Shelf, mut c)
+        s.inspect_book(1, ui.Id.none())
+        assert !s.player_navigation(.MoreOptions, mut c) && s.decision_event(.MoreOptions)
+        assert s.panel == .Actions && s.mini.is_some()
+        assert s.account_event(.Show { panel: .Collections }, mut c)
+        assert s.panel == .Collections && s.audio_index() == .Some(0) && !s.player.playing
+    }
+}

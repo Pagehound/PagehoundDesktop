@@ -3,6 +3,11 @@ namespace pagehound_desktop
 fn progress_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let d = s.net.decisions
     book_identity(mut v, b, b, t, width)
+    if s.mini.is_some() {
+        action(mut v, t, "Add to collection", .Show { panel: .Collections })
+        if !s.player.playing { action(mut v, t, "Manage progress", .MoreOptions) }
+        return
+    }
     if d.failed {
         account_text(mut v, t, "problem", d.message)
         action(mut v, t, "Check again", .MoreOptions)

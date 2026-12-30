@@ -41,7 +41,7 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
             }
             action(mut v, t, "Done", .Filters, true)
         } else {
-            if !s.online() && s.local.loaded && !s.local.blocked { action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 520.0) }
+            if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) && !s.local.blocked { action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 520.0) }
             if s.net.can_upload() && s.transfer_ready() { action(mut v, t, "Upload", .Upload, false, .None, v.width() >= 520.0) }
             action(mut v, t, "Filters", .Filters)
             if showing_books(s.browser) {

@@ -1,27 +1,29 @@
 # Pagehound Desktop feature status
 
-Desktop signs in to a Pagehound v1 server or opens four local samples. The [parity checklist](Backlog.md) tracks outstanding Web and Mobile work.
+Desktop signs in to a Pagehound v1 server or opens a persistent device library. The [parity checklist](Backlog.md) tracks outstanding Web and Mobile work.
 
 Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/blob/main/docs/WEB.md), the [native server API](https://github.com/Pagehound/PagehoundServer/blob/main/docs/NATIVE.md), and the mobile [library rules](https://github.com/Pagehound/PagehoundMobile/blob/main/docs/Library.md) and [feature audit](https://github.com/Pagehound/PagehoundMobile/blob/main/docs/Parity.md). For appearance and wording, the running clients take precedence over early design drafts.
 
-| Area | Working with the samples | Still needed |
+| Area | Available in Desktop | Still needed |
 | --- | --- | --- |
 | Home and library | Resume a book, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Home shelves, large-library scrolling and incremental refresh |
-| Authors, series and genres | Browse both editions’ metadata, distinguish contributor and series IDs, order numbered books including fractional volumes | Portraits, biographies, linked credits and artwork caching |
+| Authors, series and genres | Show server portraits and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, order numbered books including fractional volumes | Biographies and linked credits |
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, set and clear stars | Bulk membership changes |
-| Reading | Open the sample EPUB chapter, search paragraphs, choose type and size, show or hide the marker | Contents, images, reflow, spacing and measure |
-| Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing | Persistent mini-player and system controls |
-| Switching formats | Switch between Read, Listen and Read Along at the same passage when local timings cover the text | Check multiple clients changing the same place while both are open |
+| Reading | Open supported EPUBs, browse contents, search paragraphs, choose type and size, show or hide the marker | Images, richer layout, spacing and measure |
+| Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing, browse with a compact player | System controls |
+| Switching formats | Switch between Read, Listen and Read Along at the same passage when verified server timings cover the text | Check multiple clients changing the same place while both are open |
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Keep offscreen choices reachable by keyboard in longer lists |
-| Account | Read the offline privacy policy in Settings | Remember a login in the platform credential store and remove cached data on sign-out |
+| Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
 | Management and activity | Uploads, sharing, Activity and Read Along analysis | Edition matching, metadata and artwork edits, conversions, exports and administration |
 
 ## What the catalog test proves
 
-The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Both formats** filter tests format availability. **Read Along** also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.
+The [sample catalog](../fixtures/catalog.json) splits six editions across two responses. Only reciprocal ebook and audiobook links produce a single work. The **Read Along** filter tests format availability. Synchronized playback also requires usable audio, text and verified timing coverage. Sorting changes display indices without changing the book that owns a bookmark or playback position.
 
-The [player](../listen.blood) reads chapter times from the audio edition, including on books without an ebook. Listen marks chapter starts above the waveform and keeps every chapter in the list, even when the dots would overlap. Both timelines support drag, one-second arrow steps and Home and End. The accessibility label names the current chapter and the range uses seconds. The [speed control](../tempo.blood) offers eight rates from 0.75× to 3× for the short, 16 kHz mono samples. It prepares one recording in memory and limits variable speed to 60 seconds of source audio. The [audio tests](../audio_tests.blood) check pitch with a test tone and track positions in the original recording across speed changes, seeks and bookmarks.
+The [player](../listen.blood) reads chapter times from the audio edition, including on books without an ebook. Listen marks chapter starts above the waveform and keeps every chapter in the list, even when the dots would overlap. Both timelines support drag, one-second arrow steps and Home and End. The accessibility label names the current chapter and the range uses seconds. The [native decoder](../stream.c) changes tempo without transposing the narration. The compact player holds the active recording independently of the selected book. [Playback tests](../stream_tests.blood) exercise track changes, seeking and a continuous clock while browsing.
+
+The [device library](../device_library.blood) stores file references, collections and reading state locally. EPUB, MP3, M4A and M4B imports stay separate from the server catalog. Local books do not have server alignment maps. The source tree keeps synthetic books as test inputs only.
 
 The [native controls](../icons.blood) use Pagehound Mobile’s icons for Read, Listen, Read Along, Library, Books, Authors, Series, Genres and Collections. The library tabs and reading modes each show labels when the whole group fits. The [control tests](../mode_tests.blood) check accessible names, selection and keyboard focus across window sizes.
 
@@ -39,17 +41,17 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 
 | Native v1 API | Desktop today | Next test or implementation |
 | --- | --- | --- |
-| `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, in-memory tokens, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Persistent logins in the OS credential store |
+| `info`, `session`, `refresh`, `session/activity`, `logout` | HTTPS sign-in, credential-store restore, rotation, coalesced [activity on use](../session_use.blood) and sign-out here or on other devices | Offline server access |
 | `catalog`, `covers` | Full refresh, complete pages, account and grant checks, authenticated artwork, search, filters and groups | Incremental changes, author profiles and larger libraries |
 | `appearance`, `reading` | Save Theme, Style, the paragraph marker and switching choices with revision checks | Keyboard scrolling for longer server theme lists |
 | `files` | Download permitted EPUBs into memory, verify the scanner digest, read and search by section, follow the table of contents | Larger EPUBs, inline images and section-level recovery |
-| `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with libmpv | Device controls and offline playback |
+| `files`, `playback` | Authenticated streaming, chapter jumps, speed and seeking across tracks with the bundled decoder | Device controls and offline playback |
 | `maps`, `change` | Verify timing maps, follow the live clock, rejoin narration and move between formats with consent. Journal and retry saves, resolve competing times, return to an earlier place, finish, reset and undo | Offline changes |
 | `change`, `items` | Rate and clear both editions, set per-book switching, save a time or passage, jump, edit private notes, remove and undo | Bulk edits and offline changes |
 | `change`, `catalog` | Create, rename and delete personal collections. Add a visible edition or remove the visible members of a book. Recover interrupted edits. | Bulk collection edits |
 | `activity`, `manage`, uploads and output | Native uploads, sharing, Activity and Read Along analysis controls | Matching, metadata, conversion controls, library management and administration |
 
-The [session client](../server.blood) requests the complete catalog on sign-in and on **Settings → Refresh library**. An invalidated cursor or changed grants trigger one fresh attempt. A temporary failure keeps the previous complete library unless access was lost. Each snapshot is limited to 512 pages and 32 MiB of JSON. Desktop displays 24 books at a time.
+The [session client](../server.blood) requests the complete catalog on sign-in and on the library toolbar’s **Refresh** action. An invalidated cursor or changed grants trigger one fresh attempt. A temporary failure keeps the previous complete library unless access was lost. Each snapshot is limited to 512 pages and 32 MiB of JSON. Desktop displays 24 books at a time.
 
 **Settings → Reading and listening** uses one versioned save for all three choices on servers with native management. Earlier servers can save switching and paragraph marking through `reading`. [Account tests](../personal_tests.blood) verify conflicting edits, a lost reply, and a session added after confirmation. Only a new confirmation signs out the two other disposable logins.
 
@@ -61,9 +63,9 @@ The [reader](../epub.blood) accepts one EPUB file up to 16 MiB, with at most 512
 
 **Contents** shows nonempty sections in reading order. Desktop reads plain labels from a local NCX file or EPUB navigation document up to 1 MiB, falling back to a short excerpt. **Find** searches this section or the whole book locally. **Text** controls size, typeface and the paragraph marker. **Finish book** is available at the end of the last readable section. It saves the final paragraph as finished. The sample library and Read Along still use short pages.
 
-On Linux, run [tools/test-server](../tools/test-server) with the path to a built Pagehound server, or place the release build in the sibling Pagehound checkout. The script uses OpenSSL, Python 3, curl, FFmpeg, libmpv 2 and Bubblewrap. It creates a temporary loopback server with disposable accounts, 54 generated EPUBs, two multi-track MP3 books, an M4B and a matched ebook and recording. The test checks certificate and hostname rejection, pagination, artwork, token rotation, opening an EPUB, account style changes, sign-out and an empty library. It drops an accepted position receipt, restarts the session and checks a later rewind against a fresh snapshot. Both download and streaming grants exercise playback, seek, pause, resume, track transitions and completion on a silent sink. Only the isolated test process trusts the temporary certificate.
+On Linux, run [tools/test-server](../tools/test-server) with the path to a built Pagehound server, or place the release build in the sibling Pagehound checkout. The script uses OpenSSL, Python 3, curl, FFmpeg and Bubblewrap. It creates a temporary loopback server with disposable accounts, 54 generated EPUBs, two multi-track MP3 books, an M4B and a matched ebook and recording. The test checks certificate and hostname rejection, pagination, artwork, token rotation, opening an EPUB, account style changes, sign-out and an empty library. It drops an accepted position receipt, restarts the session and checks a later rewind against a fresh snapshot. Both download and streaming grants exercise playback, seek, pause, resume, track transitions and completion on a silent sink. Only the isolated test process trusts the temporary certificate.
 
-The [range tests](../range_tests.blood) run against a separate [loopback fixture](../tools/range-fixture) with synthetic credentials. The player requests 256 KiB at a time and verifies the byte span, total length, entity tag and body size. A dropped connection gets one retry after a second. Pause cancels the retry. A rejected recording offers a library refresh. The server suite also expires a test access token after playback starts, checks that renewal keeps the same decoder and seeks across an MP3 track boundary in both directions. Linux runs both suites. The range fixture also passed on Apple Silicon and under Rosetta using a test-only copy of libmpv and the disposable certificate. WinHTTP still needs the same checks on Windows.
+The [range tests](../range_tests.blood) run against a separate [loopback fixture](../tools/range-fixture) with synthetic credentials. The player requests 256 KiB at a time and verifies the byte span, total length, entity tag and body size. A dropped connection gets one retry after a second. Pause cancels the retry. A rejected recording offers a library refresh. The server suite also expires a test access token after playback starts, checks that renewal keeps the same decoder and seeks across an MP3 track boundary in both directions. Linux runs both suites. The current decoder still needs the same network recovery checks on macOS and Windows.
 
 The [connected player](../stream.blood) saves after 12 seconds of playback and on pause, seek release, track change, completion and close. Changing speed preserves elapsed time. Closing during a drag saves the position before the drag. A server move invalidates the old decoder before another clock reading can replace the new position. [Playback tests](../stream_tests.blood) check server revisions while the decoder runs. [Recovery tests](../audio_sync_tests.blood) hold a seek receipt until after completion and replay, then check that the server can mark both editions finished before saving the new listening time.
 
@@ -81,7 +83,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 1. Extend continuous reading to Read Along. Check chapter changes, unmatched passages and rejoining after a manual scroll. Let readers retry a failed section.
 2. Test two clients moving through one book, including lost receipts and edits made while a save is in flight. Recover interrupted uploads after quitting.
-3. Add durable sign-in, incremental library refresh, offline media and explicit removal of local data.
+3. Add incremental library refresh, offline server media and management of downloaded data.
 4. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

@@ -30,7 +30,16 @@ fn connected_handoff(mut s: State) needs { HTTPS, Media, std.sys.Clock, std.sys.
     assert s.books[0].detached == .Some(0) && s.net.progress.pending.is_none()
     assert s.stream_event(.Seek { frame: 11 * RATE }, mut c)
     assert s.stream_event(.Play, mut c)
+    let original = s.stream.handle
+    let contents = Msg.Show { panel: .Reading }
+    assert !s.player_navigation(contents, mut c)
+    assert s.account_event(contents, mut c) && s.panel == .Reading
+    assert s.stream.handle == original && s.player.playing
+    assert s.player_navigation(.Shelf, mut c)
+    assert s.mini.is_some() && s.current.is_none() && s.audio_mode() == .Along
     advance_stream(mut s, 13 * RATE)
+    assert s.player_navigation(.ReturnAudio, mut c)
+    assert s.stream.handle == original && s.mode == .Along && s.player.playing
     assert s.stream_event(.Play, mut c)
     exchange(mut s)
     assert s.books[0].narrated == 2 && s.books[0].detached == .Some(0)

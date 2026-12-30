@@ -55,3 +55,56 @@ test "built-in decoder opens and seeks MP3 and M4B" {
         assert check_decoder("fixtures/audio")
     }
 }
+
+test "browsing preserves a playing or paused recording and its original book" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [], local: DeviceShelf { loaded: true }, mode: .Listen }
+        defer s.stop_stream()
+        assert s.add_device_file("fixtures/audio/test.mp3")
+        assert s.add_device_file("fixtures/mail.epub")
+        let c = ui.Cmds.new<Msg>()
+        s.current = .Some(0)
+        s.stream.silent = true
+        s.update_client(.Play, mut c)
+        let original = s.stream.handle
+        assert original != 0
+        s.update_client(.Show { panel: .Details }, mut c)
+        assert s.mini.is_some() && s.panel == .Details && s.stream.handle == original
+        s.update_client(.Show { panel: .Marks }, mut c)
+        assert s.panel == .Marks && s.stream.handle == original && s.player.playing
+        s.update_client(.ByAuthor { id: "synthetic" }, mut c)
+        assert s.browser.section == .Authors && s.current.is_none() && s.stream.handle == original
+        s.update_client(.ReturnAudio, mut c)
+        s.update_client(.Shelf, mut c)
+        assert s.current.is_none() && s.mini.is_some() && s.player.playing
+        s.update_client(.Inspect { index: 1, trigger: ui.Id.none() }, mut c)
+        assert s.current == .Some(1) && s.audio_index() == .Some(0)
+        wait_for_local_audio(mut s, mut c)
+        assert s.stream.handle == original && s.books[0].frame > 0 && s.books[1].frame == 0
+        s.edit = .AddMark
+        s.draft = "Keep this"
+        s.update_client(.ReturnAudio, mut c)
+        assert s.current == .Some(1) && s.draft == "Keep this"
+        s.cancel_edit()
+        assert !s.books[1].text.is_empty()
+        s.update_client(.ReturnAudio, mut c)
+        assert s.current == .Some(0) && s.stream.handle == original && s.mode == .Listen && s.books[1].text.is_empty()
+        s.update_client(.Play, mut c)
+        let paused = s.books[0].frame
+        s.update_client(.Shelf, mut c)
+        assert s.mini.is_some() && !s.player.playing
+        s.update_client(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.current == .Some(0) && s.panel == .None && !s.player.playing && s.books[0].frame == paused
+        s.update_client(.Shelf, mut c)
+        s.update_client(.CloseAudio, mut c)
+        assert s.mini.is_none() && s.stream.handle == 0 && s.current.is_none()
+    }
+}
+
+priv fn wait_for_local_audio(mut s: State, mut c: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..300 {
+        s.update_client(.Poll, mut c)
+        if s.books[0].frame > 0 { break }
+        std.time.sleep(std.time.millis(5))
+    }
+}

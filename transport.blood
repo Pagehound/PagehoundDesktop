@@ -76,7 +76,7 @@ priv fn play_icon(mut v: ui.View<Msg>, ink: ui.Color, playing: bool, retry: bool
     v.decorative()
 }
 
-priv fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: Msg, p: Player, size: f32) {
+fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: Msg, p: Player, size: f32) {
     let primary = msg is .Play
     let bg = if primary { t.primary() } else { t.paper }
     let fg = if primary { t.paper } else { t.accent }

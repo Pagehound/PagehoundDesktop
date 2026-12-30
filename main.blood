@@ -71,6 +71,8 @@ enum Msg {
     RestoreLogin
     ForgetLogin
     LocalLibrary
+    ReturnAudio
+    CloseAudio
     AddBooks
     RemoveLocal
     ConfirmRemove
@@ -150,6 +152,8 @@ struct State {
     folds: Map<u32, str> = Map.new<u32, str>()
     decoder: bool = false
     stream: Stream = Stream {}
+    seek_index: SeekIndex = SeekIndex {}
+    mini: Option<MiniPlayer> = .None
     books: Vec<Book>
     browser: Browser = Browser {}
     lists: Vec<Collection> = []
@@ -213,7 +217,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
     if !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle || !s.net.covers.is_empty() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
-        sh.every("network", std.time.millis(45), .Poll)
+        sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
     if s.online() && s.panel == .Marks && s.current is .Some(i) {
         for ed in s.books[i].editions {
@@ -369,7 +373,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     cmds.after(std.time.millis(2200), .ClearNotice { token: s.player.notice })
                 }
                 .Show { panel } => {
-                    if panel != .None { s.player.stop(mut s.books[i]) }
+                    if panel != .None { if s.mini.is_none() { s.player.stop(mut s.books[i]) } }
                     else { s.inspecting = false }
                     s.panel = panel
                     s.find_passages("")
@@ -394,7 +398,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 .Typeface { serif } => s.options.serif = serif
                 .Marker => s.options.marker = !s.options.marker
                 .Shelf | .ByAuthor { .. } => {
-                    s.player.stop(mut s.books[i])
+                    if s.mini.is_none() { s.player.stop(mut s.books[i]) }
                     if !s.inspecting {
                         if s.clock < std.u64.MAX { s.clock += 1 }
                         s.books[i].remember(s.mode, s.clock)

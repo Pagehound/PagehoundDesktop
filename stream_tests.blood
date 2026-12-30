@@ -7,7 +7,7 @@ fn first_ebook(s: State) -> u64 {
 }
 
 fn advance_stream(mut s: State, frame: u64) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
-    let .Some(i) = s.current else { assert false; return }
+    let .Some(i) = s.audio_index() else { assert false; return }
     for n in 0..1200 {
         s.stream_step(n % 10 == 0)
         s.pump(true)
@@ -24,7 +24,13 @@ priv fn cross_tracks(mut s: State, i: u64) needs { Media, HTTPS, std.sys.Clock, 
     assert s.stream_event(.Seek { frame: 24 * RATE }, mut c)
     exchange(mut s)
     assert s.stream_event(.Play, mut c) && s.stream.track == 1
+    let original = s.stream.handle
+    assert s.player_navigation(.Shelf, mut c)
+    assert s.current.is_none() && s.mini.is_some()
     advance_stream(mut s, 25 * RATE)
+    assert s.player_navigation(.ReturnAudio, mut c)
+    assert s.stream.handle == original && s.current == .Some(i) && s.player.playing
+    exchange(mut s)
     assert s.stream_event(.Seek { frame: RATE }, mut c)
     assert s.player.playing && s.stream.track == 0
     exchange(mut s)

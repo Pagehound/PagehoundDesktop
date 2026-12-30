@@ -104,7 +104,8 @@ priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) 
 fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let places = saved_places(b, s.online())
     let paired = !s.online() && b.supports(.Along)
-    let status = paired || !places.is_empty()
+    let in_player = s.mini.is_some() && s.current == s.audio_index() && b.ebook.is_empty()
+    let status = paired || (!places.is_empty() && !in_player)
     let gap = width * 0.09
     let split = status && width >= 736.0
     let section = if split { v.open_row("panes", ui.Box { gap }) } else { v.open_col("panes", ui.Box { gap: 24.0 }) }
@@ -122,7 +123,6 @@ fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
     if !s.online() {
         v.col("collections", ui.Box { gap: 4.0 }) { mut v =>
             memberships(mut v, s, b, t, v.style(type_style(t.tint(0.78), 16.0)))
-            account_text(mut v, t, "session", "Changes last until you quit Pagehound.")
         }
     }
 }

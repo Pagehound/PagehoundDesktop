@@ -1,16 +1,14 @@
 # Pagehound Desktop privacy policy
 
-Last updated December 29, 2026
+Last updated December 30, 2026
 
-You can sign in to your own Pagehound server or open the sample library offline. Pagehound Desktop has no ads, analytics or automatic crash reporting. The app does not send your library or reading history to its developers.
+You can sign in to your own Pagehound server or open your own files offline. Pagehound Desktop has no ads, analytics or automatic crash reporting. The app does not send your library or reading history to its developers.
 
 ## On your device
 
-Pagehound reads the catalog, books, recordings, artwork and fonts that come with the app. It does not scan your folders for books.
+When you choose On this device, Pagehound reads the files you select. It stores their paths, sizes, modification dates, book details, reading and listening positions, bookmarks, ratings and collections in device-books.json in your Pagehound data folder. It can save embedded covers there as separate images. It also remembers which library to open. It does not scan your folders or upload device books automatically.
 
-The two books with matched narration include timings for each paragraph. Pagehound uses those timings to keep your place when you switch between reading and listening. It draws the waveform from the recording on your computer. Pagehound does not use your microphone.
-
-In the sample library, Pagehound keeps your place, searches, filters, ratings, bookmark labels, collection names and membership, and display and reading preferences in memory until you quit. Returning to the shelf keeps your place. Your changes leave the sample files untouched.
+Playback uses your computer’s audio output. Pagehound can keep recording offsets in memory to speed up seeking. It does not use your microphone.
 
 System style reads your computer’s light or dark preference. Day & Night uses your computer’s clock and time zone to estimate sunrise and sunset locally. Pagehound does not request location access.
 
@@ -18,7 +16,9 @@ Errors can appear in the app or in the terminal you started it from. Pagehound d
 
 ## Your Pagehound server
 
-When you choose Sign in, Desktop checks the HTTPS address you entered. If it identifies a Pagehound server, Desktop sends your username and password to that server. Only enter the address of a server you trust. Desktop uses access and refresh tokens to stay signed in during this session. It does not save your password or tokens to disk.
+When you choose Sign in, Desktop checks the HTTPS address you entered. If it identifies a Pagehound server, Desktop sends your username and password to that server. Only enter the address of a server you trust. Desktop saves your server address, server and account identifiers, private library setting and access and refresh tokens in macOS Keychain, Windows Credential Manager or Linux Secret Service. It uses that session to reconnect automatically when you launch Desktop. A local marker associates the saved session with this installation. Desktop never stores your password. If secure storage is unavailable, Desktop can keep the session in memory until you quit.
+
+Desktop keeps recently displayed covers and author portraits in memory. With download permission it can also store thumbnails in the artwork folder in your Pagehound data folder, up to 512 images or 64 MiB. Other people using your computer account may be able to view these files. Refresh checks artwork again, as does opening a cached image after a day.
 
 Desktop requests your library, collections, covers, saved positions, bookmarks, ratings and preferences. Choosing Read loads a permitted EPUB into memory. For matched books, Desktop may also load the ebook when you choose Listen. It checks the text against a timing map from the server. Listen and Read Along request portions of a recording as you play or seek. Your server can see your IP address, which files you request and when you use Desktop. Desktop sends an empty activity request when you return to the app and groups interactions over ten minutes. Leaving the window or quitting can send a final report for recent use. Idle windows send no activity reports. Your server operator controls server records, logs and backups.
 
@@ -54,11 +54,11 @@ If you build it from source, the build tools may download software from GitHub a
 
 ## Deleting data
 
-Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Quitting clears sign-in credentials and sample edits from memory. It does not revoke the server login or delete server records or account preferences.
+Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login and cached server artwork. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
 
 To discard pending positions and edits for all accounts, quit Desktop and delete the files named `place-*.json`, `place-*.json.book`, `place-*.json.analysis`, `place-*.json.collection` and `place-*.json.transfer` in the Pagehound/Desktop application data folder. An unsent change removed this way cannot be recovered.
 
-To remove the sample books and recordings, delete the app bundle or the folder you extracted. If you built the app from source, the samples are in the fixtures folder of your source copy.
+Choose Remove from library on a device book to remove its entry and local cover. The original file stays where you put it. To clear all device entries and covers, quit Desktop and remove device-books.json and cover-*.jpg from the Pagehound/Desktop application data folder. You can also delete the artwork folder to clear cached server images.
 
 ## Children
 

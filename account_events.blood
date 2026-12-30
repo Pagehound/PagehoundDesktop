@@ -79,7 +79,7 @@ fn State.continue_open(mut s: State) {
 fn State.can_refresh_library(s: State) -> bool {
     let idle = s.current.is_none() || (s.panel == .None && s.mode != .Read && s.stream.handle == 0 &&
         s.player.changed_recording() && s.player.drag.is_none())
-    idle && !s.net.personal_busy() && s.net.save.is_none() && s.net.progress.pending.is_none() &&
+    idle && (s.mini.is_none() || !s.player.playing) && !s.net.personal_busy() && s.net.save.is_none() && s.net.progress.pending.is_none() &&
         s.net.edits.free() && s.net.collections.free() && s.net.work.free()
 }
 
@@ -378,6 +378,13 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let prior_request = s.net.request
+    let navigated = s.player_navigation(msg, mut cmds)
+    if prior_request != 0 && prior_request != s.net.request { HTTPS.drop(prior_request) }
+    if navigated {
+        if s.online() { s.pump(false) }
+        return
+    }
     if s.device_event(msg, mut cmds) { return }
     if msg is .RestoreLogin && !s.online() && !s.net.loading() { s.restore_login(); return }
     if msg is .SignIn { s.net.usage.now = wall_ms() }
@@ -415,7 +422,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             s.books[i].toc.clear()
         }
         if was_playing && !s.player.playing { s.device_checkpoint(true) }
-        else if !poll && (persist || s.current.is_some()) { s.device_checkpoint(persist) }
+        else if !poll && (persist || s.current.is_some() || s.mini.is_some()) { s.device_checkpoint(persist) }
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }

@@ -125,8 +125,13 @@ fn State.observe_place(mut s: State, finished: bool = false) {
 
 fn State.queue_observation(mut s: State, finished: bool) -> bool {
     let .Some(i) = s.current else { return false }
-    if !s.online() || s.net.progress.changed || i >= s.books.len() || s.panel != .None || s.player.drag.is_some() { return false }
-    let .Some(next) = observation(s.books[i], s.mode, finished) else {
+    if s.panel != .None { return false }
+    s.queue_for(i, s.mode, finished)
+}
+
+fn State.queue_for(mut s: State, i: u64, mode: Mode, finished: bool) -> bool {
+    if !s.online() || s.net.progress.changed || i >= s.books.len() || s.player.drag.is_some() { return false }
+    let .Some(next) = observation(s.books[i], mode, finished) else {
         s.net.progress.reject("This edition changed. Reload your library before saving a new place.")
         return false
     }
@@ -138,11 +143,11 @@ fn State.queue_observation(mut s: State, finished: bool) -> bool {
         // so a restart can replay both observations from the same journal.
         // A replay waiting on completion must also stay direct. The player
         // can advance more than once before the catalog reflects the finish.
-        if (!finished || s.mode == .Read) && (old.request.finished || old.request.mapId.is_empty()) && !next.mapId.is_empty() {
+        if (!finished || mode == .Read) && (old.request.finished || old.request.mapId.is_empty()) && !next.mapId.is_empty() {
             next.mapId = ""
             next.anchor = .None
         }
-        if s.mode == .Read && (old.request.finished || (old.later is .Some(done) && done.finished)) { return false }
+        if mode == .Read && (old.request.finished || (old.later is .Some(done) && done.finished)) { return false }
         if old.later is .Some(end) && end.finished && !finished {
             let pending = old.clone()
             pending.replaySeconds = .Some(next.seconds)

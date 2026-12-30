@@ -16,7 +16,13 @@
 #define API __attribute__((visibility("default")))
 #endif
 static const char *const formats[] = {"mp3", "mov", "ogg", "flac", "wav", "aac"};
+// Only exact packet offsets and timestamps leave the worker. The Blood
+// owner keeps at most one track in memory, never compressed audio or URLs.
+typedef struct { int64_t pos, pts; } Anchor;
+#define MAX_ANCHORS 8192
 typedef struct {
+    Anchor *anchors;
+    uint64_t used;
     SDL_mutex *mutex;
     SDL_cond *available;
     SDL_Thread *worker;
@@ -70,6 +76,7 @@ typedef struct {
     AVFrame *input, *output;
     AVPacket *packet;
     AVRational timebase;
+    AVStream *indexed;
     int64_t origin, samples;
     int rate, format, errors;
     AVChannelLayout channels;
@@ -227,6 +234,31 @@ static int decode(Reader *r, Stream *s, AVPacket *packet) {
     }
 }
 
+static void save_index(Stream *s, AVStream *st) {
+    if (!st || !s->anchors) return;
+    int count = avformat_index_get_entries_count(st);
+    if (count <= 0) return;
+    // Repeated seeks add a dense cluster of packets near the new time.
+    // Keep one anchor per time bucket plus the last known frame, so those
+    // clusters cannot progressively push older parts out of the index.
+    const AVIndexEntry *last = avformat_index_get_entry(st, count - 1);
+    if (!last || last->timestamp < 0) return;
+    int64_t second = av_rescale_q(1, (AVRational){1,1}, st->time_base);
+    int64_t interval = last->timestamp / (MAX_ANCHORS - 1) + 1;
+    if (interval < second) interval = second;
+    int64_t bucket = -1;
+    size_t n = 0;
+    for (int i = 0; i < count && n < MAX_ANCHORS; ++i) {
+        const AVIndexEntry *e = avformat_index_get_entry(st, i);
+        if (!e || !(e->flags & AVINDEX_KEYFRAME) || e->timestamp < 0 ||
+            e->pos < 0 || (uint64_t)e->pos >= s->size) continue;
+        if (e->timestamp / interval == bucket && i + 1 < count) continue;
+        bucket = e->timestamp / interval;
+        s->anchors[n++] = (Anchor){ e->pos, e->timestamp };
+    }
+    s->used = n;
+}
+
 static int play(Reader *r, Stream *s) {
     int index = open_input(r, s->codec, s, read_block, seek_block);
     if (index < 0) return -1;
@@ -244,6 +276,14 @@ static int play(Reader *r, Stream *s) {
     r->decoder->pkt_timebase = r->timebase = stream->time_base;
     if (avcodec_open2(r->decoder, codec, NULL) < 0) return -1;
     r->origin = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+    if (s->codec == 0 && !(r->file->flags & AVFMT_FLAG_FAST_SEEK)) {
+        r->indexed = stream;
+        for (size_t i = 0; i < s->used; ++i) {
+            Anchor a = s->anchors[i];
+            if (a.pos >= 0 && (uint64_t)a.pos < s->size && a.pts >= 0)
+                av_add_index_entry(stream, a.pos, a.pts, 0, 0, AVINDEX_KEYFRAME);
+        }
+    }
     if (s->offset > 0.25) {
         int64_t at = av_rescale_q((int64_t)((s->offset - 0.25)*AV_TIME_BASE), AV_TIME_BASE_Q, r->timebase);
         if (at < 0 || r->origin > INT64_MAX - at ||
@@ -256,7 +296,7 @@ static int play(Reader *r, Stream *s) {
         if (r->packet->stream_index == index && decode(r, s, r->packet)) return -1;
         av_packet_unref(r->packet);
     }
-    if (cancelled(s) || rc != AVERROR_EOF || decode(r, s, NULL) || r->errors) return -1;
+    if (cancelled(s) || rc != AVERROR_EOF || decode(r, s, NULL)) return -1;
     return r->graph ? output(r, s, NULL) : 0;
 }
 
@@ -264,6 +304,7 @@ static int SDLCALL worker(void *user) {
     Stream *s = user;
     Reader r = {0};
     int rc = play(&r, s);
+    save_index(s, r.indexed);
     dispose(&r);
     SDL_LockMutex(s->mutex);
     double played = s->offset + s->queued * s->speed / 192000.0;
@@ -275,7 +316,7 @@ static int SDLCALL worker(void *user) {
 }
 
 API int32_t ph_stream_available(void) { return 1; }
-API void ph_stream_close(uint64_t id) {
+API void ph_stream_close(uint64_t id, uint8_t *out, size_t len) {
     Stream *s = (Stream *)(uintptr_t)id;
     if (!s) return;
     if (s->worker) {
@@ -285,6 +326,11 @@ API void ph_stream_close(uint64_t id) {
         SDL_UnlockMutex(s->mutex);
         SDL_WaitThread(s->worker, NULL);
     }
+    if (s->anchors && out && len >= sizeof(uint64_t) + sizeof(Anchor) * s->used) {
+        memcpy(out, &s->used, sizeof(uint64_t));
+        memcpy(out + sizeof(uint64_t), s->anchors, sizeof(Anchor) * s->used);
+    }
+    SDL_free(s->anchors);
     if (s->device) SDL_CloseAudioDevice(s->device);
     if (s->available) SDL_DestroyCond(s->available);
     if (s->mutex) SDL_DestroyMutex(s->mutex);
@@ -293,7 +339,8 @@ API void ph_stream_close(uint64_t id) {
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent) {
+API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent,
+                            const uint8_t *saved, size_t len) {
     if (codec < 0 || codec >= 6 || !size || size > INT64_MAX ||
         !(start >= 0 && duration > 0 && start <= duration + 0.001 && duration < 1e9 && speed >= 0.5 && speed <= 4)) return 0;
     SDL_SetMainReady();
@@ -306,6 +353,14 @@ API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double d
     s->duration = duration;
     s->speed = speed;
     s->codec = codec;
+    if (codec == 0 && saved && len >= sizeof(uint64_t) + sizeof(Anchor) * MAX_ANCHORS) {
+        s->anchors = SDL_malloc(sizeof(Anchor) * MAX_ANCHORS);
+        if (s->anchors) {
+            memcpy(&s->used, saved, sizeof(uint64_t));
+            if (s->used > MAX_ANCHORS) s->used = 0;
+            memcpy(s->anchors, saved + sizeof(uint64_t), sizeof(Anchor) * s->used);
+        }
+    }
     s->mutex = SDL_CreateMutex();
     s->available = SDL_CreateCond();
     SDL_AudioSpec spec = { .freq=48000, .format=AUDIO_S16SYS, .channels=2, .samples=512 };
@@ -317,7 +372,7 @@ API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double d
     s->worker = SDL_CreateThread(worker, "audiobook", s);
     if (s->worker) return (uintptr_t)s;
 fail:
-    ph_stream_close((uintptr_t)s);
+    ph_stream_close((uintptr_t)s, NULL, 0);
     return 0;
 }
 API int64_t ph_stream_wanted(uint64_t id) {

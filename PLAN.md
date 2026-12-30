@@ -2,7 +2,7 @@
 
 ## First priority: full Pagehound server support
 
-The [parity checklist](docs/Backlog.md) tracks the Web and Mobile audit. The [server checklist](docs/Parity.md#server-support) tracks the native v1 client. Finish connected reading, listening and synced places before expanding the samples. Keep real accounts separate from the sample library. Test with disposable accounts and synthetic books.
+The [parity checklist](docs/Backlog.md) tracks the Web and Mobile audit. The [server checklist](docs/Parity.md#server-support) tracks the native v1 client. Keep accounts separate from the on-device library. Ship the native player in each package and keep synthetic books in the test suite. Test with disposable accounts and synthetic books.
 
 1. **Connected library.** Verify sign-in, token renewal, logout, grants, complete snapshots and appearance against a local HTTPS Pagehound server. Exercise permission changes and failed refreshes.
 2. **Connected media.** Extend native EPUB reading with accurate locations, authenticated audio range playback and seeking. Validate server analysis maps before Read Along. Respect the account’s follow setting, book overrides and pending choices.
@@ -18,11 +18,13 @@ Can a Blood 0.0.26 app open a native library and let readers switch between text
 3. Share one place across Read, Listen and Read Along for books with matched narration. A page turn selects the first paragraph. Selecting a paragraph chooses its start. Returning to the text shows the passage being narrated and preserves the playback time. Only mark paragraphs inside validated cue intervals. Never guess at a match when timings are missing.
 4. Run check, test, lint and build. Cover pairing, cues and seek boundaries. Drive the real Linux app on an isolated display, use SDL dummy audio to verify queue movement, paused stability and seeks without speaker output. Capture the window and document limitations. Council reviews the plan before code and the result after.
 
-## Prototype decisions after review
+## Historical prototype decisions
+
+The production builds use the native streaming decoder and a persistent device library. These notes describe the original fixture harness.
 
 - Use ui.app.Runner with window image uploads, font registration and a 100 ms Shell.every while playing. Check native rendering, scroll, the timer and SDL linking early. Include artwork and font notices. Stage missing Linux compiler, headers and wgpu-native locally.
 - Bundle original single-chapter EPUBs and offline FFmpeg Flite speech. Each cue covers one synthesized paragraph. Gate Read on text, Listen on playable media and Read Along on both plus valid cues. Test one-way, missing, self and same-kind links.
-- Open SDL audio only, fixed 16 kHz signed 16-bit mono little-endian with no format changes. Pause, clear, clamp and queue from a whole frame, preserving pause. Share a queue between Listen and Read Along. Stop audio when switching to Read, returning to the shelf or closing the app. Play after end restarts. Close the device on exit with defer. Queue progress is approximate, with no claim of physical output.
+- Open SDL audio only, fixed 16 kHz signed 16-bit mono little-endian with no format changes. Pause, clear, clamp and queue from a whole frame, preserving pause. Share a queue between Listen and Read Along. Stop audio when switching to Read or closing the app. Keep listening while browsing. Play after end restarts. Close the device on exit with defer. Queue progress is approximate, with no claim of physical output.
 - Check exact paused byte counts after backward and forward seeks, resume, end and cleanup using the dummy driver. Exercise the real window via Xvfb, software Vulkan and keyboard and pointer input.
 
 ## Layout

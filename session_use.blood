@@ -87,7 +87,7 @@ fn deliberate(msg: Msg) -> bool {
             .RefreshAccount | .SearchFocus { .. } | .RefreshLook | .ClearNotice { .. } | .Tick | .Quit => false
         .SwitchDefault { .. } | .HighlightDefault | .FinishDefault | .SaveDefaults | .ReviewDefaults { .. } |
             .RecheckSettings | .LeaveDefaults { .. } | .AskRevoke | .CancelRevoke | .RevokeOthers { .. } |
-            .Upload | .PickFiles | .ChangeDestination | .ExpandTracks | .Destination { .. } | .UploadTitle { .. } |
+            .ReturnAudio | .CloseAudio | .Upload | .PickFiles | .ChangeDestination | .ExpandTracks | .Destination { .. } | .UploadTitle { .. } |
             .UploadAuthor { .. } | .SendFiles | .ReviewFiles | .ConfirmUpload { .. } | .RetryTransfer |
             .BackTransfer | .CancelTransfer | .Existing { .. } | .ManageAccess { .. } | .ShareSeries { .. } |
             .ShareAction { .. } | .ConfirmShare | .ReadBook | .ListenBook | .AlongBook | .StartAt { .. } |

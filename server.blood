@@ -121,7 +121,7 @@ fn State.request_for(s: State) -> Option<Request> {
 
 fn State.schedule(mut s: State) {
     if s.net.job != .Idle || !s.online() { return }
-    if s.net.update_pairs && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
+    if s.net.update_pairs && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
         s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
         (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
         s.net.keep_settings = true
@@ -365,8 +365,8 @@ priv fn Connection.can_renew(c: Connection) -> bool {
 // time is still authoritative. A 403 revokes access without a new save.
 fn State.checkpoint_disconnect(mut s: State, status: i32) {
     if !s.online() || (status != 426 && (status != 401 || s.net.can_renew())) { return }
-    if s.mode == .Read { s.flush_text_place(); return }
-    if s.panel != .None || (s.stream.handle != 0 && !s.owns_audio()) { return }
+    if s.audio_mode() == .Read { s.flush_text_place(); return }
+    if (s.mini.is_none() && s.panel != .None) || (s.stream.handle != 0 && !s.owns_audio()) { return }
     s.restore_scrub()
     s.audio_checkpoint()
 }

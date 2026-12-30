@@ -1,0 +1,151 @@
+namespace pagehound_desktop
+
+// Browsing can change the selected book, panel and mode independently of
+// the recording. Keep only an identity here. The clock and decoder stay live.
+struct MiniPlayer {
+    index: u64
+    item: str
+    generation: str
+    mode: Mode
+    trigger: ui.Id
+    missing: bool = false
+}
+
+fn State.audio_index(s: State) -> Option<u64> {
+    let .Some(m) = s.mini else { return s.current }
+    if m.index >= s.books.len() || m.mode == .Read { return .None }
+    let b = s.books[m.index]
+    if b.audio != m.item || b.duration == 0 { return .None }
+    let .Some(j) = b.edition_index(b.audio) else { return .None }
+    if b.editions[j].generation != m.generation { return .None }
+    .Some(m.index)
+}
+
+fn State.audio_mode(s: State) -> Mode {
+    if s.mini is .Some(m) { return m.mode }
+    s.mode
+}
+
+fn State.can_return_audio(s: State) -> bool {
+    s.edit is .None && s.preview.is_none() && !s.local.removing && !s.net.personal.confirming &&
+        !(s.settings == .Defaults && s.net.personal.changed()) && !s.net.personal_busy() &&
+        s.net.work.consent.is_none() && s.net.decisions.draft.is_none()
+}
+
+fn State.return_audio(mut s: State) {
+    let .Some(i) = s.audio_index() else { return }
+    let .Some(m) = s.mini.clone() else { return }
+    if s.current is .Some(old) && old != i && old < s.books.len() {
+        s.books[old].text.clear()
+        s.books[old].positions.clear()
+        s.books[old].toc.clear()
+        s.refresh_projection(old)
+    }
+    s.net.from_book = false
+    s.current = .Some(i)
+    s.mode = m.mode
+    s.book_trigger = m.trigger
+    s.mini = .None
+    s.panel = .None
+    s.settings = .Closed
+    s.inspecting = false
+    s.expanded = false
+    s.local.removing = false
+    s.cancel_edit()
+    if m.missing { s.check_missing(m.item.clone()) }
+    s.queue_covers()
+}
+
+fn State.player_navigation(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let leaving = msg is .Shelf || msg is .ByAuthor
+    if s.mini.is_some() && leaving && !(s.edit is .None) { return true }
+    if s.mini.is_none() {
+        let note = msg is .AddNote { token } && s.player.notice == token && s.player.saved.is_some() &&
+            s.net.notes() && s.net.edits.free() && !s.player.saved_mark.is_empty()
+        let panel = note || msg is .Show { panel: .Details } || msg is .Show { panel: .Marks } || msg is .Show { panel: .Reading }
+        if (!leaving && !panel) || s.panel != .None || s.mode == .Read { return false }
+        let .Some(i) = s.current else { return false }
+        if i >= s.books.len() || s.books[i].duration == 0 || s.player.changed_recording() { return false }
+        let .Some(j) = s.books[i].edition_index(s.books[i].audio) else { return false }
+        if s.player.drag.is_some() { let _ = s.stream_event(.Scrub { kind: .Cancel, frame: 0 }, mut cmds) }
+        s.audio_checkpoint()
+        s.device_checkpoint(true)
+        s.player.speed_menu = .None
+        if !note { s.player.saved = .None }
+        s.net.from_book = false
+        s.net.handoff = Handoff {}
+        s.mini = .Some(MiniPlayer { index: i, item: s.books[i].audio.clone(),
+            generation: s.books[i].editions[j].generation.clone(), mode: s.mode, trigger: s.book_trigger })
+        if note {
+            let _ = s.book_edit_event(msg)
+            if s.panel != .Marks { s.mini = .None }
+            return true
+        }
+        if panel { return false }
+        s.leave_book(msg, mut cmds)
+        s.refresh_projection(i)
+        s.queue_covers()
+        return true
+    }
+    let .Some(owner) = s.audio_index() else {
+        s.stop_stream()
+        s.mini = .None
+        return msg is .Play || msg is .Skip || msg is .ReturnAudio || msg is .CloseAudio
+    }
+    let same = s.current == .Some(owner)
+    if same && leaving {
+        s.net.from_book = false
+        s.local.removing = false
+        s.leave_book(msg, mut cmds)
+        s.refresh_projection(owner)
+        s.queue_covers()
+        return true
+    }
+    let back = same && (msg is .Show { panel: .None } ||
+        (msg is .Select { mode } && mode == s.audio_mode()) ||
+        (msg is .ListenBook && s.audio_mode() == .Listen) || (msg is .AlongBook && s.audio_mode() == .Along))
+    if back || msg is .ReturnAudio || (s.current.is_none() && ((msg is .Inspect { index, .. } && index == owner) ||
+        (msg is .Resume { index } && index == owner))) {
+        if s.can_return_audio() { s.return_audio() }
+        return true
+    }
+    if msg is .ConfirmRemove && s.local.removing && s.current is .Some(i) && i < owner {
+        if s.mini is .Some(m) { let kept = m.clone(); kept.index -= 1; s.mini = .Some(move kept) }
+    }
+    let manage = msg is .MoreOptions && s.panel == .Actions && !s.player.playing
+    let paused_action = !s.player.playing && (msg is .AddBooks || msg is .Reload || msg is .Upload || msg is .ShareSeries || msg is .ManageAccess)
+    if manage || msg is .CloseAudio || (same && msg is .ConfirmRemove && s.local.removing) || paused_action || msg is .Quit || msg is .SignOut || msg is .SignIn || msg is .LocalLibrary ||
+        msg is .UseServer || (msg is .DiscardEdit && s.net.edits.changed) || msg is .RestoreLogin ||
+        msg is .Resume || msg is .Select || msg is .ReadBook || msg is .ListenBook || msg is .AlongBook ||
+        msg is .Jump || msg is .Passage || msg is .StartAt || msg is .ReadAt ||
+        (msg is .Settings { screen: .Account } && !s.online()) {
+        s.finish_stream()
+        s.device_checkpoint(true)
+        s.mini = .None
+        s.stream.replay = false
+        s.refresh_projection(owner)
+        if msg is .CloseAudio && s.panel == .Actions { let _ = s.decision_event(.MoreOptions) }
+        if same && !(msg is .CloseAudio) { return false }
+        if same && (s.panel == .Marks || s.panel == .Actions || s.panel == .Collections || !(s.edit is .None)) {
+            s.inspecting = true
+            if !(s.edit is .AddMark) { s.net.from_book = false }
+            return true
+        }
+        if s.online() {
+            s.books[owner].duration = 0
+            s.books[owner].chapters.clear()
+            s.books[owner].timing = Timing {}
+            s.books[owner].detached = .None
+        }
+        if same {
+            s.inspecting = true
+            s.panel = .Details
+            s.net.from_book = false
+        }
+        s.books[owner].text.clear()
+        s.books[owner].positions.clear()
+        s.books[owner].toc.clear()
+        return msg is .CloseAudio
+    }
+    msg is .AddBooks
+}

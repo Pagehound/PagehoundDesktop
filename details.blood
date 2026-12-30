@@ -36,19 +36,10 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
 }
 
 priv fn detail_navigation(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
-    let returning = !s.online() && !s.inspecting
+    let returning = !s.online() && !s.inspecting && s.mini.is_none()
     v.row("links", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-        let name = if returning { "Back to book" } else { "Library" }
-        let back: Msg = if returning { .Show { panel: .None } } else { .Shelf }
         let link = v.style(type_style(t.accent, 16.0, ui.FACE_MEDIUM))
-        v.row("back", ui.Box { w: .Hug, align: .Center, gap: 6.0, min_h: 44.0,
-            style: detail_target(mut v, t) }) { mut v =>
-            activate(mut v, back, name)
-            v.text("chevron", "‹", v.style(type_style(t.accent, 22.0)))
-            v.decorative()
-            v.text("destination", name, link)
-            v.decorative()
-        }
+        if returning { action(mut v, t, "Back to book", .Show { panel: .None }) }
         v.space()
         if !s.online() && b.supports(.Read) {
             action(mut v, t, "Reading", .Show { panel: .Reading }, false, .None, width >= 440.0)
@@ -192,12 +183,12 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
             }
         }
         if more {
-            if b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && running_job(job.state) {
+            if s.analysis_surface() && b.analysis_pair() is .Some((j, _)) && b.editions[j].analysis is .Some(job) && running_job(job.state) {
                 action(mut v, t, job_title(job.state, job.progress), .Show { panel: .Analysis })
             }
             if modes.is_empty() { action(mut v, t, "Manage editions", .MoreOptions) }
             for ed in b.editions {
-                if ed.kind == "audio" && !ed.held.is_empty() {
+                if s.mini.is_none() && ed.kind == "audio" && !ed.held.is_empty() {
                     action(mut v, t, "Review listening times", .MoreOptions)
                 }
             }

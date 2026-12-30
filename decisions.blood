@@ -234,6 +234,7 @@ fn State.decision_event(mut s: State, msg: Msg) -> bool {
             !s.net.edits.free() || s.net.action_pending() || !s.net.progress.problem.is_empty() ||
             (!s.net.decisions.checking.is_empty() && !s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_none()) { return true }
         s.panel = .Actions
+        if s.mini.is_some() { return true }
         if s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_some() {
             s.net.decisions.failed = false
             s.net.decisions.message = ""
@@ -249,6 +250,7 @@ fn State.decision_event(mut s: State, msg: Msg) -> bool {
         return false
     }
     if s.panel != .Actions { return false }
+    if s.mini.is_some() && (msg is .PreviewAction || msg is .ConfirmAction) { return true }
     if msg is .ManageEdition { value } {
         if s.net.decisions.draft.is_none() && s.net.decisions.checking.is_empty() && s.net.progress.pending.is_none() &&
             (value == .Ebooks || value == .Audio || value == .Both) {

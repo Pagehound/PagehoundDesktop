@@ -77,10 +77,6 @@ fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.Sty
 
 fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
     action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true)
-    if b.marks.is_empty() {
-        v.text_box("empty", "Bookmark this passage or time to return to it while Pagehound is open.", .Fill, .Hug,
-            v.style(type_style(t.tint(0.76), 16.0)))
-    }
     for j in 0..b.marks.len() {
         let mark = b.marks[j]
         let location = if mark.mode == .Read { "Page ${mark.paragraph / 2 + 1}" } else { timestamp(mark.frame) }
@@ -212,9 +208,6 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
                 panel_title(mut v, b, t, 32.0)
                 if s.panel == .Marks { marks(mut v, b, t, width) }
                 else if b.supports(.Read) { reading_settings(mut v, s, b, t) }
-            }
-            if s.panel != .Marks || !b.marks.is_empty() || !(s.edit is .None) {
-                v.text_box("session", "Changes last until you quit Pagehound.", .Fill, .Hug, v.style(type_style(t.tint(0.72), 14.0)))
             }
         }
     }

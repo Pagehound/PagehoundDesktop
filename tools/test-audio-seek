@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Count input blocks at the end of synthetic MP3s, using the Linux decoder."""
+import ctypes as c
+import pathlib
+import subprocess
+import tempfile
+import time
+
+root = pathlib.Path(__file__).resolve().parent.parent
+audio = c.CDLL(str(root / ".blood/linux/lib/libPagehoundAudio.so"))
+u64, size, real = c.c_uint64, c.c_size_t, c.c_double
+
+
+def bind(name, result, *parameters):
+    fn = getattr(audio, "ph_stream_" + name)
+    fn.restype = result
+    fn.argtypes = parameters
+    return fn
+
+
+start = bind("open", u64, u64, c.c_int, real, real, real, c.c_int, c.c_void_p, size)
+wanted = bind("wanted", c.c_int64, u64)
+feed = bind("feed", None, u64, u64, c.c_char_p, size)
+clock = bind("clock", real, u64)
+close = bind("close", None, u64, c.c_void_p, size)
+
+
+def seek(data, index):
+    stream = start(len(data), 0, 178, 180, 1.25, 1, index, len(index))
+    assert stream
+    reads = 0
+    began = None
+    deadline = time.monotonic() + 10
+    try:
+        while time.monotonic() < deadline:
+            at = wanted(stream)
+            if at >= 0:
+                block = data[at:at + 262144]
+                feed(stream, at, block, len(block))
+                reads += 1
+            t = clock(stream)
+            if t >= 0 and began is None:
+                assert 178 <= t < 179, t
+                began = time.monotonic()
+            if t == -3:
+                assert began is not None and 1.1 < time.monotonic() - began < 3
+                return reads
+            assert t >= -1, t
+            time.sleep(0.005)
+        raise TimeoutError("decoder stalled")
+    finally:
+        close(stream, index, len(index))
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = str(pathlib.Path(tmp) / "noise.mp3")
+    for name, flags in (("CBR", ["-b:a", "256k"]), ("VBR", ["-q:a", "1"]),
+                        ("untagged", ["-b:a", "256k", "-write_xing", "0"])):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "anoisesrc=amplitude=0.01:seed=65:sample_rate=44100",
+                        "-t", "180", *flags, "-y", path], check=True)
+        data = pathlib.Path(path).read_bytes()
+        index = c.create_string_buffer(8 + 8192 * 16)
+        first = seek(data, index)
+        repeat = seek(data, index)
+        print(name, first, repeat)
+        assert repeat <= 4 and (name != "CBR" or first <= 4)

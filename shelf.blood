@@ -284,7 +284,7 @@ priv fn shelf_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palett
                     count += 1
                 } else {
                     let matches = sorted_books(s, g)
-                    if section == .Books && s.browser.query.is_empty() {
+                    if section == .Books && s.browser.query.is_empty() && s.mini.is_none() {
                         let recent: Option<u64> = .None
                         let clock: u64 = 0
                         let resume_rows = if g.originals.is_empty() { matches.clone() } else { g.originals.clone() }
