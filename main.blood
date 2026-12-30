@@ -428,10 +428,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
         }
         let state = samples(root)?
         let home = data_folder()
-        if home.is_empty() { std.sys.Stdio.eprintln("Pagehound could not open its data folder."); return 2 }
-        let .Ok(guard) = try std.sys.Fs.try_lock_path("${home}library") else { return 2 }
+        if home.is_empty() { Audio.startup_error(0); return 2 }
+        let .Ok(guard) = try std.sys.Fs.try_lock_path("${home}library") else { Audio.startup_error(0); return 2 }
         let .Some(lock) = move guard else {
-            std.sys.Stdio.eprintln("Pagehound is already open.")
+            Audio.startup_error(1)
             return 2
         }
         defer lock.release()
@@ -510,9 +510,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, image.
                 std.time.sleep(std.time.millis(15))
             }
         }
-        for _ in 0..200 {
+        for wait in 0..2700 {
+            if wait >= 200 && state.net.job != .Renew && state.login.worker == 1 { break }
+            if state.net.job == .Renew { state.pump(true) }
             state.sync_login()
-            if state.login.worker == 0 { break }
+            if state.login.worker == 0 && !state.login.forget && state.net.job != .Renew { break }
             std.time.sleep(std.time.millis(10))
         }
         state.sync_art()

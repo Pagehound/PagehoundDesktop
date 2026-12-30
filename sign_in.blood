@@ -26,6 +26,11 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
                 if c.job != .Logout { action(mut v, t, if c.restoring || c.opening_store { "Forget sign-in" } else { "Cancel" }, .SignOut) }
                 return
             }
+            if c.delete_failed {
+                account_text(mut v, t, "error", c.notice)
+                action(mut v, t, "Retry removal", .ForgetLogin)
+                return
+            }
             if c.saved {
                 account_text(mut v, t, "server", c.origin)
                 account_text(mut v, t, "error", c.notice)

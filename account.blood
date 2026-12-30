@@ -74,6 +74,7 @@ struct Connection {
     restoring: bool = false
     saved: bool = false
     opening_store: bool = false
+    delete_failed: bool = false
     options: Option<UploadOptions> = .None
     shelf: Vec<Book> = []
     decisions: Decisions = Decisions {}

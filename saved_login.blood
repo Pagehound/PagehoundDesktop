@@ -83,6 +83,11 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
     if s.login.home.is_empty() { return }
     let path = "${s.login.home}signed-in"
     if s.login.forget {
+        if s.login.worker == 0 && s.login.marker.is_empty() && s.login.record.is_none() {
+            s.login.forget = false
+            s.login.failed = false
+            return
+        }
         s.login.record = .None
         s.login.failed = false
         s.net.saved = false
@@ -98,7 +103,7 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
             s.login.forget = false
             if n < 0 {
                 s.net.notice = "Couldn’t clear the login from secure storage. Unlock it and try again."
-                s.net.saved = true
+                s.net.delete_failed = !s.login.marker.is_empty()
             } else { s.login.marker = "" }
             return
         }
@@ -117,15 +122,14 @@ fn State.sync_login(mut s: State) needs { HTTPS, std.sys.Fs, std.sys.Random, std
         if !s.login.forget && op == 2 {
             if n < 0 || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(s.login.marker))) is .Err {
                 s.store_failure()
-                s.login.record = .None
-                if (try std.sys.Fs.write_atomic(path, [])) is .Ok { s.login.marker = "" }
+                s.login.forget = true
                 return
             }
         }
     }
     if s.login.forget {
         if HTTPS.vault_start(3, []) != 0 { s.login.worker = 3 }
-        else { s.login.forget = false; s.net.saved = true; s.net.notice = "Couldn’t clear the saved sign-in." }
+        else { s.login.forget = false; s.net.delete_failed = !s.login.marker.is_empty(); s.net.notice = "Couldn’t clear the saved sign-in." }
         return
     }
     if s.login.failed || (!s.online() && !s.net.restoring) || s.net.job == .Logout || s.net.retry == .Logout { return }

@@ -45,7 +45,7 @@ static int vault(int op, char *data, size_t n) {
 static int vault(int op, char *data, size_t n) {
     const void *keys[] = {kSecClass,kSecAttrService,kSecAttrAccount,kSecReturnData,kSecValueData};
     const void *values[] = {kSecClassGenericPassword,CFSTR(SERVICE),CFSTR("current"),kCFBooleanTrue,NULL};
-    CFDictionaryRef query = CFDictionaryCreate(NULL,keys,values,op == READ_LOGIN ? 4 : 3,NULL,NULL);
+    CFDictionaryRef query = CFDictionaryCreate(NULL,keys,values,op == READ_LOGIN ? 4 : 3,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
     if (!query) return -1;
     OSStatus status;
     int result = 0;
@@ -60,11 +60,13 @@ static int vault(int op, char *data, size_t n) {
         CFDataRef bytes = CFDataCreate(NULL,(const UInt8 *)data,n);
         if (!bytes) { CFRelease(query); return -1; }
         values[4] = bytes;
-        CFDictionaryRef patch = CFDictionaryCreate(NULL,keys+4,values+4,1,NULL,NULL);
+        CFDictionaryRef patch = CFDictionaryCreate(NULL,keys+4,values+4,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+        if (!patch) { CFRelease(bytes); CFRelease(query); return -1; }
         status = SecItemUpdate(query,patch);
         CFRelease(patch);
         if (status == errSecItemNotFound) {
             CFMutableDictionaryRef add = CFDictionaryCreateMutableCopy(NULL,0,query);
+            if (!add) { CFRelease(bytes); CFRelease(query); return -1; }
             CFDictionarySetValue(add,kSecValueData,bytes);
             status = SecItemAdd(add,NULL);
             CFRelease(add);

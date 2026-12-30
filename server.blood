@@ -388,7 +388,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
     }
     if job == .Renew {
         if code != 200 {
-            if s.net.restoring && (code < 1 || code >= 500 || code == 429) { s.restore_error("Couldn’t renew your session."); return }
+            if s.net.restoring && (code < 1 || code >= 500 || code == 429 || code == 403) { s.restore_error("Couldn’t renew your session."); return }
             if code == 401 || !s.online() { s.disconnect("The session couldn’t be renewed. Sign in again."); return }
             let job = s.net.retry
             s.net.retry = .Idle
@@ -397,12 +397,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
             if job == .Personal { s.personal_reply(-1, ""); return }
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
-            if s.net.restoring && (code == 403 || code == 426) { s.disconnect("Access changed. Sign in again."); return }
-    if job == .Capabilities && code == 200 {
-        s.negotiated(bytes.to_str() ?? "")
-        return
-    }
-    if work_job(job) { s.work_result(job, -1, ""); return }
+            if work_job(job) { s.work_result(job, -1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
             if job == .Transfer { s.transfer_result(-1, ""); return }
             if job == .Cover { s.net.covers.clear(); return }
@@ -433,7 +428,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         s.disconnect("Your session expired. Sign in again.")
         return
     }
-    if s.net.restoring && (code == 403 || code == 426) { s.disconnect("Access changed. Sign in again."); return }
+    if s.net.restoring && job != .Discover && (code == 403 || code == 426) { s.disconnect("Access changed. Sign in again."); return }
     if job == .Capabilities && code == 200 {
         s.negotiated(bytes.to_str() ?? "")
         return
@@ -461,7 +456,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>) {
         s.network_error("Access changed. Refresh the library to check your permissions.")
         return
     }
-    if code == 426 {
+    if code == 426 && job != .Discover {
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }

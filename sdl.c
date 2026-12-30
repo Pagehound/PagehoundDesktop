@@ -52,3 +52,8 @@ uint64_t ph_preferences(unsigned char *out, size_t size) {
     SDL_free(dir);
     return n < size ? n : 0;
 }
+
+void ph_startup_error(int32_t locked) {
+    SDL_ShowSimpleMessageBox(locked ? SDL_MESSAGEBOX_INFORMATION : SDL_MESSAGEBOX_ERROR, "Pagehound",
+        locked ? "Pagehound is already open." : "Couldn’t open the Pagehound data folder.", NULL);
+}
