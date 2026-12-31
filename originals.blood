@@ -2,7 +2,7 @@ namespace pagehound_desktop
 
 // Only catalogued download routes are eligible. A playback grant never
 // permits a file export, even for a recording already open in Listen.
-enum FileEvent { Open, Pause, Timing { remove: bool, stamp: str }, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
+enum FileEvent { Open, Pause, Timing { remove: bool, stamp: str }, Keep { row: u64, remove: bool }, ConfirmRemoval { removal: Removal }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
 
 struct OriginalFile {
     edition: EditionStamp
@@ -13,6 +13,12 @@ struct OriginalFile {
     label: str
 }
 
+struct OfflinePrompt {
+    row: u64
+    removal: Removal
+    warning: str
+}
+
 struct Originals {
     origin: str = ""
     server: Option<ServerId> = .None
@@ -20,8 +26,7 @@ struct Originals {
     files: Vec<OriginalFile> = []
     start: u64 = 0
     selected: u64 = 0
-    removing: Option<u64> = .None
-    removal: Option<Removal> = .None
+    removing: Option<OfflinePrompt> = .None
     timing_error: str = ""
     message: str = ""
 }
@@ -110,11 +115,15 @@ fn State.original_bound(s: State, row: u64) -> bool {
     f.path == pick.track.path && f.sha256 == pick.track.sha256 && f.mime == pick.track.mime && f.bytes == pick.track.bytes
 }
 
+fn State.original_updating(s: State) -> bool {
+    s.net.loading() || s.net.reload || s.net.job == .Renew || s.net.renew_session
+}
+
 fn State.original_ready(mut s: State, row: u64) -> bool {
     if s.download.handle != 0 || !s.original_bound(row) { return false }
     if !s.net.check_media.is_empty() { return false }
     s.net.originals.selected = row
-    if s.net.loading() || s.net.reload || s.net.job == .Renew || s.net.renew_session {
+    if s.original_updating() {
         s.net.originals.message = "Updating your session. Try again in a moment."
         return false
     }
@@ -148,6 +157,17 @@ fn original_root() -> ui.Id { ui.key("window").child("page").child("originals") 
 fn original_button(row: u64) -> ui.Id { original_root().child("file-$row") }
 
 const FILE_PAGE: u64 = 20
+
+// A file row opens Save As. Return to the separate offline action when
+// available, even if its label changed after removing a saved copy.
+fn State.offline_trigger(s: State, row: u64) -> ui.Id {
+    let q = s.net.originals
+    let root = original_root()
+    if q.removing.is_some() { return root.child("confirm").child("Cancel") }
+    if row < q.start || row >= q.start + FILE_PAGE || row >= q.files.len() { return root.child("Back") }
+    if s.keep_pick(row).is_some() { return root.child("keep-$row") }
+    original_button(row)
+}
 
 fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
     if s.net.conversion.page != .Closed || s.net.curation.page != .Closed || s.net.transfer.stage != .Closed ||
@@ -196,10 +216,13 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
         }
         return
     }
-    if q.removing is .Some(selected) {
-        if event is .Keep { row, remove: true } && row == selected { s.keep_event(row, true, wall_ms()) }
-        else if event is .Back || event is .CancelRemoval { s.net.originals.message = ""; s.net.originals.removing = .None; s.net.originals.removal = .None }
-        s.form_target(original_button(selected), mut cmds)
+    if q.removing is .Some(prompt) {
+        // A second activation of the list row cannot stand in for consent.
+        let selected = prompt.row
+        if event is .ConfirmRemoval { removal } && removal == prompt.removal { s.keep_event(selected, true, wall_ms()) }
+        else if event is .Back || event is .CancelRemoval { s.net.originals.message = ""; s.net.originals.removing = .None }
+        else { return }
+        s.form_target(s.offline_trigger(selected), mut cmds)
         return
     }
     if event is .Timing { remove, stamp } { s.timing_event(remove, stamp, mut cmds); return }
@@ -207,8 +230,7 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
         s.keep_event(row, remove, wall_ms())
         let target = if s.download.can_pause() { pause_button() }
             else if s.download.handle != 0 { original_root().child("Cancel") }
-            else if s.net.originals.removing.is_some() { original_root().child("confirm").child("Cancel") }
-            else { original_button(row) }
+            else { s.offline_trigger(row) }
         s.form_target(target, mut cmds)
         return
     }
@@ -233,13 +255,17 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     if i >= s.books.len() { return }
     v.scroll("originals", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 12.0, pad: ui.Insets.xy(0.0, 22.0) }) { mut v =>
         if s.download.original { saving_copy(mut v, s, t, width); return }
-        if q.removing is .Some(row) {
+        if q.removing is .Some(prompt) {
             v.text_box("title", "Remove offline copy?", .Fill, .Hug, v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
             v.describe_heading()
-            account_text(mut v, t, "warning", q.message)
+            account_text(mut v, t, "warning", prompt.warning)
+            if s.original_updating() {
+                account_text(mut v, t, "updating", "Updating your session…")
+                v.describe_live_polite()
+            }
             v.row("confirm", ui.Box { justify: .SpaceBetween }) { mut v =>
                 action(mut v, t, "Cancel", .Original { event: .CancelRemoval })
-                action(mut v, t, "Remove", .Original { event: .Keep { row, remove: true } }, true)
+                action(mut v, t, "Remove", .Original { event: .ConfirmRemoval { removal: prompt.removal.clone() } }, true)
             }
             return
         }

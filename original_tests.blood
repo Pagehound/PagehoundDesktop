@@ -208,3 +208,94 @@ test "original file verification stays on the selected track and a concurrent re
     s.schedule()
     assert s.net.job != .Renew && s.original_ready(0)
 }
+
+test "offline removal keeps keyboard focus in the prompt and returns to Remove instead of Save as" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, Desktop, HTTPS } {
+        let home = ".blood/remove-focus-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(home, 448)?
+        let s = storage_fixture()
+        s.kept.root = home.clone()
+        s.settings = .Closed
+        s.current = .Some(0)
+        s.panel = .Details
+        s.book_page = .Options
+        s.decoder = true
+        s.books = album(21).books
+        s.books[0].duration = 630 * RATE
+        s.open_originals()
+        let .Some(pick) = s.keep_pick(0) else { assert false; return }
+        pick.changed = true
+        s.kept.index.books = [move pick]
+        assert s.kept.store(s.kept.index.clone())
+        s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: s.books[0].editions[0].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        let scene = ui.Scene.new<Msg>(320.0, 390.0)
+        let shell = ui.FakeShell {}
+        let root = original_root()
+        let trigger = root.child("keep-0")
+        let buttons = root.child("confirm")
+        s.form.target = trigger
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, trigger)
+        // Two activations from the same pre-prompt layout cannot confirm.
+        let cmds = ui.Cmds.new<Msg>()
+        s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        let .Some(stale) = s.net.originals.removing.clone() else { assert false; return }
+        stale.removal.checksum = "other"
+        s.original_event(.ConfirmRemoval { removal: stale.removal }, mut cmds)
+        assert s.net.originals.removing.is_some() && s.kept.index.books.len() == 1
+        s.original_event(.CancelRemoval, mut cmds)
+        settle_form(mut s, mut scene, mut shell)
+        for escape in [false, true] {
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.originals.removing.is_some()
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            let .Some(warning) = scene.rect_of(root.child("warning")) else { assert false; return }
+            let .Some(view) = scene.rect_of(root) else { assert false; return }
+            assert warning.y >= view.y - 0.1 && warning.y + warning.h <= view.y + view.h + 0.1
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            expect_in_view(scene, root, buttons.child("Remove"))
+            let width = if escape { 320.0f32 } else { 1000.0f32 }
+            scene.input_with(mut s, .Resize { width, height: 390.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, buttons.child("Remove"))
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.net.originals.removing.is_some()
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, if escape { .Escape } else { .Enter })
+            assert s.net.originals.removing.is_none() && s.kept.index.books.len() == 1 && s.mini.is_some()
+            expect_in_view(scene, root, trigger)
+        }
+        // Renewal blocks the destructive operation without closing the
+        // prompt. A dropped grant can also remove the original button.
+        form_key(mut s, mut scene, mut shell, .Enter)
+        s.net.renew_session = true
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, root, buttons.child("Cancel"))
+        assert scene.rect_of(root.child("updating")).is_some()
+        s.net.renew_session = false
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        assert scene.rect_of(root.child("updating")).is_none() && scene.rect_of(root.child("warning")).is_some()
+        assert s.net.originals.removing is .Some(prompt) && prompt.row == 0 && prompt.warning.contains("offline place")
+        s.kept.checked = false
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, root, original_button(0))
+        s.kept.checked = true
+        s.form.target = trigger
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.originals.removing.is_none() && s.kept.index.books.is_empty()
+        expect_in_view(scene, root, trigger)
+        scene.close()
+        std.os.unlink("$home/index")?
+        std.os.rmdir(home)?
+    }
+}

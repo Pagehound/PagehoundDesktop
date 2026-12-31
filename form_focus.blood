@@ -17,6 +17,7 @@ fn State.form_root(s: State) -> ui.Id {
     let prompt = s.account_prompt()
     if !prompt.is_none() { return prompt }
     if s.net.transfer.stage != .Closed { return transfer_root() }
+    if s.net.originals.removing.is_some() { return original_root().child("confirm") }
     if s.settings == .Account && s.current.is_none() {
         if s.kept.forgetting && s.net.saved && !s.net.loading() && !s.net.walk.paused && !s.net.delete_failed {
             return login_form().child("forget")
@@ -277,6 +278,8 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
     let field = ui.Id.none()
     if root == s.account_prompt() {
         reveal = context_row(scene, ui.key("window").child("page").child("decision"), root, target)
+    } else if root == original_root().child("confirm") {
+        reveal = context_row(scene, original_root(), root, target)
     } else if s.net.curation.page == .Edit {
         let c = s.net.curation
         for i in 0..c.values.len() {

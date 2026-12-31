@@ -542,23 +542,21 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
     if remove {
         let .Some(n) = found else { return }
         let pending = s.removal(pick.edition.item)
-        if s.net.originals.removing == .Some(row) && s.net.originals.removal != .Some(pending.clone()) {
+        if s.net.originals.removing is .Some(prompt) && (prompt.row != row || prompt.removal != pending) {
             s.net.originals.removing = .None
-            s.net.originals.removal = .None
             s.net.originals.message = "Downloads changed. Review the list again."
             return
         }
         let timing = next.timing_for(pick.edition.item).is_some()
-        if (next.books[n].changed || timing) && s.net.originals.removing != .Some(row) {
-            s.net.originals.removing = .Some(row)
-            s.net.originals.removal = .Some(move pending)
-            s.net.originals.message = if timing && next.books[n].changed { "This also removes Read Along timing and your unsynced place." }
+        if (next.books[n].changed || timing) && s.net.originals.removing.is_none() {
+            let warning = if timing && next.books[n].changed { "This also removes Read Along timing and your unsynced place." }
                 else if timing { "Read Along timing will also be removed." }
                 else { "Removing this copy also deletes your offline place." }
+            s.net.originals.removing = .Some(OfflinePrompt { row, removal: move pending, warning })
+            s.net.originals.message = ""
             return
         }
         s.net.originals.removing = .None
-        s.net.originals.removal = .None
         let message = s.remove_downloads(pick.edition.item)
         s.net.originals.message = move message
         return

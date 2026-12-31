@@ -325,11 +325,14 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         read_download(mut broken, mut cmds)
         assert broken.current.is_none() && !broken.kept.message.is_empty()
         s.original_event(.Keep { row: 0, remove: true }, mut cmds)
-        assert s.net.originals.removing == .Some(0) && s.kept.index.books.len() == 1
+        assert s.net.originals.removing.is_some() && s.kept.index.books.len() == 1
         s.original_event(.CancelRemoval, mut cmds)
         assert s.kept.index.books.len() == 1
         s.original_event(.Keep { row: 0, remove: true }, mut cmds)
         s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        assert s.kept.index.books.len() == 1 && (try std.sys.Fs.lstat(file)) is .Ok
+        let .Some(prompt) = s.net.originals.removing.clone() else { assert false; return }
+        s.original_event(.ConfirmRemoval { removal: prompt.removal }, mut cmds)
         assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(file)) is .Err
         std.sys.Fs.write_atomic(file, raw)?
         std.sys.Fs.write_atomic("$dir/unrelated", raw)?
@@ -591,8 +594,8 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         s.change_book_page(.Options, mut c)
         s.original_event(.Open, mut c)
         s.original_event(.Keep { row: 0, remove: true }, mut c)
-        assert s.net.originals.removing == .Some(0)
-        s.original_event(.Keep { row: 0, remove: true }, mut c)
+        let .Some(prompt) = s.net.originals.removing.clone() else { assert false; return }
+        s.original_event(.ConfirmRemoval { removal: prompt.removal }, mut c)
         assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Err && (try std.sys.Fs.lstat(second)) is .Err
     }
 }

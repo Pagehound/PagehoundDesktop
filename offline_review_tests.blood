@@ -166,8 +166,8 @@ test "disposable Pagehound offline place review" {
         q.change_book_page(.Options, mut c)
         q.original_event(.Open, mut c)
         q.original_event(.Keep { row: 0, remove: true }, mut c)
-        assert q.net.originals.removing == .Some(0)
-        q.original_event(.Keep { row: 0, remove: true }, mut c)
+        let .Some(prompt) = q.net.originals.removing.clone() else { assert false; return }
+        q.original_event(.ConfirmRemoval { removal: prompt.removal }, mut c)
         assert q.kept.index.books.is_empty() && q.net.decisions.comparison.is_none() && q.books[0].text.is_empty()
         q.original_event(.Back, mut c)
         q.change_book_page(.Summary, mut c)
