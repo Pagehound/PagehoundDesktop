@@ -47,6 +47,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .Reload | .RetryLibrary | .RefreshJobs | .RetryWave { .. } => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
+        .OfflineBook { event: .Along } | .Original { event: .Timing { remove: false, .. } } => .Some(.Narration)
+        .OfflineBook { event: .Read } => .Some(if label == "Listen" { .Headphones } else { .Book })
         .OfflineBook { event: .Library } | .Original { event: .Keep { remove: false, .. } } => .Some(.Download)
         .LocalLibrary => .Some(.Library)
         .RestoreLogin => .Some(if label == "Reconnect" { .Refresh } else { .Library })
@@ -105,7 +107,7 @@ fn action_width(mut v: ui.View<Msg>, label: str, msg: Msg) -> f32 {
 }
 
 priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: bool = false,
-    selection: Option<bool> = .None, words: bool = true) {
+    selection: Option<bool> = .None, words: bool = true, spoken: str = "") {
     let selected = selection ?? false
     let filter = msg is .Convert { event: .Pick } || msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let dims = button_size(v.width(), msg)
@@ -159,7 +161,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
             v.on_click(msg.clone())
             v.on_key(.Space, ui.Mods {}, msg.clone())
             v.on_key(.Enter, ui.Mods {}, msg.clone())
-            v.describe_label(label)
+            v.describe_label(if spoken.is_empty() { label } else { spoken })
             if selection.is_some() { v.describe_radio(selected) }
             glyph(mut v, "icon", mark, dims.side, fg)
             v.decorative()

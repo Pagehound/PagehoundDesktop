@@ -677,3 +677,24 @@ int32_t ph_publish(uint64_t id) {
     if (!r || !r->save || SDL_AtomicGet(&r->status) != 200 || SDL_AtomicGet(&r->cancelled)) return 0;
     return save_publish(r->save);
 }
+
+// Timing is validated in Blood against the downloaded EPUB. Stage the
+// validated bytes with the same free-space floor and exclusive publication
+// as a media download.
+int32_t ph_save_timing(const char *path, size_t np, const uint8_t *data, size_t n) {
+    if (!n || n > (32U << 20) || !np || np > 65535 || memchr(path, 0, np)) return 0;
+    SaveFile *s = calloc(1, sizeof *s);
+    if (!s) return 0;
+#ifdef _WIN32
+    s->file = INVALID_HANDLE_VALUE;
+#else
+    s->file = s->parent = -1;
+#endif
+    s->offline = 1;
+    s->length = n;
+    s->length_ok = s->tag_ok = s->type_ok = 1;
+    int ok = save_open(s, path, np) == 1 && save_bytes(s, data, n, 0) &&
+             save_flush(s) && save_publish(s) == 1;
+    save_release(s);
+    return ok;
+}

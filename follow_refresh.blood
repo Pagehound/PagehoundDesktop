@@ -58,6 +58,7 @@ priv fn State.merge_follow_check(mut s: State, data: str) -> bool {
             s.books[i].editions[n].followRevision = ed.followRevision
             s.books[i].editions[n].tied = ed.tied
         }
+        s.kept.sync_place = true
         s.net.follow_refresh = FollowRefresh { verified: op.item.clone() }
         s.refresh_projection(i)
         if op.followRevision != ed.followRevision {

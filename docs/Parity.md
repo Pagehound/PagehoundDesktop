@@ -21,13 +21,15 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 In **••• → Download**, **Keep offline** saves an EPUB and **Keep audiobook offline** saves all tracks of a recording. Each requires download permission and a saved login. **Save as…** exports a separate file you manage yourself. If Desktop can open the matching login but cannot reach the server at launch, **Open downloads** shows the verified copies. Signing out removes them.
 
+After saving both editions of a matched book, choose **Download Read Along timing**. [Offline Read Along](../offline_timing.blood) checks the EPUB, the track list, the text profile and the timing map before saving it and again on open. A map can be up to 32 MiB. Removing either edition removes its timing. You can also remove just the timing. Without usable timing, the individual downloads remain available.
+
 The quiet reader supports Contents, Find and Text. [Offline Listen](../offline_audio.blood) uses the native player with chapter jumps, speed and seeking across tracks. Desktop verifies each track before playback and saves the listening time on pause, seek, completion, exit and every twelve seconds during playback. When you reconnect, **Review offline place** compares passages or times. **Use offline place** sends the selected edition’s position. **Keep server place** updates only this computer. Matching places need no write. If the match between editions changed, you can bookmark the offline position without moving either edition.
 
 [Settings → Downloads](../download_settings.blood) lists the saved editions in the selected library with their format and size. With all libraries selected, it shows total space used and offers **Remove all**. Removal warns about unsynced places and checks the reviewed list again before deleting files. [Keyboard and storage tests](../download_settings_tests.blood) cover narrow windows, focus after removal, stale confirmations and failures reading the index or deleting files.
 
 The [download index](../offline_store.blood) allows up to 1,024 editions and 4 GiB total, with 1 GiB left free. Each EPUB can be up to 128 MiB. The shelf shows an audiobook only after every track has downloaded and passed verification. A verified catalog renews access for seven days. Expiry or a clock rollback over a minute locks the shelf until reconnect. The index checksum detects accidental damage. It does not protect against someone with access to the files.
 
-[Reconnection tests](../offline_review_tests.blood) use a disposable server with a matched ebook and audiobook. They cover a lost response, retry after restart, further offline reading, a concurrent server change and a listening time update that preserves the ebook paragraph. [Playback tests](../offline_tests.blood) use two synthetic MP3 tracks and a silent output device to check cancellation, a track boundary, backward seek, completion, replay, cold resume, expiry and damaged audio. When a listening receipt goes missing, retrying after restart changes the revision only once. [Transfer tests](../tools/test-export) interrupt the second track between requests and mid-stream. Desktop renews the session and retries just that track once if access still permits the download. Offline Read Along and offline note editing remain open.
+[Reconnection tests](../offline_review_tests.blood) use a disposable server with a matched ebook and audiobook. They cover a lost response, retry after restart, further offline reading, a concurrent server change and a listening time update that preserves the ebook paragraph. [Playback tests](../offline_tests.blood) use two synthetic MP3 tracks and a silent output device to check cancellation, a track boundary, backward seek, completion, replay, cold resume, expiry and damaged audio. When a listening receipt goes missing, retrying after restart changes the revision only once. [Transfer tests](../tools/test-export) interrupt the second track between requests and mid-stream. Desktop renews the session and retries just that track once if access still permits the download. [Read Along tests](../offline_timing_tests.blood) check cancellation, a changed match, an older download index, offline launch, gaps in narration, seeking, detached reading, expiry and recovery from damaged timing. After reconnect, accepting eight seconds of narration updated only the audio edition. Offline note editing remains open.
 
 ## Home and book details
 
@@ -182,7 +184,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Extend offline support to Read Along, interrupted transfers and automatic downloads.
+1. Resume interrupted transfers after relaunch and add automatic downloads.
 2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

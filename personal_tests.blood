@@ -137,6 +137,7 @@ test "a changed default rechecks both places before sending a new observation" {
     reply(mut s, 200, std.json.encode(e))
     let .Some(p) = s.net.progress.pending else { assert false; return }
     assert s.net.progress.dirty && p.request.id.is_empty() && p.request.followRevision == a.followRevision
+    assert s.kept.sync_place
     assert p.request.mapId.is_empty() && p.request.seconds == 14.0 && s.books[0].editions[k].follow == "apart"
     s.observe_defaults("together", true)
     s.net.progress.pending = .Some(Pending { request: op.clone() })

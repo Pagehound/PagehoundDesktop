@@ -225,6 +225,7 @@ fn State.merge_analysis(mut s: State, data: str) -> bool {
             s.books[i].editions[n].mapId = fresh.mapId.clone()
             if changed { s.books[i].editions[n].tied = false }
         }
+        if changed || s.books[i].editions[k].textProfile != fresh.textProfile { s.kept.sync_place = true }
         s.books[i].editions[k].textProfile = fresh.textProfile.clone()
         s.refresh_projection(i)
         if s.current == .Some(i) && s.analysis_surface() {

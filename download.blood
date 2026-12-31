@@ -3,6 +3,8 @@ namespace pagehound_desktop
 // The account pump and decoder keep their own handles. A download cannot
 // hold up a checkpoint and is never part of the account's retry queue.
 struct Download {
+    timing: Option<SavedTiming> = .None
+    verify: u64 = 0
     handle: u64 = 0
     output: str = ""
     format: str = ""
@@ -110,6 +112,7 @@ fn State.save_dialog(mut s: State, name: str) -> Option<str> needs { HTTPS, Medi
 
 fn State.cancel_download(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     if s.download.handle != 0 { HTTPS.drop(s.download.handle) }
+    if s.download.verify != 0 { HTTPS.drop(s.download.verify) }
     if s.download.keeping && s.kept.checked { s.kept.sweep() }
     s.download = Download {}
 }
@@ -172,6 +175,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     }
     let code = HTTPS.status(handle)
     if code == 0 {
+        if s.download.timing.is_some() { return }
         if s.download.keeping { s.extend_download(wall_ms()) }
         let percent = HTTPS.export_progress(handle).to_u64()
         let row = s.net.originals.selected + s.download.part
@@ -185,6 +189,20 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     // A successful worker owns a private file until this final decision.
     if code == 200 && (s.net.job == .Renew || s.net.loading() || s.net.reload || (s.download.keeping && s.login.worker != 0)) { return }
     let keeping = s.download.keeping
+    if s.download.timing is .Some(pending) && code != 403 && code != 426 {
+        if code == 200 && HTTPS.status(s.download.verify) == 0 { return }
+        let problem = if code == 200 { s.publish_timing(pending, wall_ms()) }
+            else if code == 401 { "Session expired. Try the download again." }
+            else if code == 404 || code == 410 { "Timing changed. Refresh the library." }
+            else { "Couldn’t download Read Along timing. Try again." }
+        if code == 401 && s.net.job != .Renew && s.net.tokens.accessToken == s.download.token { s.net.renew_download = true }
+        s.cancel_download()
+        s.net.originals.timing_error = problem.clone()
+        if s.offered_timing().is_some() {
+            s.form_target(original_root().child(timing_label(problem.is_empty())), mut cmds)
+        } else { s.form_target(original_button(0), mut cmds) }
+        return
+    }
     if keeping && s.retry_track(code) { return }
     let result = if code == 200 && keeping { s.publish_kept(handle, wall_ms()) }
         else if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
@@ -252,6 +270,11 @@ fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         else if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
         else { s.net.conversion.sections[0].title.clone() }
     v.text_box("name", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+    if s.download.timing.is_some() {
+        account_text(mut v, t, "saving", "Downloading Read Along timing…")
+        action(mut v, t, "Cancel", .Original { event: .Back })
+        return
+    }
     let progress = s.download.percent
     account_text(mut v, t, "saving", "Saving · $progress%")
     v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>

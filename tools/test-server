@@ -93,6 +93,7 @@ printf '%s\n' sample-local-127 | pagehound user-add matched --library Match --do
 pagehound promote-admin matched
 printf '%s\n' sample-local-127 | pagehound user-add finisher --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add commuter --library Match --download
+printf '%s\n' sample-local-127 | pagehound user-add rider --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add freshmarks --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add decisions --library Match --download
 pagehound library-add Empty "$dir/empty"
@@ -128,6 +129,8 @@ python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/c
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server sync=90'
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound offline' --timeout 90
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound saved timing' --timeout 90
 # The server accepts two simultaneous logins. Do not race a third account
 # against the reader and two-client sync scenarios.
 python3 tools/catalog-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \

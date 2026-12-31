@@ -191,7 +191,13 @@ fn State.accept_download(mut s: State) needs { std.sys.Fs, std.os.Libc } {
         let next = s.kept.index.clone()
         next.books[n].changed = false
         next.books[n].follow(ed, b)
+        let old = next.timing_for(ed.id)
+        if old is .Some(k) {
+            let _ = next.timings.try_remove(k)
+            next.refresh_timing(s.kept.index.timings[k], b, s.net.advertised)
+        }
         if !s.kept.store(move next) { s.storage_error(); return }
+        if old.is_some() && s.download.handle == 0 { s.kept.sweep() }
         if s.panel == .Details && s.book_page == .Summary && s.current is .Some(i) && s.books[i].edition_index(p.request.item).is_some() {
             let label = if s.offline_row(s.books[i]).is_some() { "Review offline place" } else if intent.ebook { "Read" } else { "Listen" }
             s.form = FormFocus { target: s.detail_controls_id(i).child("modes").child(label) }

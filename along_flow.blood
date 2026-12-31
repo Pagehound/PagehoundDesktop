@@ -4,7 +4,7 @@ namespace pagehound_desktop
 // of the EPUB's saved paragraph and the settling timer used in Read.
 fn State.along_index(s: State) -> Option<u64> {
     let .Some(i) = s.current else { return .None }
-    if !s.online() || s.mini.is_some() || s.mode != .Along || s.panel != .None || i >= s.books.len() { return .None }
+    if (!s.online() && !s.kept.open) || s.mini.is_some() || s.mode != .Along || s.panel != .None || i >= s.books.len() { return .None }
     let b = s.books[i]
     if b.timing.id.is_empty() || b.text.len() != b.positions.len() || b.narrated >= b.text.len() { return .None }
     .Some(i)

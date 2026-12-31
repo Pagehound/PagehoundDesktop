@@ -1,0 +1,256 @@
+namespace pagehound_desktop
+
+priv fn start_narration(mut s: State, mut c: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random, Audio, Desktop, HTTPS, Media } {
+    s.decoder = true
+    s.stream.silent = true
+    if !s.kept.open { s.update_client(.OfflineBook { event: .Library }, mut c) }
+    assert s.kept.open && s.kept.index.along_rows(0) == .Some((0, 1))
+    s.update_client(.OfflineBook { event: .Along { row: 1 } }, mut c)
+    for _ in 0..300 {
+        s.update_client(.Poll, mut c)
+        if s.kept.opening == 0 { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert s.kept.opening == 0 && s.kept.opening_map == 0
+}
+
+test "disposable Pagehound saved timing for Read Along verifies a saved pair and compares only audio" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Audio, Desktop } {
+        assert HTTPS.save_timing([], []) == 0
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let c = ui.Cmds.new<Msg>()
+        let s = State { books: [], settings: .Account, decoder: true }
+        s.folds = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        let home = "$root/rider"
+        std.os.mkdir(home, 448)?
+        s.login.home = "$home/"
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "rider"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert s.online()
+        assert s.books.len() == 1
+        assert !s.books[0].catalog_timing().is_empty()
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        s.login.marker = "scratch"
+        let r = LoginRecord { origin: s.net.origin.clone(), server: server.clone(), install: "scratch",
+            user: a.userId.clone(), tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1 }
+        s.login.record = .Some(r.clone())
+        let dir = "$home/downloads"
+        s.kept.root = dir.clone()
+        assert s.sync_downloads(wall_ms()) && s.kept.checked
+        s.inspect_book(0, ui.Id.none())
+        s.change_book_page(.Options, mut c)
+        s.original_event(.Open, mut c)
+        for i in 0..2 {
+            assert s.offered_timing().is_none()
+            s.original_event(.Keep { row: i, remove: false }, mut c)
+            await_download(mut s, mut c)
+            assert s.kept.index.books.len() == i+1
+        }
+        let .Some(m) = s.offered_timing() else { assert false; return }
+        let step = s.kept.checksum.clone()
+        // Reopen an index from before timing downloads. The original audio
+        // manifest and its companion are retained, without inferring timing.
+        let old = std.json.encode(s.kept.index).replace(",\"timings\":[]", "")
+        let checksum = test_digest(old)
+        std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
+        let .Some(legacy) = s.kept.read_index() else { assert false; return }
+        assert legacy.timings.is_empty() && legacy.digest() == step
+        s.original_event(.Timing { remove: false, stamp: step.clone() }, mut c)
+        assert s.download.handle != 0 && s.download.verify != 0
+        s.original_event(.Back, mut c)
+        assert s.download.handle == 0 && s.download.verify == 0 && s.kept.index.timings.is_empty()
+        s.original_event(.Timing { remove: false, stamp: step.clone() }, mut c)
+        s.books[0].editions[1].mapId = .Some("replacement")
+        await_download(mut s, mut c)
+        assert s.download.handle == 0 && s.download.verify == 0 && s.kept.index.timings.is_empty()
+        s.books[0].editions[1].mapId = .Some(m.map.clone())
+        s.original_event(.Timing { remove: false, stamp: step.clone() }, mut c)
+        await_download(mut s, mut c)
+        assert s.kept.index.timings.len() == 1 && s.net.originals.timing_error.is_empty()
+        let saved = s.kept.index.timings[0].clone()
+        let path = "$dir/${saved.key()}"
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, TIMING_MAX)?
+        assert saved.bytes == data.len() && saved.hash == track_digest(data)
+        s.decoder = false
+        assert s.offered_timing().is_some()
+        s.original_event(.Timing { remove: true, stamp: step }, mut c)
+        assert std.os.exists(path)?
+        s.original_event(.Timing { remove: true, stamp: s.kept.checksum.clone() }, mut c)
+        assert !(std.os.exists(path)?) && s.kept.index.books.len() == 2
+        // A hold disables playback, but neither a hold nor a missing
+        // decoder should prevent managing an otherwise valid map.
+        for ed in mut s.books[0].editions { ed.follow = "apart" }
+        s.original_event(.Timing { remove: false, stamp: s.kept.checksum.clone() }, mut c)
+        await_download(mut s, mut c)
+        assert s.kept.index.timings.len() == 1 && s.kept.index.along_rows(0).is_none()
+        assert cold_shelf(r, dir, wall_ms()).kept.index.along_rows(0).is_none()
+        s.decoder = true
+        for ed in mut s.books[0].editions { ed.follow = m.follow.clone() }
+        s.kept.sync_place = true
+        let _ = s.sync_downloads(wall_ms())
+        assert s.kept.index.along_rows(0).is_some()
+        let original = std.json.encode(s.kept.index.books[0])
+        let revision = s.books[0].editions[0].revision()
+        let q = cold_shelf(r, dir, wall_ms())
+        q.folds = s.folds.clone()
+        q.decoder = true
+        q.update_client(.OfflineBook { event: .Library }, mut c)
+        q.update_client(.OfflineBook { event: .Along { row: 1 } }, mut c)
+        assert q.kept.opening != 0 && q.kept.opening_map != 0
+        q.update_client(.OfflineBook { event: .Back }, mut c)
+        assert q.kept.opening == 0 && q.kept.opening_map == 0 && q.kept.open && q.current.is_none()
+        start_narration(mut q, mut c)
+        assert q.mode == .Along && q.reading_page() && q.books[0].timing.points.len() == 11
+        q.update_client(.Narrate { item: m.ebook.clone(), timing: m.map.clone(), row: 2 }, mut c)
+        assert q.books[0].frame == 12 * RATE && q.books[0].narrated == 2
+        q.update_client(.Play, mut c)
+        hear_download(mut q, 12 * RATE + RATE / 4, mut c)
+        q.update_client(.Play, mut c)
+        q.update_client(.Seek { frame: 32 * RATE }, mut c)
+        assert q.books[0].timing.at(32 * RATE).is_none() && q.books[0].narrated == 3
+        q.update_client(.Show { panel: .Reading }, mut c)
+        assert q.panel == .Reading && q.mini.is_none()
+        q.update_client(.Passage { paragraph: 1 }, mut c)
+        assert q.books[0].detached == .Some(1) && q.mode == .Along
+        q.update_client(.Rejoin, mut c)
+        assert q.books[0].detached.is_none() && q.reading_page()
+        q.update_client(.Seek { frame: 8 * RATE }, mut c)
+        q.update_client(.Shelf, mut c)
+        assert !q.kept.index.books[0].changed
+        assert std.json.encode(q.kept.index.books[0]) == original
+        assert q.kept.index.books[1].changed && q.stream.handle == 0 && q.kept.verification == 0
+        start_narration(mut q, mut c)
+        assert q.sync_downloads(wall_ms() + LOAN_MS)
+        assert !q.kept.open && q.books[0].title == "Local" && q.along.item.is_empty() && q.stream.handle == 0
+        assert !cold_shelf(r, dir, wall_ms()).kept.available
+        s.kept.reconcile = true
+        assert s.sync_downloads(wall_ms()) && s.kept.index.timings.len() == 1
+        let again = cold_shelf(r, dir, wall_ms())
+        again.folds = s.folds.clone()
+        start_narration(mut again, mut c)
+        assert again.reading_page() && again.books[0].frame == 8 * RATE && again.books[0].narrated == 1
+        again.update_client(.Shelf, mut c)
+        let bad = data.clone()
+        bad.set(0, 0)
+        std.sys.Fs.write_atomic(path, bad)?
+        start_narration(mut again, mut c)
+        assert again.current.is_none() && !again.kept.message.is_empty()
+        again.update_client(.OfflineBook { event: .Read { row: 1 } }, mut c)
+        assert again.mode == .Listen && again.books[0].frame == 8 * RATE
+        again.update_client(.Shelf, mut c)
+        std.sys.Fs.write_atomic(path, data)?
+        s.original_event(.Back, mut c)
+        s.change_book_page(.Summary, mut c)
+        s.kept.reconcile = true
+        assert s.sync_downloads(wall_ms()) && s.kept.index.timings.len() == 1
+        s.review_download(.Compare, m.audio)
+        exchange(mut s)
+        let .Some(p) = s.net.decisions.comparison else { assert false; return }
+        assert p.request.item == m.audio && p.request.seconds == 8.0 && p.request.mapId.is_empty()
+        s.review_download(.Offline, p.comparison_id())
+        exchange(mut s)
+        let _ = s.sync_downloads(wall_ms())
+        assert !s.kept.index.books[1].changed && s.books[0].editions[0].revision() == revision
+        assert s.books[0].editions[1].saved().seconds == 8.0
+        for ed in mut s.books[0].editions { ed.mapId = .Some("replacement") }
+        s.kept.sync_place = true
+        let _ = s.sync_downloads(wall_ms())
+        assert cold_shelf(r, dir, wall_ms()).kept.index.timings.is_empty() && !(std.os.exists(path)?)
+        for ed in mut s.books[0].editions { ed.mapId = .Some(m.map.clone()) }
+        s.kept.reconcile = true
+        assert s.sync_downloads(wall_ms()) && s.kept.unchanged()
+        s.change_book_page(.Options, mut c)
+        s.original_event(.Open, mut c)
+        s.original_event(.Timing { remove: false, stamp: s.kept.checksum.clone() }, mut c)
+        await_download(mut s, mut c)
+        assert s.net.originals.timing_error.is_empty()
+        assert std.os.exists(path)?
+        assert s.remove_downloads(m.ebook).is_empty()
+        assert !(std.os.exists(path)?) && s.kept.index.timings.is_empty() && s.kept.index.books.len() == 1
+    }
+}
+
+priv fn timed_download() -> (Book, DownloadIndex) {
+    let s = album(2)
+    let text = catalog_edition("text", false, "voice")
+    let voice = s.books[0].editions[0].clone()
+    voice.pair = .Some("text")
+    text.mapId = .Some("sync")
+    voice.mapId = .Some("sync")
+    let list = works(Catalog { items: [text.clone(), voice.clone()] })
+    let b = list[0].clone()
+    let t = saved_edition(text)
+    t.follow(text, b)
+    let a = saved_edition(voice)
+    a.sound = .Some(KeptAudio { tracks: voice.tracks.clone(), chapters: [] })
+    a.bytes = 400
+    a.hash = voice.generation.clone()
+    a.follow(voice, b)
+    let d = DownloadIndex { scope: test_digest("user"), issued: 1000, seen: 1000, books: [move t, move a] }
+    (move b, move d)
+}
+
+test "saved timing binds both generations and match revisions while follow holds preserve downloads" {
+    let (b, d) = timed_download()
+    let .Some(m) = d.timing_pair(b, true) else { assert false; return }
+    m.hash = test_digest("map")
+    m.bytes = 300
+    assert m.enabled && b.catalog_timing() == m.map
+    for change in 0..6 {
+        let next = b.clone()
+        if change == 0 { next.editions[1].generation = test_generation("other") }
+        if change == 1 { next.editions[0].generation = test_generation("other") }
+        if change == 2 { next.editions[1].mapId = .Some("new"); next.editions[0].mapId = .Some("new") }
+        if change == 3 { next.editions[0].pairRevision += 1 }
+        if change == 4 { next.editions[1].pair = .None }
+        if change == 5 { next.editions[0].textProfile = .Some(TextProfile { version: 1, spine: [] }) }
+        d.refresh_timing(m, next, true)
+        assert d.timings.is_empty() && d.books.len() == 2
+    }
+    b.switchable = false
+    b.editions[0].migrationHeld = true
+    d.refresh_timing(m, b, true)
+    assert d.timings.len() == 1 && !d.timings[0].enabled && d.along_rows(0).is_none()
+    d.timings.clear()
+    b.editions[0].migrationHeld = false
+    d.refresh_timing(m, b, true)
+    assert d.along_rows(1) == .Some((0, 1)) && d.valid(d.scope, 1000)
+    d.timings[0].bytes = TIMING_MAX + 1
+    assert !d.valid(d.scope, 1000)
+    d.timings[0].bytes = 300
+    d.books[0].edition.pair += 1
+    assert !d.valid(d.scope, 1000)
+}
+
+test "saved timing puts all three actions on the keyboard at narrow widths in either download order" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for reverse in [false, true] {
+            let (b, d) = timed_download()
+            let .Some(m) = d.timing_pair(b, true) else { assert false; return }
+            d.timings.push(m.clone())
+            if reverse { d.books.reverse() }
+            let .Some((e, a)) = d.along_rows(0) else { assert false; return }
+            let s = State { books: [], kept: Downloads { open: true, index: move d } }
+            let scene = ui.Scene.new<Msg>(320.0, 430.0)
+            let shell = ui.FakeShell {}
+            let root = ui.key("window").child("page").child("downloads")
+            let c = ui.Cmds.new<Msg>()
+            s.form_target(s.kept.shelf_button(e), mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, s.kept.shelf_button(e))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, s.kept.shelf_button(a))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, s.kept.shelf_button(a, true))
+        }
+    }
+}

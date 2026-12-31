@@ -97,6 +97,7 @@ test "a rejected analysis command rechecks both editions without replacing a new
     s.work_result(.CheckAnalysis, 200, std.json.encode(a))
     assert s.books[0].timing.id == "prior"
     s.work_result(.CheckAnalysis, 200, std.json.encode(e))
+    assert s.kept.sync_place
     assert s.books[0].timing.id.is_empty() && s.books[0].editions[k].mapId == .Some("new")
     assert s.books[0].editions[k].saved().paragraph == 71 && !s.live_work() && s.current == .Some(0)
 }

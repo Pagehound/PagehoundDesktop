@@ -5,7 +5,7 @@ namespace pagehound_desktop
 @derive(std.Json, Eq)
 struct Fingerprint { words: u64, sha256: str }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 struct TextProfile { version: u64, spine: Vec<Fingerprint> }
 
 @derive(std.Json)

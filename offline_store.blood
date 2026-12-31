@@ -28,6 +28,7 @@ struct DownloadIndex {
     issued: i64 = 0
     seen: i64 = 0
     books: Vec<KeptBook> = []
+    timings: Vec<SavedTiming> = []
 }
 
 @derive(std.Json)
@@ -55,6 +56,7 @@ struct Downloads {
     open: bool = false
     selection: u64 = 0
     opening: u64 = 0
+    opening_map: u64 = 0
     verification: u64 = 0
     track_key: str = ""
     checkpoint: u64 = 0
@@ -92,6 +94,13 @@ fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
             !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
         total += b.bytes
     }
+    let matched = std.Set.new<str>()
+    if index.timings.len() > index.books.len() / 2 { return false }
+    for m in index.timings {
+        if m.bytes == 0 || m.bytes > TIMING_MAX || !edition_tag(m.hash) || !m.bound(index) ||
+            !matched.insert(m.ebook.clone()) || !matched.insert(m.audio.clone()) { return false }
+        total += m.bytes
+    }
     total <= DOWNLOAD_CAP
 }
 
@@ -113,10 +122,14 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
     let encoded = std.json.encode(r.index)
     if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
+        if !r.index.timings.is_empty() { return .None }
+        // Earlier releases wrote the index without the trailing timing list.
+        let prior = encoded.replace(",\"timings\":[]", "")
+        if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(prior))) { return .Some(move r.index) }
         // Accept only the exact encodings written before support for
         // audio and companion IDs. Never infer an old match from today's catalog.
         for book in r.index.books { if book.sound.is_some() { return .None } }
-        let older = encoded.replace(",\"sound\":null", "")
+        let older = prior.replace(",\"sound\":null", "")
         if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(older))) {
             for book in r.index.books { if book.companion.is_some() { return .None } }
             let old = older.replace(",\"companion\":null", "")
@@ -144,6 +157,7 @@ fn Downloads.sweep(d: Downloads) needs { std.sys.Fs, std.os.Libc } {
     for b in d.index.books {
         for i in 0..b.parts() { let _ = live.insert(b.part_key(d.index.scope, i)) }
     }
+    for m in d.index.timings { let _ = live.insert(m.key()) }
     let .Ok(entries) = try std.sys.Fs.list(d.root) else { return }
     for file in entries {
         let entry = file.name
@@ -260,6 +274,11 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
             if !item.changed { updated.follow(ed, b) }
             next.books.push(move updated)
         }
+        for m in prior.timings {
+            if ids.lookup(m.ebook) is .Some(i) && m.intact(s.kept.root) {
+                next.refresh_timing(m, s.books[i], s.net.advertised)
+            }
+        }
     }
     let access = s.access_key(next.scope, now)
     if !next.valid(next.scope, now) || !s.kept.store(move next) ||
@@ -375,6 +394,9 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
             let changed = false
             let ids = Map.new<str, u64>()
             for i in 0..next.books.len() { ids.insert(next.books[i].edition.item.clone(), i) }
+            let prior = std.mem.take(mut next.timings)
+            let maps = Map.new<str, u64>()
+            for i in 0..prior.len() { maps.insert(prior[i].ebook.clone(), i) }
             for b in s.books {
                 for ed in b.editions {
                     let .Some(n) = ids.lookup(ed.id) else { continue }
@@ -384,8 +406,11 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
                         changed = true
                     }
                 }
+                if maps.lookup(b.ebook) is .Some(i) { next.refresh_timing(prior[i], b, s.net.advertised) }
             }
-            if changed && !s.kept.store(move next) { s.storage_error(); return true }
+            let removed = next.timings.len() < prior.len()
+            if (changed || prior != next.timings) && !s.kept.store(move next) { s.storage_error(); return true }
+            if removed && s.download.handle == 0 { s.kept.sweep() }
         }
     }
     if s.kept.allow && !s.kept.available && s.net.saved && !s.online() && s.login.worker == 0 && !s.net.loading() {
@@ -452,10 +477,13 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
             s.net.originals.message = "Downloads changed. Review the list again."
             return
         }
-        if next.books[n].changed && s.net.originals.removing != .Some(row) {
+        let timing = next.timing_for(pick.edition.item).is_some()
+        if (next.books[n].changed || timing) && s.net.originals.removing != .Some(row) {
             s.net.originals.removing = .Some(row)
             s.net.originals.removal = .Some(move pending)
-            s.net.originals.message = "Removing this copy also deletes your offline place."
+            s.net.originals.message = if timing && next.books[n].changed { "This also removes Read Along timing and your unsynced place." }
+                else if timing { "Read Along timing will also be removed." }
+                else { "Removing this copy also deletes your offline place." }
             return
         }
         s.net.originals.removing = .None

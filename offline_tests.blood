@@ -238,7 +238,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         assert s.kept.index.books[0].changed
         let prior_index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index", 4194304)?
         // The first release of the offline shelf predates the companion stamp.
-        let old = std.json.encode(s.kept.index).replace(",\"sound\":null", "").replace(",\"companion\":null", "")
+        let old = std.json.encode(s.kept.index).replace(",\"timings\":[]", "").replace(",\"sound\":null", "").replace(",\"companion\":null", "")
         let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old)))
         std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
         let .Some(legacy) = s.kept.read_index() else { assert false; return }

@@ -1,10 +1,10 @@
 namespace pagehound_desktop
 
 @derive(Copy)
-enum OfflineAction { Library, Read { row: u64 }, Back, Forget, Cancel, AskReset, Reset }
+enum OfflineAction { Library, Along { row: u64 }, Read { row: u64 }, Back, Forget, Cancel, AskReset, Reset }
 
 fn State.close_download(mut s: State) needs { HTTPS, Media } {
-    if s.mode == .Listen && s.current.is_some() {
+    if s.mode != .Read && s.current.is_some() {
         s.stop_stream()
         s.seek_index = SeekIndex {}
         s.player = Player { device: s.player.device, quarters: s.player.quarters }
@@ -15,6 +15,8 @@ fn State.close_download(mut s: State) needs { HTTPS, Media } {
     s.kept.verification = 0
     s.kept.track_key = ""
     if s.kept.opening != 0 { HTTPS.drop(s.kept.opening); s.kept.opening = 0 }
+    if s.kept.opening_map != 0 { HTTPS.drop(std.mem.replace(mut s.kept.opening_map, 0)) }
+    s.along = ReadingFlow {}
     s.preview = .None
     s.preview_size = .None
     s.reader_controls = false
@@ -55,14 +57,22 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
         s.kept.device = std.mem.replace(mut s.local, DeviceShelf {})
         s.kept.open = true
         s.settings = .Closed
-        s.form_target(root.child("book-0"), mut cmds)
+        let first = if s.kept.index.along_rows(0) is .Some((e, _)) { e } else { 0u64 }
+        s.form_target(s.kept.shelf_button(first), mut cmds)
         return
     }
     s.kept.message = ""
     if event is .Back {
         if s.kept.opening == 0 { s.leave_downloads(); return }
+        let target = s.kept.shelf_button(s.kept.selection, s.kept.opening_map != 0)
         s.close_download()
-        s.form_target(root.child("book-${s.kept.selection}"), mut cmds)
+        s.form_target(target, mut cmds)
+        return
+    }
+    if event is .Along { row } {
+        if s.kept.opening != 0 { return }
+        if s.decoder && s.kept.open_pair(row) { s.form_target(root.child("Cancel"), mut cmds) }
+        else { s.kept.message = "Can’t open Read Along. Reconnect to check the downloads." }
         return
     }
     let .Read { row } = event else { return }
@@ -73,12 +83,8 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
         if !s.open_recording() { s.kept.message = "Can’t open this recording. Reconnect to download it again." }
         return
     }
-    let key = b.key(s.kept.index.scope)
-    let path = "${s.kept.root}/$key"
     s.kept.selection = row
-    if (try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind == .File && st.len == b.bytes {
-        s.kept.opening = HTTPS.read_kept(std.bytes.of_str(path), std.bytes.of_str(b.hash), b.bytes)
-    }
+    s.kept.opening = s.kept.read_text_copy(row)
     if s.kept.opening == 0 { s.kept.message = "This copy is missing. Reconnect to download it again." }
     else { s.form_target(root.child("Cancel"), mut cmds) }
 }
@@ -119,6 +125,20 @@ fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
     if handle == 0 { return }
     let code = HTTPS.status(handle)
     if code == 0 { return }
+    if s.kept.opening_map != 0 {
+        if code == 200 && HTTPS.status(s.kept.opening_map) == 0 { return }
+        let map = std.mem.replace(mut s.kept.opening_map, 0)
+        s.kept.opening = 0
+        let ok = s.open_verified_pair(handle, map)
+        HTTPS.drop(handle)
+        HTTPS.drop(map)
+        if ok { cmds.focus(s.reading_play_target()) }
+        else {
+            s.kept.message = "Can’t verify Read Along. Reconnect to check the downloads."
+            s.form_target(s.kept.shelf_button(s.kept.selection, true), mut cmds)
+        }
+        return
+    }
     s.kept.opening = 0
     let n = HTTPS.length(handle)
     if code == 200 && n == s.kept.index.books[s.kept.selection].bytes {
@@ -128,13 +148,13 @@ fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
         if s.open_verified(raw) { cmds.focus(reading_body().child("sections").child("controls")); return }
     } else { HTTPS.drop(handle) }
     s.kept.message = "Can’t read this copy. Reconnect to remove it and download it again."
-    s.form_target(ui.key("window").child("page").child("downloads").child("book-${s.kept.selection}"), mut cmds)
+    s.form_target(s.kept.shelf_button(s.kept.selection), mut cmds)
 }
 
 // A downloaded place never enters the live account's write queue.
 fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs, HTTPS, Media } {
     if !s.kept.open || s.current.is_none() || s.books.is_empty() || !s.kept.current(now) { return }
-    if s.mode == .Listen { s.pause_download(now); return }
+    if s.mode != .Read { s.pause_download(now); return }
     s.flow.dirty = false
     s.books[0].text_waiting = false
     let .Some(p) = s.books[0].device_position() else { return }
@@ -149,9 +169,36 @@ fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs, HTTPS, Media } {
     } else { s.kept.message = "Couldn’t save your offline place. Check free space." }
 }
 
-fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random } {
     if !s.kept.open { return false }
     if msg is .Quit { s.save_kept(wall_ms()); cmds.quit(); return true }
+    if s.mode == .Along && s.current.is_some() {
+        if msg is .Passage { paragraph } {
+            if s.panel == .Reading && paragraph < s.books[0].positions.len() {
+                s.panel = .None
+                s.query = ""
+                s.browse_along(paragraph)
+            }
+            return true
+        }
+        if msg is .ReadAt || msg is .SectionGap { return true }
+        if msg is .ScrollText { points } { s.scroll_along(points); return true }
+        if msg is .BrowseText { row } { s.browse_along(row); return true }
+        if msg is .Rejoin {
+            s.books[0].detached = .None
+            s.align_along()
+            cmds.focus(s.reading_play_target())
+            return true
+        }
+        if msg is .Tick || msg is .Poll || msg is .Play || msg is .Seek || msg is .Skip ||
+            msg is .SpeedMenu || msg is .Speed || msg is .Scrub || msg is .Narrate {
+            if s.panel == .None && (msg is .Tick || msg is .Poll || s.preview.is_none()) {
+                let _ = s.offline_player(msg, mut cmds)
+                s.align_along()
+            }
+            return true
+        }
+    }
     if msg is .Poll {
         s.poll_download(mut cmds)
         if s.flow.dirty && std.sys.Clock.now() / 1000000 >= s.flow.moved + 450 { s.save_kept(wall_ms()) }
@@ -164,8 +211,9 @@ fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool n
     }
     if msg is .Shelf {
         s.save_kept(wall_ms())
+        let target = s.kept.shelf_button(s.kept.selection, s.mode == .Along)
         s.close_download()
-        s.form_target(ui.key("window").child("page").child("downloads").child("book-${s.kept.selection}"), mut cmds)
+        s.form_target(target, mut cmds)
         return true
     }
     if msg is .Show || msg is .SectionGap { s.save_kept(wall_ms()) }
@@ -189,6 +237,10 @@ fn download_shelf(mut v: ui.View<Msg>, d: Downloads, t: Palette, width: f32) {
         }
         for row in 0..d.index.books.len() {
             let b = d.index.books[row]
+            if d.index.along_rows(row) is .Some((e, a)) {
+                if row == std.num.min(e, a) { downloaded_pair(mut v, d.index, t, width, e, a) }
+                continue
+            }
             v.row("book-$row", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 14.0),
                 style: detail_target(mut v, t) }) { mut v =>
                 let mode = if b.sound.is_some() { "Listen to" } else { "Read" }

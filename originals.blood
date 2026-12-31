@@ -2,8 +2,7 @@ namespace pagehound_desktop
 
 // Only catalogued download routes are eligible. A playback grant never
 // permits a file export, even for a recording already open in Listen.
-@derive(Copy)
-enum FileEvent { Open, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
+enum FileEvent { Open, Timing { remove: bool, stamp: str }, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
 
 struct OriginalFile {
     edition: EditionStamp
@@ -23,6 +22,7 @@ struct Originals {
     selected: u64 = 0
     removing: Option<u64> = .None
     removal: Option<Removal> = .None
+    timing_error: str = ""
     message: str = ""
 }
 
@@ -162,8 +162,9 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
     }
     if s.download.handle != 0 {
         if event is .Back && s.download.original {
+            let target = if s.download.timing.is_some() { original_root().child(timing_label(false)) } else { original_button(q.selected) }
             s.cancel_download()
-            s.form_target(original_button(q.selected), mut cmds)
+            s.form_target(target, mut cmds)
         }
         return
     }
@@ -173,6 +174,7 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
         s.form_target(original_button(selected), mut cmds)
         return
     }
+    if event is .Timing { remove, stamp } { s.timing_event(remove, stamp, mut cmds); return }
     if event is .Keep { row, remove } && row >= q.start && row < q.start + FILE_PAGE {
         s.keep_event(row, remove, wall_ms())
         let target = if s.download.handle != 0 { original_root().child("Cancel") }
@@ -215,6 +217,14 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         action(mut v, t, "Back", .Original { event: .Back })
         v.text_box("title", s.books[i].title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
         v.describe_heading()
+        if q.start == 0 && s.offered_timing() is .Some(m) {
+            let remove = s.kept.index.timing_for(m.ebook).is_some()
+            action(mut v, t, timing_label(remove), .Original { event: .Timing { remove, stamp: s.kept.checksum.clone() } })
+            if !q.timing_error.is_empty() {
+                account_text(mut v, t, "timing-error", q.timing_error)
+                v.describe_live_polite()
+            }
+        }
         let end = std.num.min(q.start + FILE_PAGE, q.files.len())
         for row in q.start..end {
             let pick = q.files[row]

@@ -42,7 +42,7 @@ fn State.managed_downloads(s: State) -> Vec<u64> {
     let rows: Vec<u64> = []
     for i in 0..d.index.books.len() {
         let e = d.index.books[i].edition
-        if scope.is_empty() || e.visibility == scope || scope == "id:${e.library}" { rows.push(i) }
+        if scope.is_empty() || e.visibility == scope || (scope == "shared" && !s.net.advertised) || scope == "id:${e.library}" { rows.push(i) }
     }
     move rows
 }
@@ -69,9 +69,16 @@ fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, st
         if !rows.contains(n) { return stale }
         let _ = next.books.try_remove(n)
     }
+    next.timings.clear()
+    for m in old.timings { if !item.is_empty() && !m.includes(item) { next.timings.push(m.clone()) } }
     if !s.kept.store(move next) { return "Couldn’t update the downloads list. Your copies are still here." }
     s.close_comparison()
     let failed = false
+    for m in old.timings {
+        if !item.is_empty() && !m.includes(item) { continue }
+        let path = "${s.kept.root}/${m.key()}"
+        if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { failed = true }
+    }
     for b in old.books {
         if !item.is_empty() && b.edition.item != item { continue }
         for part in 0..b.parts() {
@@ -176,6 +183,9 @@ priv fn removal_confirmation(mut v: ui.View<Msg>, s: State, t: Palette, pick: Re
     if title.is_empty() { title = "Downloads changed. Review the list again." }
     v.text_box("question", title, .Fill, .Hug, v.style(type_style(t.ink, 24.0, ui.FACE_USER)))
     v.describe_heading()
+    if !stale && !pick.item.is_empty() && s.kept.index.timing_for(pick.item).is_some() {
+        account_text(mut v, t, "timing", "Read Along timing will also be removed.")
+    }
     if changed > 0 {
         account_text(mut v, t, "loss", if changed == 1 { "This also deletes one unsynced place." }
             else { "This also deletes $changed unsynced places." })
@@ -207,7 +217,14 @@ fn storage_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
             if d.panel.prompt is .Some(pick) { removal_confirmation(mut v, s, t, pick); return }
             let used: u64 = 0
+            let sizes = Map.new<str, u64>()
             for n in rows { used += d.index.books[n].bytes }
+            for m in d.index.timings {
+                if d.index.find(m.ebook) is .Some(e) && rows.contains(e) && d.index.find(m.audio) is .Some(a) && rows.contains(a) {
+                    used += m.bytes
+                    sizes.insert(m.ebook.clone(), m.bytes)
+                }
+            }
             let all = s.browser.scope.is_empty()
             let amount = if all { "${file_size_text(used)} of 4 GiB" } else { file_size_text(used) }
             let line = ui.Box { gap: 8.0, justify: .SpaceBetween, align: .Center }
@@ -242,6 +259,9 @@ fn storage_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
                         let info = if b.author.is_empty() { caption.clone() } else { "${b.author} · $caption" }
                         v.text_box("info", info, .Fill, .Hug, v.style(type_style(t.tint(0.75), 15.0)))
+                        if sizes.lookup(b.edition.item) is .Some(n) {
+                            account_text(mut v, t, "timing", "Read Along timing · ${file_size_text(n)}")
+                        }
                     }
                     if b.edition.visibility == "private" {
                         glyph(mut v, "private", .Lock, 18.0, t.accent)

@@ -37,6 +37,12 @@ fn Edition.eligible(ed: Edition) -> bool {
 
 fn Book.map_key(b: Book) -> str {
     if !b.switchable || !b.unreadable.is_empty() { return "" }
+    b.catalog_timing()
+}
+
+// The interactive switch is mounted only while inspecting a book. A
+// refresh must also evaluate the saved pairs that are off screen.
+fn Book.catalog_timing(b: Book) -> str {
     let .Some(i) = b.edition_index(b.ebook) else { return "" }
     let .Some(j) = b.edition_index(b.audio) else { return "" }
     let e = b.editions[i]
@@ -93,7 +99,14 @@ priv fn map_duration(tracks: Vec<MapTrack>, audio: Edition) -> u64 {
 // Compact the validated map to half-open intervals. Each isolated anchor
 // covers exactly its own millisecond. No interpolation across an omission.
 fn validated_timing(b: Book, m: CueMap, table: Map<u32, str>) -> Option<Timing> {
-    if m.version != 1 || m.id.is_empty() || m.id != b.map_key() || b.ebook != m.ebook || b.audio != m.audio ||
+    if m.id != b.map_key() { return .None }
+    verified_coordinates(b, m, table)
+}
+
+// A manual download can validate the match during a playback hold. Both
+// players still require the current map key before starting narration.
+fn verified_coordinates(b: Book, m: CueMap, table: Map<u32, str>) -> Option<Timing> {
+    if m.version != 1 || m.id.is_empty() || b.ebook != m.ebook || b.audio != m.audio ||
         m.anchors.is_empty() || m.anchors.len() > 800000 || m.gaps.len() > m.anchors.len() + 1 { return .None }
     let .Some(i) = b.edition_index(b.ebook) else { return .None }
     let .Some(j) = b.edition_index(b.audio) else { return .None }
