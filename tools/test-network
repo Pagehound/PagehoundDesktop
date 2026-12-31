@@ -16,6 +16,9 @@ import sys
 import subprocess
 
 started, saved, done, delivered = Event(), Event(), Event(), Event()
+metadata = {"reading": "/v1/reading", "appearance": "/v1/appearance",
+            "author": "/v1/authors/north", "review": "/v1/sharing/cover/one"}
+held = {key: (Event(), Event()) for key in metadata}
 late = {"rating", "collection", "jobs"}
 parallel = {key: (Event(), Event()) for key in
             ("early", "full", "forbidden", "upgrade", "expired", "scope", "logout", "changed", "both",
@@ -64,6 +67,26 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/v1/authors/north" and auth in ("Bearer profile-403", "Bearer profile-426"):
+            return self.reply(int(auth[-3:]))
+        if self.path.startswith("/started/"):
+            return self.reply(200 if held[self.path.split("/")[-1]][0].wait(3) else 500)
+        if auth and auth.startswith("Bearer slow-"):
+            key = auth.removeprefix("Bearer slow-")
+            assert self.path == metadata[key]
+            if hits[self.path, auth] == 1:
+                held[key][0].set()
+                if not held[key][1].wait(6):
+                    failures.append("checkpoint did not preempt " + key)
+            if key == "reading":
+                return self.reply(200, dict(revision="page", follow="apart", highlight=True))
+            if key == "appearance":
+                return self.reply(200, dict(revision="fresh", mode="dark", theme="", night="same"))
+            if key == "author":
+                return self.reply(200, dict(id="north", name="Ellis North", libraryId="west", description="A writer."))
+            if key == "review":
+                return self.reply(200, preview, "image/jpeg")
+            return self.reply(404)
         if self.path == "/v1/info":
             return self.reply(200, info)
         if auth == "Bearer expired-disposable-token":
@@ -155,7 +178,7 @@ class Server(BaseHTTPRequestHandler):
                 return self.reply(200, b"resumed")
             return self.reply(401, {"code": 401, "message": "expired"})
         if self.path == file:
-            if auth != "Bearer second":
+            if auth not in ("Bearer second", "Bearer profile-403", "Bearer profile-426"):
                 return self.reply(401, {"code": 401, "message": "expired"})
             if self.headers.get("Range") != f"bytes=0-{len(audio)-1}" or self.headers.get("If-Range") != tag:
                 failures.append("wrong playback headers")
@@ -252,6 +275,10 @@ class Server(BaseHTTPRequestHandler):
                             values=dict(nonce=key), confirmation="Use this cover?")
                        for key in ("expired", "valid")]
             return self.reply(200, dict(changed=False, revision="r1", sections=[dict(actions=actions)]))
+        if self.path == "/v1/change" and auth.startswith("Bearer slow-"):
+            assert op["item"] == "a" and op["seconds"] == 4
+            held[auth.removeprefix("Bearer slow-")][1].set()
+            return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
         if self.path == "/v1/change" and auth in voice:
             timeline = positions[voice[auth]]
             assert op["item"] == "voice" and op["base"] == len(timeline) and op["id"]
@@ -350,7 +377,7 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
     assert 0 < len(audio) < 262144
     recordings = [(Path("fixtures/audio/test.m4b").read_bytes(), "audio/mp4", 2, 0),
                   ((media / "recording.mp3").read_bytes(), "audio/mpeg", 20, 2)]
-    for name in (*parallel, "voice-files", "voice-playback"):
+    for name in (*parallel, *metadata, "profile-403", "profile-426", "voice-files", "voice-playback"):
         (root / name).mkdir()
     with loopback(root, Server, handshakes) as port:
         env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
@@ -406,6 +433,12 @@ assert hits["/v1/art/image/expired", "Bearer first"] == 1 and hits["/v1/art/imag
 assert hits["/v1/preview/covers/letter", "Bearer first"] == 2
 assert hits["/v1/activity", "Bearer first"] == 1
 assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
+for code in (403, 426):
+    assert hits["/v1/authors/north", f"Bearer profile-{code}"] == 1
+    assert hits["/v1/catalog", f"Bearer profile-{code}"] == 0
+for key, path in metadata.items():
+    auth = "Bearer slow-" + key
+    assert hits[path, auth] == 2 and hits["/v1/change", auth] == 1, key
 for key in parallel:
     auth = "Bearer parallel-" + key
     assert hits[cover, auth] == hits["PUT" if key.startswith("look") else "/v1/change", auth] == 1

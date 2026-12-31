@@ -332,7 +332,8 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         }
         return true
     }
-    if msg is .Pick && (s.net.save.is_some() || s.net.job == .Appearance) { return true }
+    if msg is .Pick && (s.net.save.is_some() || (!s.net.look_supported &&
+        (s.net.job == .Appearance || s.net.update_look || s.net.retry == .Appearance))) { return true }
     if msg is .Settings { screen: .Account } { return true }
     if msg is .Scope { value } { s.set_scope(value); return true }
     if msg is .Resume { index } && s.current.is_none() && index < s.books.len() {
@@ -828,6 +829,17 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
 }
 
 fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // Navigation can clear an author or review handle before the next
+    // poll. Honor an already completed denial before changing owners.
+    if metadata_read(s.net.job) && s.net.request != 0 {
+        let status = HTTPS.status(s.net.request)
+        if status == 401 && s.net.can_renew() { s.pump(true) }
+        else if !(msg is .Quit) && (status == 401 || status == 426 || (status == 403 && s.net.job == .Biography)) {
+            // Use the normal poll path to sample playback before a final
+            // checkpoint and release its decoder after a revocation.
+            msg = .Poll
+        }
+    }
     if s.offline_event(msg, mut cmds) { return }
     let stage_before = s.net.transfer.stage
     let share_trigger = if stage_before != .Closed { s.share_trigger() } else { ui.Id.none() }

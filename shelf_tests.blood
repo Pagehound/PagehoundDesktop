@@ -251,8 +251,7 @@ test "Back cancels an unfinished mode choice and restores the previous details p
         fake_login(mut s)
         reply(mut s, 200, empty_page())
         s.books = works(Catalog { items: [edition("first", "epub", ""), edition("second", "epub", "")] })
-        // Hold the appearance request so this test never starts a transport.
-        s.net.request = 1
+        hold_transport(mut s)
         s.inspect_book(1, ui.Id.none())
         s.history.push(VisitedBook { id: "first", trigger: ui.Id.none(), link: ui.Id.none() })
         s.net.handoff.choice = .Some(Mode.Read)

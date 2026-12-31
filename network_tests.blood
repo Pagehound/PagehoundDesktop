@@ -40,9 +40,7 @@ test "a pending picture yields once per queue and never cancels rotation or surv
     assert s.net.covers.is_empty() && s.net.target == .None && s.net.yielded_cover == .None
 }
 
-test "each share preview stays scheduled until its cover has had a frame to display" {
-    let s = art_sample()
-    s.net.covers.clear()
+priv fn share_sample(mut s: State) {
     let editions: Vec<ShareEdition> = []
     for id in ["one", "two", "three"] {
         editions.push(ShareEdition { item: id.clone(), title: "Book", author: "Anne", kind: "epub", status: "ready",
@@ -51,6 +49,12 @@ test "each share preview stays scheduled until its cover has had a frame to disp
     }
     s.net.transfer = Transfer { stage: .ConfirmShare, preview: .Some(SharePreview { name: "Household", library: "home",
         action: "share", decisionId: "key", canConfirm: true, message: "", editions }) }
+}
+
+test "each share preview stays scheduled until its cover has had a frame to display" {
+    let s = art_sample()
+    s.net.covers.clear()
+    share_sample(mut s)
     for i in 0..3 {
         assert s.net.review_waiting()
         s.schedule()
@@ -166,7 +170,7 @@ priv fn signed_in_audio(origin: str, grant: str, home: str) needs { HTTPS, Media
 }
 
 test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
-    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Audio, Desktop } {
         let s = art_sample()
         assert s.mode == .Listen && s.books[0].duration == 30 * RATE
         let .Some(port) = std.sys.Env.var("PAGEHOUND_NETWORK_PORT") else { return }
@@ -180,6 +184,8 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         check_error_cases(origin)
         check_turn_denials(origin)?
         early_cover(origin)
+        slow_metadata(origin)
+        denied_profile(origin)
         late_cover(origin)
         check_theme_network(origin)
         let art = lookup_sample()
@@ -505,5 +511,170 @@ priv fn late_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, 
             assert s.net.job == .Jobs
             exchange(mut s)
         }
+    }
+}
+
+priv fn profile_during_playback(mut s: State) {
+    s.mini = .Some(MiniPlayer { index: 0, item: "a", generation: s.books[0].editions[0].generation.clone(),
+        mode: .Listen, trigger: ui.Id.none() })
+    s.current = .None
+    s.settings = .Closed
+    s.browser.section = .Authors
+    s.browser.group = "north"
+    s.books[0].editions[0].library = "west"
+    s.books[0].editions[0].contributors = [Person { id: "north", name: "Ellis North" }]
+    s.net.account = .Some(Account { userId: "a", username: "reader", download: true,
+        libraries: [Person { id: "west", name: "West" }] })
+    s.select_author()
+}
+
+priv fn slow_metadata(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, HTTPS } {
+    let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    assert !home.is_empty()
+    for name in ["reading", "appearance", "author", "review"] {
+        let s = art_sample()
+        s.net.covers.clear()
+        s.net.foreground = false
+        s.net.work.feed = false
+        s.net.usage.unsupported = true
+        s.net.origin = origin.clone()
+        s.net.tokens.accessToken = "slow-$name"
+        s.login.home = "${home}$name/"
+        if name == "reading" { s.net.get_reading = true }
+        if name == "appearance" { s.net.update_look = true }
+        if name == "review" { share_sample(mut s) }
+        if name == "author" {
+            profile_during_playback(mut s)
+        }
+        s.pump(false)
+        let first = s.net.request
+        let job = s.net.job
+        assert first != 0 && metadata_read(job)
+        release_cover("$origin/started/$name")
+        s.pump(true)
+        assert s.net.request == first && s.net.job == job
+        s.books[0].frame = RATE * 4
+        s.audio_checkpoint()
+        s.pump(false)
+        assert s.net.request != 0 && s.net.job == .SavePlace
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        assert s.net.progress.pending.is_none() && s.net.request != 0 && s.net.job == job
+        assert s.net.review_next == 0
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        if name == "reading" { assert s.net.known_follow == "apart" && s.options.marker }
+        if name == "appearance" { assert s.appearance.revision == "fresh" && s.style_mode() == "dark" }
+        if name == "review" { assert s.net.review_next == 1 }
+        if name == "author" { assert s.net.author.text == "A writer." }
+        if s.net.request != 0 { HTTPS.drop(s.net.request) }
+    }
+}
+
+test "metadata waits for urgent work without restarting on idle polls or reviving a closed preview" {
+    for job in [Job.Appearance, .Reading, .Biography, .ShareCover] {
+        let s = art_sample()
+        s.net.covers.clear()
+        s.net.job = job
+        s.net.get_reading = true
+        s.net.update_look = true
+        s.net.usage.pending = true
+        s.net.work.feed = true
+        assert !s.yield_cover() && s.net.job == job
+        s.net.renew_download = true
+        s.net.retry = job
+        assert !s.yield_cover() && s.net.retry == job && s.net.renew_download
+        s.net.retry = .Idle
+        assert s.yield_cover() && s.net.job == .Renew && s.net.retry == .NoResume
+        assert !s.net.author.pending
+    }
+    let s = art_sample()
+    s.net.covers.clear()
+    share_sample(mut s)
+    s.schedule()
+    assert s.net.job == .ShareCover && !s.yield_cover()
+    s.net.load_book = true
+    assert s.yield_cover() && s.net.job == .Ebook
+    s.net.transfer = Transfer {}
+    s.net.job = .Idle
+    s.schedule()
+    assert s.net.job == .Idle
+}
+
+priv fn denied_profile(origin: str) needs { HTTPS, Audio, Media, Desktop, std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    assert !home.is_empty()
+    for code in [403i32, 426] {
+        let s = art_sample()
+        defer s.stop_stream()
+        s.net.covers.clear()
+        s.net.foreground = false
+        s.net.work.feed = false
+        s.net.usage.unsupported = true
+        s.net.origin = origin.clone()
+        s.net.tokens.accessToken = "profile-$code"
+        s.stream.silent = true
+        s.books[0].editions[0].tracks[0].bytes = std.num.parse_u64(std.sys.Env.var("PAGEHOUND_NETWORK_BYTES") ?? "") ?? 0
+        profile_during_playback(mut s)
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.stream_event(.Play, mut cmds)
+        assert wait_for_clock(mut s, 0.2) >= 0.2 && s.stream.handle != 0
+        s.login.home = "${home}profile-$code/"
+        s.pump(false)
+        assert s.net.job == .Biography && s.net.request != 0
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == code
+        let journal = s.net.progress.path.clone()
+        let old = s.books[0].frame
+        std.time.sleep(std.time.millis(140))
+        s.update_client(if code == 403 { .Reload } else { .Poll }, mut cmds)
+        assert s.stream.handle == 0 && !s.player.playing && s.mini.is_none()
+        if code == 426 {
+            let .Ok(saved) = try std.json.decode<Pending>(read_journal(journal) ?? "") else { assert false; return }
+            assert to_frame(saved.request.seconds) > old
+        } else { assert read_journal(journal) == .Some("") }
+        assert s.net.request == 0 && !s.net.catalog_ready && s.books.is_empty()
+        assert s.online() == (code == 403)
+    }
+}
+
+test "an active default refresh protects a new paired observation on every focus cycle" {
+    let s = art_sample()
+    s.net.known_follow = "together"
+    s.net.progress.pending = .Some(Pending { request: PlaceChange { id: "pending", item: "a", generation: "first",
+        base: 0, pairRevision: 1, otherGeneration: "other" } })
+    for mode in ["together", "apart"] {
+        s.net.job = .Reading
+        assert !s.yield_cover() && s.net.job == .Reading
+        reply(mut s, 200, preferences_json("new", mode, true))
+        s.schedule()
+        if mode == "together" { assert s.net.job == .SavePlace && !s.net.check_follow() }
+        else { assert s.net.job == .CheckFollow && s.net.check_follow() }
+    }
+    s.net.progress.sent = "pending"
+    assert !s.net.check_follow()
+}
+
+test "an account appearance refresh waits for a preview to close and preserves its original revision" {
+    provide { std.sys.Host, Audio } {
+        let s = art_sample()
+        let cmds = ui.Cmds.new<Msg>()
+        let pick = Msg.Pick { kind: .Style, trigger: ui.Id.none() }
+        s.net.update_look = true
+        assert s.account_event(pick, mut cmds) && s.preview.is_none()
+        s.schedule()
+        reply(mut s, 200, "{\"revision\":\"one\",\"mode\":\"light\"}")
+        s.net.update_look = true
+        s.schedule()
+        assert s.net.job == .Appearance && !s.account_event(pick, mut cmds)
+        on(mut s, move pick, mut cmds)
+        assert s.preview.is_some()
+        reply(mut s, 200, "{\"revision\":\"two\",\"mode\":\"dark\"}")
+        assert s.net.update_look && s.appearance.revision == "one" && s.style_mode() == "light"
+        on(mut s, .FinishLook { apply: false }, mut cmds)
+        s.schedule()
+        assert s.net.job == .Appearance
+        reply(mut s, 200, "{\"revision\":\"two\",\"mode\":\"dark\"}")
+        assert s.style_mode() == "dark" && !s.net.update_look
     }
 }

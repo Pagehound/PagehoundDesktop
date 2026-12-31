@@ -65,7 +65,7 @@ test "collection keyboard follows a server membership past reordered, shared and
         defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
         defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
         s.net.collections.path = path.clone()
-        s.net.request = 1
+        hold_transport(mut s)
         for j in 0..18 { s.lists.push(Collection { id: "trip-$j", name: "Trip $j", revision: 3 }) }
         s.lists.push(Collection { id: "shared", name: "Shared", shared: true, items: ["a"] })
         let scene = ui.Scene.new<Msg>(320.0, 384.0)
@@ -132,7 +132,7 @@ test "collection keyboard waits for both Create and add receipts and offers Retr
             defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
             defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
             s.net.collections.path = path.clone()
-            s.net.request = 1
+            hold_transport(mut s)
             let scene = ui.Scene.new<Msg>(360.0, 400.0)
             let shell = ui.FakeShell {}
             let root = s.collection_root()
@@ -260,7 +260,7 @@ test "collection keyboard returns to the shelf after a deleted list needs anothe
         let s = State { books: [] }
         let page = mixed_login(mut s)
         reply(mut s, 200, page)
-        s.net.request = 1
+        hold_transport(mut s)
         s.browser.section = .Collections
         s.browser.group = "trip"
         s.lists = [Collection { name: "Trip", id: "trip", revision: 3, items: ["a"] }]

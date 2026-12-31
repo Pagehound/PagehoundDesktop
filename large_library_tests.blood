@@ -170,7 +170,7 @@ test "large library page size is keyboard accessible and keeps the first book on
     provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
         let s = search_shelf(96)
         s.browser.offset = 72
-        s.net.request = 1
+        hold_transport(mut s)
         s.queue_covers()
         let scene = ui.Scene.new<Msg>(330.0, 440.0)
         let shell = ui.FakeShell {}
@@ -198,7 +198,7 @@ test "large library returning to default size on a small result restores Done" {
         let s = search_shelf(10)
         s.browser.filters = true
         s.browser.per_page = 48
-        s.net.request = 1
+        hold_transport(mut s)
         s.queue_covers()
         let scene = ui.Scene.new<Msg>(850.0, 715.0)
         let shell = ui.FakeShell {}
@@ -242,7 +242,7 @@ test "large library Tab reaches offscreen Next and Previous on a short window" {
     provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
         for rows in [true, false] {
             let s = search_shelf(96)
-            s.net.request = 1
+            hold_transport(mut s)
             s.browser.rows = rows
             s.browser.per_page = 48
             s.window_width = 700.0

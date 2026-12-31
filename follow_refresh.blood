@@ -6,11 +6,14 @@ struct FollowRefresh {
 }
 
 fn Connection.check_follow(c: Connection) -> bool {
-    if !c.update_pairs { return false }
+    c.update_pairs && c.fresh_pair() && c.progress.pending is .Some(p) && c.follow_refresh.verified != p.request.item
+}
+
+fn Connection.fresh_pair(c: Connection) -> bool {
     let .Some(p) = c.progress.pending else { return false }
     let op = p.request
     !p.recovered && p.intent.is_none() && !op.consent && !op.otherGeneration.is_empty() &&
-        c.progress.sent != op.id && c.follow_refresh.verified != op.item
+        c.progress.sent != op.id
 }
 
 fn Connection.follow_item(c: Connection) -> str {

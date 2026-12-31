@@ -147,11 +147,11 @@ test "edition recovery never retries automatically, and renewal reuses the revie
         s.curate(.Set { field: 0, text: "Early Train" })
         s.curate(.Review)
         s.curate(.Confirm)
-        s.schedule(false)
+        s.schedule(.NoArtwork)
         assert s.net.job != .SaveEdition
         s.net.job = .Idle
         s.prepare_curation()
-        s.schedule(false)
+        s.schedule(.NoArtwork)
         assert s.net.job == .SaveEdition
         let .Some(req) = s.request_for() else { assert false; return }
         assert req.path == "/v1/change" && req.body.contains("Early Train")
@@ -169,14 +169,14 @@ test "edition recovery never retries automatically, and renewal reuses the revie
         let other = curator()
         other.net.progress.path = "edition-test-${key.text()}"
         other.prepare_curation()
-        other.schedule(false)
+        other.schedule(.NoArtwork)
         assert other.net.job != .SaveEdition && other.net.curation.stored == stored
         other.net.job = .Idle
         other.curate(.Recover)
         assert other.net.curation.page == .Recovery
         other.curate(.Confirm)
         other.prepare_curation()
-        other.schedule(false)
+        other.schedule(.NoArtwork)
         assert other.request_for() is .Some(retry) && retry.body == req.body
         reply(mut other, 409)
         other.prepare_curation()
@@ -338,11 +338,11 @@ test "a save with no HTTP handle schedules a full reload and keeps its recovery 
             s.curate(.Review)
             s.curate(.Confirm)
             s.prepare_curation()
-            s.schedule(false)
+            s.schedule(.NoArtwork)
             assert s.net.job == .SaveEdition && s.net.request == 0
             s.request_failed()
             assert s.net.job == .Idle && s.net.reload && s.net.curation.page == .Closed && s.net.feedback == UNKNOWN_EDITION
-            s.schedule(false)
+            s.schedule(.NoArtwork)
             assert s.net.job == .Catalog
             if failed {
                 s.network_error("Offline.")

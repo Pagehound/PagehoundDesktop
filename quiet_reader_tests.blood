@@ -3,6 +3,12 @@ namespace pagehound_desktop
 // Run the real input dispatcher with neither a journal nor an open HTTP lane.
 priv fn offline_input(mut s: State) {
     s.net.catalog_ready = false
+    hold_transport(mut s)
+}
+
+// Keep non-poll UI input out of HTTPS without fabricating an active GET.
+priv fn hold_transport(mut s: State) {
+    s.net.job = .Idle
     s.net.request = 1
 }
 

@@ -57,6 +57,7 @@ test "policy navigation stays pinned while reading and returns to either source 
                     s.net.keep_settings = false
                     s.net.reopen = s.books[0].id()
                     s.publish(Catalog { items: s.books[0].editions.clone() })
+                    s.net.job = .Activity
                     assert s.current.is_none() && !s.books.is_empty() && s.net.reopen.is_empty()
                     scene.invalidate()
                     settle_form(mut s, mut scene, mut shell)
@@ -77,6 +78,7 @@ test "policy navigation stays pinned while reading and returns to either source 
                 if !login && key == .Escape {
                     s.net.reopen = s.books[0].id()
                     s.publish(Catalog { items: s.books[0].editions.clone() })
+                    s.net.job = .Activity
                     scene.invalidate()
                     settle_form(mut s, mut scene, mut shell)
                     assert s.settings == .Appearance && s.current.is_none() && !s.books.is_empty()

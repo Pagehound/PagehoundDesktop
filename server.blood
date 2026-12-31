@@ -91,7 +91,7 @@ fn State.request_for(s: State) -> Option<Request> {
             let .Some(p) = c.marker_save else { return .None }
             .Some(Request { method: 2, path: "/v1/reading", token: bearer.clone(), body: std.json.encode(p) })
         }
-        .Reading => .Some(Request { path: "/v1/reading", token: bearer.clone() })
+        .Reading => .Some(Request { path: "/v1/reading", token: bearer.clone(), timeout_ms: 6000 })
         .Appearance | .Conflict => .Some(Request { path: "/v1/appearance", token: bearer.clone() })
         .SaveLook => {
             let .Some(draft) = c.save else { return .None }
@@ -163,7 +163,11 @@ fn State.request_for(s: State) -> Option<Request> {
     }
 }
 
-fn State.schedule(mut s: State, artwork: bool = true) {
+@derive(Eq, Copy)
+enum QueueLimit { All, NoArtwork, Foreground }
+
+fn State.schedule(mut s: State, limit: QueueLimit = .All) {
+    let artwork = limit == .All
     if s.net.job != .Idle || !s.online() { return }
     if s.net.renew_download {
         s.net.renew_download = false
@@ -244,6 +248,10 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = .SaveMarker
     } else if s.net.personal.task != .Idle {
         s.net.job = .Personal
+    } else if limit == .Foreground {
+        // A poll must never restart its own GET or swap between two reads.
+        let next = s.net.work.next()
+        if (next == .CheckAnalysis || next == .RetryWave) && !s.analysis_waits_for_place() { s.net.job = next }
     } else if s.net.usage.pending {
         s.net.job = .Activity
     } else if artwork && s.net.work.next() == .WaveProbe && s.net.waves.next is .Some(w) &&
@@ -276,20 +284,37 @@ fn State.schedule(mut s: State, artwork: bool = true) {
 // Only disposable reads yield, never a write or token rotation.
 fn work_read(job: Job) -> bool { job == .WaveProbe || job == .Jobs }
 
-fn background_read(job: Job) -> bool { job == .Wave || job == .Cover || work_read(job) }
+fn metadata_read(job: Job) -> bool {
+    job == .Reading || job == .Appearance || job == .ShareCover || job == .Biography
+}
+
+fn background_read(job: Job) -> bool { job == .Wave || job == .Cover || work_read(job) || metadata_read(job) }
 
 fn State.yield_cover(mut s: State) -> bool {
     let low = s.net.job
-    if !background_read(low) { return false }
+    // Finish a retried GET with its original one-renewal budget.
+    if !background_read(low) || (metadata_read(low) && s.net.retry != .Idle) { return false }
     let retry = std.mem.replace(mut s.net.retry, .Idle)
     s.net.job = .Idle
-    s.schedule(false)
+    s.schedule(if metadata_read(low) { .Foreground } else { .NoArtwork })
+    // A new paired observation depends on a switching preference we are
+    // currently refreshing. Finish that one read. Only a confirmed change
+    // should force two edition checks or risk rejecting an unrelated update.
+    if low == .Reading && s.net.job == .SavePlace && !s.net.known_follow.is_empty() &&
+        !s.net.update_pairs && s.net.fresh_pair() { s.net.job = .Idle }
     if s.net.job == .Idle {
         if low == .Wave && s.net.waves.next is .Some(w) && !s.wave_priority(w.index) { return true }
         s.net.job = low
         s.net.retry = retry
         return false
     }
+    if low == .Reading { s.net.get_reading = true }
+    if low == .Appearance { s.net.update_look = true }
+    if low == .Biography && !s.net.author.owner.id.is_empty() && s.net.author.owner == s.selected_author() {
+        s.net.author.pending = true
+    }
+    // ShareCover consumes its index only on reply. The next dispatch
+    // checks the current preview and discards obsolete work.
     if low != .Cover { return true }
     if retry == .Idle && s.park_cover() { return true }
     let art = std.mem.replace(mut s.net.target, .None)
@@ -518,7 +543,10 @@ fn State.look_result(mut s: State, job: Job, code: i32, data: str) {
         s.net.save = .None
         s.net.notice = ""
     }
-    if s.preview.is_some() || (job == .Appearance && s.net.save.is_some()) { return }
+    if s.preview.is_some() || (job == .Appearance && s.net.save.is_some()) {
+        if job == .Appearance { s.net.update_look = true }
+        return
+    }
     s.appearance = move latest
     if job == .Conflict {
         s.net.notice = "Appearance changed on the server. Review your choice before applying it again."
@@ -893,11 +921,11 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     s.watch_wave()
     s.wave_step()
     if s.net.progress.dirty { s.prepare_places() }
-    s.schedule(s.cover_fetch.id == 0)
+    s.schedule(if s.cover_fetch.id == 0 { .All } else { .NoArtwork })
     if s.net.job == .Activity && !s.net.usage.begin(wall_ms()) {
         s.net.job = .Idle
         s.net.retry = .Idle
-        s.schedule(s.cover_fetch.id == 0)
+        s.schedule(if s.cover_fetch.id == 0 { .All } else { .NoArtwork })
     }
     if s.net.job == .Idle { return }
     if s.net.job == .Catalog {

@@ -2,7 +2,7 @@ namespace pagehound_desktop
 
 priv fn listen_sample() -> State {
     let s = edit_sample()
-    s.net.request = 1
+    hold_transport(mut s)
     s.panel = .Details
     s.listen_book()
     s.books[0].duration = 7200 * RATE
