@@ -523,8 +523,9 @@ void ph_drop(uint64_t id) {
     release(r);
 }
 
-uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
-                   const char *job, size_t nj, const char *path, size_t np, int32_t zip) {
+static uint64_t export_file(const char *url, size_t nu, const char *token, size_t nt,
+                   const char *job, size_t nj, const char *path, size_t np,
+                   const char *mime, size_t nm, uint64_t expected) {
     if (!nt || !nj || nj>128 || !np || memchr(path,0,np) || memchr(job,0,nj)) return 0;
     SaveFile *s = calloc(1,sizeof *s);
     if (!s) return 0;
@@ -533,6 +534,12 @@ uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
 #else
     s->file = s->parent = -1;
 #endif
+    if (!nm || nm >= sizeof s->mime || memchr(mime,0,nm) ||
+        (expected && !(s->digest = ph_digest_start(expected)))) {
+        save_release(s);
+        return 0;
+    }
+    s->expected = expected;
     int opened = save_open(s,path,np);
     if (opened != 1) {
         save_release(s);
@@ -543,12 +550,25 @@ uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
         SDL_AtomicSet(&failed->status,opened == -2 ? -6 : -5);
         return (uintptr_t)failed;
     }
-    strcpy(s->mime, zip ? "application/zip" : "audio/mp4");
+    memcpy(s->mime, mime, nm);
     snprintf(s->tag,sizeof s->tag,"\"%.*s\"",(int)nj,job);
     SDL_AtomicSet(&s->last_write,(int)SDL_GetTicks());
     uint64_t id = start_transfer(0,url,nu,token,nt,"",0,0,45000,NULL,0,0,0,0,s);
     if (!id) save_release(s);
     return id;
+}
+
+uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
+                   const char *job, size_t nj, const char *path, size_t np, int32_t zip) {
+    const char *mime = zip ? "application/zip" : "audio/mp4";
+    return export_file(url,nu,token,nt,job,nj,path,np,mime,strlen(mime),0);
+}
+
+uint64_t ph_original(const char *url, size_t nu, const char *token, size_t nt,
+                     const char *hash, size_t nh, const char *path, size_t np,
+                     const char *mime, size_t nm, uint64_t length) {
+    if (!length || length > SAVE_MAX || nh != 64) return 0;
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length);
 }
 
 int32_t ph_export_progress(uint64_t id) {

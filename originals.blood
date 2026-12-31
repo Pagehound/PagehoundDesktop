@@ -1,0 +1,219 @@
+namespace pagehound_desktop
+
+// Only catalogued download routes are eligible. A playback grant never
+// permits a file export, even for a recording already open in Listen.
+@derive(Copy)
+enum FileEvent { Open, Save { row: u64 }, Page { start: u64 }, Back }
+
+struct OriginalFile {
+    edition: EditionStamp
+    index: u64
+    track: Track
+    name: str
+    ext: str
+    label: str
+}
+
+struct Originals {
+    origin: str = ""
+    server: Option<ServerId> = .None
+    user: str = ""
+    files: Vec<OriginalFile> = []
+    start: u64 = 0
+    selected: u64 = 0
+    message: str = ""
+}
+
+fn original_ext(mime: str) -> str {
+    match mime {
+        "application/epub+zip" => "epub"
+        "audio/mpeg" | "audio/mp3" => "mp3"
+        "audio/mp4" | "audio/x-m4b" => "m4b"
+        "audio/x-m4a" => "m4a"
+        "audio/ogg" => "ogg"
+        "audio/opus" => "opus"
+        "audio/flac" | "audio/x-flac" => "flac"
+        "audio/wav" | "audio/x-wav" => "wav"
+        "audio/aac" => "aac"
+        _ => ""
+    }
+}
+
+fn State.downloadable(s: State, ed: Edition) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    if !a.download || !s.online() || !s.net.catalog_ready || !s.curator_sees(ed) ||
+        ed.tracks.is_empty() || ed.tracks.len() > 4096 || (ed.kind == "epub" && ed.tracks.len() != 1) { return false }
+    let hashes: Vec<str> = []
+    for i in 0..ed.tracks.len() {
+        let f = ed.tracks[i]
+        if f.path != "/v1/files/${ed.id}/${i+1}" || !edition_tag(f.sha256) || f.bytes == 0 ||
+            f.bytes > 17179869184 || original_ext(f.mime).is_empty() ||
+            (ed.kind == "epub") != (f.mime == "application/epub+zip") { return false }
+        hashes.push(f.sha256.clone())
+    }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(hashes, "|")))) == ed.generation
+}
+
+fn State.has_originals(s: State, b: Book) -> bool {
+    for ed in b.editions { if s.downloadable(ed) { return true } }
+    false
+}
+
+fn State.open_originals(mut s: State) {
+    let .Some(i) = s.current else { return }
+    let .Some(a) = s.net.account else { return }
+    if s.panel != .Details || s.book_page != .Options || !s.visible_book(i) || !s.can_manage_book() ||
+        s.net.busy_book(s.books[i]) || s.net.loading() || s.net.reload || s.net.server.is_none() ||
+        s.net.origin.is_empty() || s.download.handle != 0 { return }
+    let files: Vec<OriginalFile> = []
+    for ed in s.books[i].editions {
+        if !s.downloadable(ed) { continue }
+        let medium = if ed.kind == "epub" { "Ebook" } else { "Audiobook" }
+        let stem = file_stem(ed.title, medium)
+        for j in 0..ed.tracks.len() {
+            let f = ed.tracks[j]
+            let ext = original_ext(f.mime)
+            let label = medium.clone()
+            let name = "$stem.$ext"
+            if ed.tracks.len() > 1 {
+                let number = "${j+1}"
+                while number.len() < "${ed.tracks.len()}".len() { number = "0$number" }
+                name = "$stem - $number.$ext"
+                label = if f.title.trim().is_empty() { "Track ${j+1}" } else { "$number · ${f.title}" }
+            }
+            files.push(OriginalFile { edition: ed.stamp(s.net.advertised), index: j, track: f.clone(), name, ext, label })
+        }
+    }
+    if files.is_empty() { return }
+    s.net.originals = Originals { origin: s.net.origin.clone(), user: a.userId.clone(), server: s.net.server.clone(), files }
+    s.book_page = .Summary
+}
+
+fn State.original_bound(s: State, row: u64) -> bool {
+    let q = s.net.originals
+    let .Some(a) = s.net.account else { return false }
+    let .Some(i) = s.current else { return false }
+    if s.panel != .Details || s.book_page != .Summary || !s.visible_book(i) || row >= q.files.len() ||
+        s.net.server != q.server || s.net.origin != q.origin || a.userId != q.user || !a.download || !s.online() ||
+        !s.net.catalog_ready { return false }
+    let pick = q.files[row]
+    let .Some(j) = s.books[i].edition_index(pick.edition.item) else { return false }
+    let ed = s.books[i].editions[j]
+    // Title edits and pair changes do not change the selected file.
+    let snapshot = pick.edition
+    if ed.generation != snapshot.generation || ed.library_id() != snapshot.library || ed.visibility != snapshot.visibility ||
+        (s.net.advertised && ed.audienceRevision != snapshot.audience) || !s.curator_sees(ed) ||
+        pick.index >= ed.tracks.len() { return false }
+    let f = ed.tracks[pick.index]
+    f.path == pick.track.path && f.sha256 == pick.track.sha256 && f.mime == pick.track.mime && f.bytes == pick.track.bytes
+}
+
+fn State.original_ready(mut s: State, row: u64) -> bool {
+    if s.download.handle != 0 || !s.original_bound(row) { return false }
+    if !s.net.check_media.is_empty() { return false }
+    s.net.originals.selected = row
+    if s.net.loading() || s.net.reload || s.net.job == .Renew || s.net.renew_download {
+        s.net.originals.message = "Updating your session. Try again in a moment."
+        return false
+    }
+    true
+}
+
+fn State.start_original(mut s: State, row: u64, path: str) needs { HTTPS } {
+    if !s.original_ready(row) { return }
+    let pick = s.net.originals.files[row]
+    let ext = pick.ext
+    let lower = std.text.lower(path)
+    if path.is_empty() { s.net.originals.message = "Couldn’t open the save dialog."; return }
+    if path.starts_with("\\\\") { s.net.originals.message = "Choose a folder on a local drive."; return }
+    if !lower.ends_with(".$ext") && !(pick.track.mime == "audio/mp4" && lower.ends_with(".m4a")) {
+        s.net.originals.message = if pick.track.mime == "audio/mp4" { "Choose a filename ending in .m4b or .m4a." }
+            else { "Choose a filename ending in .$ext." }
+        return
+    }
+    let f = pick.track
+    let handle = HTTPS.original(std.bytes.of_str("${s.net.origin}${f.path}"), std.bytes.of_str(s.net.tokens.accessToken),
+        std.bytes.of_str(f.sha256), std.bytes.of_str(path), std.bytes.of_str(f.mime), f.bytes)
+    if handle == 0 {
+        s.net.originals.message = "Couldn’t create the file. Choose another folder."
+        return
+    }
+    s.net.originals.message = ""
+    s.download = Download { handle, original: true, token: s.net.tokens.accessToken.clone() }
+}
+
+fn original_root() -> ui.Id { ui.key("window").child("page").child("originals") }
+fn original_button(row: u64) -> ui.Id { original_root().child("file-$row") }
+
+const FILE_PAGE: u64 = 20
+
+fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs } {
+    if s.net.conversion.page != .Closed || s.net.curation.page != .Closed || s.net.transfer.stage != .Closed ||
+        s.preview.is_some() || !(s.edit is .None) { return }
+    let q = s.net.originals
+    if q.files.is_empty() {
+        if event is .Open && s.net.check_media.is_empty() {
+            s.open_originals()
+            if !s.net.originals.files.is_empty() { s.form_target(original_button(0), mut cmds) }
+        }
+        return
+    }
+    if s.download.handle != 0 {
+        if event is .Back && s.download.original {
+            s.cancel_download()
+            s.form_target(original_button(q.selected), mut cmds)
+        }
+        return
+    }
+    if event is .Back {
+        s.net.originals = Originals {}
+        if s.current is .Some(i) && i < s.books.len() { s.change_book_page(.Options, mut cmds); s.form_target(options_menu().child("Download"), mut cmds) }
+    } else if event is .Page { start } && s.net.check_media.is_empty() && start < q.files.len() && start % FILE_PAGE == 0 {
+        s.net.originals.start = start
+        s.net.originals.message = ""
+        s.form_target(original_button(start), mut cmds)
+    } else if event is .Save { row } && row >= q.start && row < q.start + FILE_PAGE && s.original_ready(row) {
+        s.net.originals.message = ""
+        let name = s.net.originals.files[row].name.clone()
+        if s.save_dialog(name) is .Some(path) { s.start_original(row, path) }
+        s.form_target(if s.download.handle != 0 { original_root().child("Cancel") } else { original_button(row) }, mut cmds)
+    }
+}
+
+fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let q = s.net.originals
+    let .Some(i) = s.current else { return }
+    if i >= s.books.len() { return }
+    v.scroll("originals", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 12.0, pad: ui.Insets.xy(0.0, 22.0) }) { mut v =>
+        if s.download.original { saving_copy(mut v, s, t, width); return }
+        action(mut v, t, "Back", .Original { event: .Back })
+        v.text_box("title", s.books[i].title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+        v.describe_heading()
+        let end = std.num.min(q.start + FILE_PAGE, q.files.len())
+        for row in q.start..end {
+            let pick = q.files[row]
+            let format = if pick.track.mime == "audio/mp4" { "MP4 audio" } else { std.text.upper(pick.ext) }
+            let info = "$format · ${file_size_text(pick.track.bytes)}"
+            v.row("file-$row", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
+                style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .Original { event: .Save { row } }, "Save ${pick.label} as… $info")
+                v.col("info", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text_box("label", pick.label, .Fill, .Hug, v.style(type_style(t.ink, 18.0, ui.FACE_SEMIBOLD)))
+                    v.text_box("size", info, .Fill, .Hug, v.style(type_style(t.tint(0.74), 15.0)))
+                    if q.selected == row && !q.message.is_empty() {
+                        account_text(mut v, t, "result", q.message)
+                        v.describe_live_polite()
+                    }
+                }
+                glyph(mut v, "save", .Download, 22.0, t.accent)
+                v.decorative()
+            }
+        }
+        if q.files.len() > FILE_PAGE {
+            v.row("pages", ui.Box { justify: .SpaceBetween }) { mut v =>
+                if q.start > 0 { action(mut v, t, "Previous", .Original { event: .Page { start: q.start - FILE_PAGE } }) }
+                if end < q.files.len() { action(mut v, t, "Next", .Original { event: .Page { start: end } }) }
+            }
+        }
+    }
+}

@@ -71,6 +71,8 @@ struct Connection {
     ranged: Option<RangeBook> = .None
     transfer: Transfer = Transfer {}
     reauthenticate: bool = false
+    originals: Originals = Originals {}
+    renew_download: bool = false
     conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}
@@ -294,6 +296,8 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.progress = ProgressSync {}
     s.net.edits = BookEdits {}
     s.net.collections = ListSync {}
+    s.net.originals = Originals {}
+    s.net.renew_download = false
     s.net.conversion = Conversion {}
     s.net.waves = WaveQueue {}
     s.net.curation = Curation {}

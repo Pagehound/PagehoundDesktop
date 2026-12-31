@@ -160,6 +160,10 @@ priv fn run_conversion(mut s: State, kind: str) needs { HTTPS, Media, std.sys.Cl
     s.inspect_book(0, ui.Id.none())
     let cmds = ui.Cmds.new<Msg>()
     s.change_book_page(.Options, mut cmds)
+    if kind != "mp3" {
+        verify_originals(mut s, mut cmds)
+        assert s.books[0].editions[j].revision() == place
+    }
     copy_action(mut s, .Open { item: audio.clone() })
     exchange(mut s)
     assert s.net.conversion.page == .Options

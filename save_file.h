@@ -8,8 +8,14 @@
 
 #define SAVE_MAX (UINT64_C(16) << 30)
 
+extern void *ph_digest_start(uint64_t);
+extern void ph_digest_free(void *);
+extern void ph_digest_update(void *, const uint8_t *, size_t);
+extern int ph_digest_finish(void *, const char *);
+
 typedef struct {
-    uint64_t length, available;
+    uint64_t length, available, expected;
+    void *digest;
     char mime[80], tag[132];
     int type_ok, length_ok, tag_ok;
     SDL_atomic_t percent, last_write, finished;
@@ -48,6 +54,7 @@ static void save_release(SaveFile *s) {
     if (s->file >= 0) close(s->file);
     if (s->parent >= 0) close(s->parent);
 #endif
+    ph_digest_free(s->digest);
     free(s->stage);
     free(s->path);
     free(s);
@@ -148,7 +155,7 @@ static int save_length(SaveFile *s, const char *wire, size_t n) {
         if (wire[i] < '0' || wire[i] > '9') return -1;
         length = 10*length + wire[i]-'0';
     }
-    if (length > SAVE_MAX || (s->available && length > s->available)) return -1;
+    if ((s->expected && s->expected != length) || length > SAVE_MAX || (s->available && length > s->available)) return -1;
     s->length = length;
     return 1;
 }
@@ -177,12 +184,14 @@ static int save_bytes(SaveFile *s, const unsigned char *bytes, size_t n, uint64_
         off += (size_t)k;
     }
 #endif
+    if (s->digest) ph_digest_update(s->digest, bytes, n);
     SDL_AtomicSet(&s->last_write, (int)SDL_GetTicks());
     SDL_AtomicSet(&s->percent, (int)((before+n)*100 / s->length));
     return 1;
 }
 
 static int save_flush(SaveFile *s) {
+    if (s->digest && !ph_digest_finish(s->digest, s->tag+1)) return 0;
 #ifdef _WIN32
     return FlushFileBuffers(s->file);
 #else

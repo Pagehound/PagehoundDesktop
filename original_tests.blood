@@ -1,0 +1,210 @@
+namespace pagehound_desktop
+
+fn verify_originals(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.original_event(.Open, mut cmds)
+    assert s.net.originals.files.len() == 2
+    for row in 0..2 {
+        let pick = s.net.originals.files[row]
+        s.start_original(row, "${s.login.home}${pick.index + 1}.${pick.ext}")
+        assert s.download.original && s.download.handle != 0
+        for _ in 0..1000 {
+            s.poll_export(mut cmds)
+            if s.download.handle == 0 { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        assert s.download.handle == 0 && s.net.originals.message == "File saved."
+    }
+    s.original_event(.Back, mut cmds)
+    assert s.book_page == .Options
+}
+
+priv fn album(count: u64) -> State {
+    let s = curator(false, false)
+    let ed = catalog_edition("voice", true, "")
+    ed.pair = .None
+    ed.tracks = []
+    let hashes: Vec<str> = []
+    for j in 0..count {
+        let f = catalog_track("voice", true)
+        f.path = "/v1/files/voice/${j+1}"
+        f.offset = j.to_f64() * 30.0
+        hashes.push(f.sha256.clone())
+        ed.tracks.push(move f)
+    }
+    ed.generation = test_digest(std.text.join(hashes, "|"))
+    s.books = works(Catalog { items: [ed] })
+    s.panel = .Details
+    s.book_page = .Options
+    move s
+}
+
+test "original files require the ordered generation, scoped grant and exact download routes" {
+    let s = album(2)
+    assert s.has_originals(s.books[0]) && !s.can_convert(s.books[0])
+    let ed = s.books[0].editions[0].clone()
+    ed.tracks[1].path = "/v1/playback/voice/2"
+    assert !s.downloadable(ed)
+    ed.tracks[1].path = "/v1/files/voice/2"
+    ed.tracks[0].sha256 = test_digest("other")
+    assert !s.downloadable(ed)
+    s.browser.scope = "private"
+    assert !s.has_originals(s.books[0])
+    s.browser.scope = ""
+    let .Some(a) = s.net.account.clone() else { assert false; return }
+    a.download = false
+    s.net.account = .Some(move a)
+    assert !s.has_originals(s.books[0])
+    s.open_originals()
+    assert s.net.originals.files.is_empty()
+}
+
+test "download opens from the book menu and navigation returns to the same action" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 920.0] {
+            let s = album(21)
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(width, 420.0)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            let menu = options_menu().child("Download")
+            assert scene.control(menu).is_some()
+            scene.input_with(mut s, .Focus { id: menu }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert scene.focused() == original_button(0) && s.book_page == .Summary
+            assert s.net.originals.files[0].name == "Station - 01.mp3"
+            for _ in 0..20 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, original_root(), original_root().child("pages").child("Next"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert scene.focused() == original_button(20)
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert scene.focused() == menu && s.net.originals.files.is_empty()
+            scene.close()
+        }
+    }
+}
+
+// Wait for the actual worker. A changed grant must also win after HTTP 200.
+priv fn finish_original(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..1000 {
+        if name == "cancel" {
+            if HTTPS.export_progress(s.download.handle) == 0 { std.time.sleep(std.time.millis(5)); continue }
+            s.update_client(.Original { event: .Back }, mut cmds)
+            break
+        }
+        if HTTPS.status(s.download.handle) == 0 { std.time.sleep(std.time.millis(5)); continue }
+        if name == "otheruser" {
+            let .Some(a) = s.net.account.clone() else { assert false; return }
+            a.userId = "another"
+            s.net.account = .Some(move a)
+        }
+        if name == "changededition" { s.books[0].editions[0].audienceRevision = .Some(9); s.net.advertised = true }
+        if name == "stale" { s.books[0].editions[0].generation = "different" }
+        if name == "intact" {
+            s.net.job = .Renew
+            s.poll_export(mut cmds)
+            assert s.download.handle != 0
+            s.net.job = .Idle
+        }
+        s.poll_export(mut cmds)
+        break
+    }
+}
+
+test "disposable HTTPS native copy verifies original content and authority before publication" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let idle = album(1)
+        idle.open_originals()
+        idle.start_original(0, "wrong.epub")
+        assert idle.download.handle == 0 && idle.net.originals.message.ends_with(".mp3.")
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        for name in ["intact", "boundary", "corrupt", "smaller", "otheruser", "changededition", "stale", "denied", "gone", "expired", "cancel"] {
+            let s = album(1)
+            let ed = catalog_edition(name, false, "")
+            ed.pair = .None
+            let size: u64 = if name == "boundary" { 524288 } else { 1048579 }
+            ed.tracks[0].bytes = size
+            ed.tracks[0].sha256 = track_digest(Vec.filled<u8>(size, 120))
+            ed.generation = test_digest(ed.tracks[0].sha256)
+            s.books = works(Catalog { items: [ed] })
+            s.net.origin = "https://localhost:$n"
+            s.open_originals()
+            assert s.original_bound(0)
+            let cmds = ui.Cmds.new<Msg>()
+            s.start_original(0, "$root/$name.mp3")
+            assert s.download.handle == 0
+            s.start_original(0, "$root/$name.epub")
+            assert s.download.handle != 0 && s.download.original
+            finish_original(mut s, name, mut cmds)
+            assert s.download.handle == 0
+            let q = s.net.originals
+            match name {
+                "cancel" => { assert q.files.len() == 1 && q.message.is_empty() }
+                "intact" | "boundary" => { assert q.message == "File saved." }
+                "denied" => { assert s.books.is_empty() && !s.net.catalog_ready && q.files.is_empty() }
+                "gone" => {
+                    assert s.net.check_media == name && s.net.catalog_ready && !s.original_ready(0)
+                    s.schedule()
+                    assert s.net.job == .CheckMedia
+                    let item = std.json.encode(s.books[0].editions[0])
+                    reply(mut s, 200, item)
+                    assert s.net.catalog_ready && s.net.originals.message.starts_with("Couldn’t find")
+                    s.net.check_media = name.clone()
+                    s.schedule()
+                    reply(mut s, 404)
+                    assert s.books.is_empty() && !s.net.catalog_ready && s.net.originals.files.is_empty()
+                }
+                "changededition" | "otheruser" | "stale" => { assert q.files.is_empty() }
+                "expired" => {
+                    assert s.net.renew_download && !s.original_ready(0)
+                    s.schedule()
+                    assert s.net.job == .Renew && s.net.retry == .NoResume && !s.original_ready(0)
+                }
+                _ => { assert q.message.starts_with("Couldn’t finish saving") }
+            }
+        }
+    }
+}
+
+test "original downloads keep transport active without offering unavailable player navigation" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = album(1)
+        s.net.request = 1
+        s.books[0].duration = 60 * RATE
+        s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: s.books[0].editions[0].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        s.player.playing = true
+        s.open_originals()
+        s.books[0].editions[0].metadataRevision += 1
+        s.books[0].editions[0].pairRevision += 1
+        assert s.original_bound(0)
+        let scene = ui.Scene.new<Msg>(320.0, 406.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = ui.key("window").child("page").child("mini-player")
+        assert scene.control(root.child("toggle")).is_some()
+        assert scene.control(root.child("return")).is_none() && scene.control(root.child("Close player")).is_none()
+        scene.input_with(mut s, .Focus { id: root.child("toggle") }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert !s.player.playing && s.original_bound(0)
+        scene.close()
+    }
+}
+
+test "original file verification stays on the selected track and a concurrent refresh rotates only once" {
+    let s = album(2)
+    s.open_originals()
+    assert s.original_ready(1)
+    s.net.check_media = "voice"
+    assert !s.original_ready(0) && s.net.originals.selected == 1
+    s.net.check_media = ""
+    s.net.renew_download = true
+    s.net.job = .Renew
+    s.net.retry = .NoResume
+    reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"accessToken\":\"second\",\"refreshToken\":\"rotated\"}")
+    assert s.net.tokens.accessToken == "second" && !s.net.renew_download
+    s.schedule()
+    assert s.net.job != .Renew && s.original_ready(0)
+}

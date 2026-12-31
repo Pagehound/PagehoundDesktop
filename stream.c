@@ -7,6 +7,9 @@
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavutil/opt.h>
+#include <libavutil/mem.h>
+#include <libavutil/sha.h>
+#include <stdio.h>
 #include <math.h>
 #include <string.h>
 
@@ -15,6 +18,77 @@
 #else
 #define API __attribute__((visibility("default")))
 #endif
+// libavutil is private to this library. Keep only two SHA contexts on
+// the transfer worker, regardless of the size of the original recording.
+typedef struct {
+    struct AVSHA *track, *block;
+    size_t used;
+} TrackDigest;
+
+API void ph_digest_free(void *handle) {
+    TrackDigest *d = handle;
+    if (!d) return;
+    av_free(d->track);
+    av_free(d->block);
+    av_free(d);
+}
+
+API void *ph_digest_start(uint64_t length) {
+    TrackDigest *d = av_mallocz(sizeof *d);
+    if (!d) return NULL;
+    d->track = av_sha_alloc();
+    d->block = av_sha_alloc();
+    if (!d->track || !d->block || av_sha_init(d->track, 256) || av_sha_init(d->block, 256)) {
+        ph_digest_free(d);
+        return NULL;
+    }
+    char prefix[32];
+    int n = snprintf(prefix, sizeof prefix, "%llu:", (unsigned long long)length);
+    av_sha_update(d->track, (uint8_t *)prefix, n);
+    return d;
+}
+
+static void digest_hex(struct AVSHA *ctx, uint8_t out[64]) {
+    static const char hex[] = "0123456789abcdef";
+    uint8_t bytes[32];
+    av_sha_final(ctx, bytes);
+    for (size_t i=0; i<32; ++i) {
+        out[2*i] = hex[bytes[i] >> 4];
+        out[2*i+1] = hex[bytes[i] & 15];
+    }
+}
+
+static void finish_block(TrackDigest *d) {
+    uint8_t hex[64];
+    digest_hex(d->block, hex);
+    av_sha_update(d->track, hex, sizeof hex);
+    av_sha_init(d->block, 256);
+    d->used = 0;
+}
+
+// Same scanner format as track_digest in epub.blood. Network buffers
+// can straddle a 512 KiB boundary or end exactly on one.
+API void ph_digest_update(void *handle, const uint8_t *bytes, size_t n) {
+    TrackDigest *d = handle;
+    const size_t block = 512 * 1024;
+    while (n) {
+        size_t take = n < block-d->used ? n : block-d->used;
+        av_sha_update(d->block, bytes, take);
+        d->used += take;
+        bytes += take;
+        n -= take;
+        if (d->used == block) finish_block(d);
+    }
+}
+
+API int ph_digest_finish(void *handle, const char *expected) {
+    TrackDigest *d = handle;
+    uint8_t hex[64];
+    if (d->used) finish_block(d);
+    digest_hex(d->track, hex);
+    return !memcmp(hex, expected, sizeof hex);
+}
+
 static const char *const formats[] = {"mp3", "mov", "ogg", "flac", "wav", "aac"};
 // Only exact packet offsets and timestamps leave the worker. The Blood
 // owner keeps at most one track in memory, never compressed audio or URLs.

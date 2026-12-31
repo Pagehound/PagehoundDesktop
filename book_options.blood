@@ -65,6 +65,9 @@ fn book_options(mut v: ui.View<Msg>, s: State, t: Palette) {
             (a.analyze || b.private_count() == 0 || b.editions[j].analysis.is_some()) {
             options.push(("Read Along analysis", .Narration, .Show { panel: .Analysis }))
         }
+        if s.has_originals(b) {
+            options.push(("Download", .Download, .Original { event: .Open }))
+        }
         if s.can_convert(b) {
             options.push(("Convert audio", .Headphones, .Convert { event: .Open { item: b.audio.clone() } }))
         }

@@ -7,6 +7,8 @@ struct Download {
     output: str = ""
     format: str = ""
     percent: u64 = 0
+    original: bool = false
+    token: str = ""
 }
 
 fn copy_save_id(q: Conversion) -> ui.Id {
@@ -16,7 +18,7 @@ fn copy_save_id(q: Conversion) -> ui.Id {
     root.child("actions").child("Save as…")
 }
 
-fn copy_filename(title: str, format: str) -> str {
+fn file_stem(title: str, fallback: str) -> str {
     let stem = ""
     for ch in title.chars() {
         if stem.len() >= 132 { break }
@@ -26,13 +28,18 @@ fn copy_filename(title: str, format: str) -> str {
         } else if ch != '.' || !stem.is_empty() { std.text.push_char(mut stem, ch) }
     }
     stem = stem.trim()
-    if stem.is_empty() || stem.starts_with(".") { stem = "Audiobook" }
+    if stem.is_empty() || stem.starts_with(".") { stem = fallback.clone() }
     let base = std.text.upper(std.text.split(stem, ".")[0].trim())
     let reserved: Vec<str> = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
     if reserved.contains(base) ||
         ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4) {
         stem = "_$stem"
     }
+    move stem
+}
+
+fn copy_filename(title: str, format: str) -> str {
+    let stem = file_stem(title, "Audiobook")
     if format == "m4b" { "$stem.m4b" } else { "$stem - ${std.text.upper(format)}.zip" }
 }
 
@@ -72,6 +79,14 @@ fn State.choose_copy(mut s: State, section: u64, output: str, mut cmds: ui.Cmds<
     if s.net.conversion.page != .Options || !s.ready_copy(section, output) || s.download.handle != 0 { return }
     let q = s.net.conversion
     let name = copy_filename(q.sections[0].title, q.sections[section].format)
+    let .Some(path) = s.save_dialog(name) else { return }
+    if path.is_empty() { s.net.conversion.message = "Couldn’t open the save dialog." }
+    else { s.start_export(section, output, path) }
+    let root = ui.key("window").child("page").child("conversion")
+    s.form_target(if s.download.handle != 0 { root.child("Cancel") } else { root.child("top").child("Back") }, mut cmds)
+}
+
+fn State.save_dialog(mut s: State, name: str) -> Option<str> needs { HTTPS, Media, std.sys.Fs } {
     let data = Vec.filled<u8>(131072, 0)
     // Native save sheets run a modal loop. Do not starve the decoder while
     // the user chooses a destination or let the narration lose its place.
@@ -79,13 +94,10 @@ fn State.choose_copy(mut s: State, section: u64, output: str, mut cmds: ui.Cmds<
     if resume { s.finish_stream(.Retain) }
     let n = HTTPS.save_as(std.bytes.of_str(name), mut data)
     if resume && s.mini.is_some() { s.play_stream() }
-    if n == 0 { return }
+    if n == 0 { return .None }
     if n > 1 && n.to_u64() <= data.len() && data[n.to_u64()-1] == 0 &&
-        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) {
-        s.start_export(section, output, path)
-    } else { s.net.conversion.message = "Couldn’t open the save dialog." }
-    let root = ui.key("window").child("page").child("conversion")
-    s.form_target(if s.download.handle != 0 { root.child("Cancel") } else { root.child("top").child("Back") }, mut cmds)
+        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) { return .Some(move path) }
+    .Some("")
 }
 
 fn State.cancel_download(mut s: State) needs { HTTPS } {
@@ -97,7 +109,18 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media,
     let handle = s.download.handle
     if handle == 0 { return }
     let q = s.net.conversion
-    if q.page != .Exporting || !s.ready_copy(q.section, s.download.output) || q.sections[q.section].format != s.download.format {
+    let original = s.download.original
+    if original {
+        if !s.original_bound(s.net.originals.selected) {
+            s.cancel_download()
+            s.net.originals = Originals {}
+            if s.current is .Some(i) && s.visible_book(i) && s.panel == .Details {
+                s.net.read_error = "This edition changed. Open Download again to check the files."
+                s.form_target(s.detail_controls_id(i).child("modes").child("more"), mut cmds)
+            }
+            return
+        }
+    } else if q.page != .Exporting || !s.ready_copy(q.section, s.download.output) || q.sections[q.section].format != s.download.format {
         s.cancel_download()
         if s.net.conversion.page == .Exporting { s.net.conversion.reload("") }
         return
@@ -110,12 +133,13 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media,
     // A successful worker owns a private file until this final decision.
     if code == 200 && (s.net.job == .Renew || s.net.loading() || s.net.reload) { return }
     let result = if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
+    let expired = original && code == 401 && s.download.token == s.net.tokens.accessToken
     s.cancel_download()
     if code == 403 || code == 426 {
         // An item lookup can still succeed after download permission is lost.
         // A renewal may already have rotated the token. Keep its reply,
         // but never retry an operation from before the grant change.
-        let rotating = code == 403 && s.net.job == .Renew && s.net.request != 0
+        let rotating = code != 426 && s.net.job == .Renew && s.net.request != 0
         if code == 426 && s.mini.is_some() {
             s.finish_stream()
             if s.net.progress.dirty { s.prepare_places() }
@@ -134,28 +158,47 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media,
         }
         return
     }
+    if original {
+        if expired && s.net.job != .Renew { s.net.renew_download = true }
+        if (code == 404 || code == 410) && s.net.check_media.is_empty() {
+            // A missing mounted file does not by itself revoke the item.
+            // Recheck access without clearing the reader or mini-player.
+            s.net.check_media = s.net.originals.files[s.net.originals.selected].edition.item.clone()
+            s.net.originals.message = "Checking access to this book…"
+        } else {
+            s.net.originals.message = if code == 401 { "Session expired. Try the download again." }
+                else { save_result(code, result, "File saved.") }
+        }
+        s.form_target(original_button(s.net.originals.selected), mut cmds)
+        return
+    }
     if code == 401 || code == 404 || code == 410 {
         s.net.conversion.reload("Couldn’t save this copy. Checking available copies.")
         if code != 401 { s.net.conversion.page = .Verify; return }
     } else {
         s.net.conversion.page = .Options
-        s.net.conversion.message = if result == 1 { "Copy saved." }
-            else if code == -6 { "This folder can’t save copies safely. Choose another folder." }
-            else if result == -1 { "That file already exists. Choose another name." }
-            else { "Couldn’t finish saving. Check the connection and free space." }
+        s.net.conversion.message = save_result(code, result, "Copy saved.")
     }
     s.form_target(ui.key("window").child("page").child("conversion").child("top").child("Back"), mut cmds)
 }
 
+fn save_result(code: i32, result: i32, success: str) -> str {
+    if result == 1 { success.clone() }
+    else if code == -6 { "This folder can’t save copies safely. Choose another folder." }
+    else if result == -1 { "That file already exists. Choose another name." }
+    else { "Couldn’t finish saving. Check the connection and free space." }
+}
+
 fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let title = s.net.conversion.sections[0].title
+    let title = if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
+        else { s.net.conversion.sections[0].title.clone() }
     v.text_box("name", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
     let progress = s.download.percent
-    account_text(mut v, t, "saving", "Saving copy · $progress%")
+    account_text(mut v, t, "saving", "Saving · $progress%")
     v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>
         v.rect("done", ui.Box { w: .Fixed { pt: width * progress.to_f32() / 100.0 }, h: .Fill,
             style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.5 }) })
     }
     v.decorative()
-    action(mut v, t, "Cancel", .Convert { event: .Back })
+    action(mut v, t, "Cancel", if s.download.original { .Original { event: .Back } } else { .Convert { event: .Back } })
 }

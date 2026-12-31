@@ -134,6 +134,9 @@ bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certific
 python3 - "$dir" <<'VERIFY'
 import json, pathlib, subprocess, sys, zipfile
 root = pathlib.Path(sys.argv[1])
+for original, saved in [("match/mail.epub", "m4b/1.epub"), ("match/night.mp3", "m4b/1.mp3"),
+                        ("vbr/1.mp3", "opus/1.mp3"), ("vbr/2.mp3", "opus/2.mp3")]:
+    assert (root / saved).read_bytes() == (root / original).read_bytes()
 audio = subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", root / "m4b/copy.m4b"])
 assert any(s["codec_type"] == "audio" for s in json.loads(audio)["streams"])
 for kind in ("mp3", "opus"):

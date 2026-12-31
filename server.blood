@@ -4,6 +4,7 @@ extern service HTTPS {
     fn vault_start(operation: i32, data: [u8]) -> i32 = "ph_vault_start"
     fn vault_finish(mut out: [u8]) -> i32 = "ph_vault_finish"
     fn save_as(name: [u8], mut out: [u8]) -> i32 = "ph_save_as"
+    fn original(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64) -> u64 = "ph_original"
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
     fn export_progress(handle: u64) -> i32 = "ph_export_progress"
     fn publish(handle: u64) -> i32 = "ph_publish"
@@ -142,6 +143,14 @@ fn State.request_for(s: State) -> Option<Request> {
 
 fn State.schedule(mut s: State, artwork: bool = true) {
     if s.net.job != .Idle || !s.online() { return }
+    if s.net.renew_download {
+        s.net.renew_download = false
+        if s.net.can_renew() {
+            s.net.job = .Renew
+            s.net.retry = .NoResume
+            return
+        }
+    }
     if s.stream.renew && s.stream.token == s.net.tokens.accessToken {
         s.net.job = .Renew
         s.net.retry = .NoResume
@@ -296,6 +305,9 @@ fn State.authenticated(mut s: State, data: str) {
     let .Ok(tokens) = try std.json.decode<Tokens>(data) else { s.disconnect(invalid); return }
     if s.net.server != .Some(id) || account.userId.is_empty() || account.username.is_empty() ||
         !valid_token(tokens.accessToken) || !valid_token(tokens.refreshToken) { s.disconnect(invalid); return }
+    // A simultaneous play or account refresh has already handled a
+    // download's expired token. Do not rotate the new login twice.
+    s.net.renew_download = false
     // During sign-out the only permitted use of the rotated access token
     // is revocation. No catalog grants or upload options should be installed.
     if s.net.retry == .Logout {
@@ -556,7 +568,9 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         let item = std.mem.take(mut s.net.check_media)
         if code == 200 && (try std.json.decode<Edition>(bytes.to_str() ?? "")) is .Ok(ed) &&
             ed.id == item && s.same_audience(bytes.to_str() ?? "") {
-            s.net.read_error = "The server can’t open this file. Check that the library is mounted."
+            if !s.net.originals.files.is_empty() {
+                s.net.originals.message = "Couldn’t find this file on the server."
+            } else { s.net.read_error = "The server can’t open this file. Check that the library is mounted." }
         } else {
             s.clear_remote(code == 401 || code == 403 || code == 404 || code == 200)
             s.settings = .Appearance
