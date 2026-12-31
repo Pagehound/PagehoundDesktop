@@ -1,0 +1,61 @@
+"""Build both editions from original prose, measuring the actual paragraph boundaries."""
+from html import escape
+from pathlib import Path
+from subprocess import run
+from zipfile import ZipFile
+import json
+import sys
+
+
+passage = """A little before sunrise the mail train stopped beside the river. A woman in a yellow coat stepped down from the last carriage. She carried a wooden box under one arm and a folded newspaper under the other.
+
+The station master stood beside the open door of his office. He had just made a pot of coffee and put two clean cups on the table. He invited her to sit by the fire while he looked for the key.
+
+Inside the box were seven letters from a distant island. Each envelope had a picture of a blue whale on the front. None of the letters had a street address or even the name of a town.
+
+What they did have was a simple drawing of a house. The first showed a green roof with a broken chimney. Beside it grew an old apple tree with a swing hanging from the lowest branch.
+
+The woman knew exactly where to start looking. She took the narrow road past the church and followed the stone wall up the hill. At the corner she could hear children playing in a garden.
+
+A small boy ran out to meet her at the gate. When he saw the picture he called for his mother. She came to the window with flour on her hands and a smile on her face.
+
+By the time the bread was ready the whole family had gathered around the kitchen table. Their father read the message aloud twice. After a long winter at sea their oldest daughter was coming home.
+
+Further down the valley a silver bell rang in the market square. The shops were opening for the morning and a farmer was selling fresh fruit from the back of his truck.
+
+During lunch she spread the remaining envelopes across a park bench. A passing dog stopped to inspect the paper and left a muddy mark on the corner of a drawing of a windmill.
+
+Just before dark she delivered the final letter to a fisherman at the edge of the lake. On her way back to the station she noticed a bright light in every house along the shore."""
+
+
+def generate(folder):
+    rows = passage.split("\n\n")
+    body = "".join(f"<p>{escape(row)}</p>" for row in rows)
+    with ZipFile("fixtures/mail.epub") as source, ZipFile(folder / "mail.epub", "w") as book:
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == "chapter.xhtml":
+                data = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Night Mail</title></head>'
+                        f'<body>{body}</body></html>').encode()
+            book.writestr(entry, data)
+
+    audio = bytearray()
+    starts = []
+    base = ["ffmpeg", "-nostdin", "-v", "error"]
+    for row in rows:
+        starts.append(len(audio) // 32)  # 16 kHz, mono, 16-bit PCM
+        (folder / "line.txt").write_text(row)
+        clip = run(base + ["-f", "lavfi", "-i", "flite=textfile=line.txt:voice=rms", "-af", "atempo=0.9",
+                           "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
+                   cwd=folder, check=True, capture_output=True)
+        audio.extend(clip.stdout)
+        audio.extend(bytes(400 * 32))
+    (folder / "line.txt").unlink()
+    run(base + ["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "-", "-ar", "44100", "-ac", "2",
+                "-b:a", "128k", "-metadata", "title=Night Mail", "-metadata", "artist=Ellis North",
+                folder / "night.mp3"], input=audio, check=True)
+    print(json.dumps(starts))
+
+
+if __name__ == "__main__":
+    generate(Path(sys.argv[1]))

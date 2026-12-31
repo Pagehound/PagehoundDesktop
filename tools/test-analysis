@@ -1,0 +1,60 @@
+#!/bin/sh
+# Verify real CPU speech alignment on synthetic media. This suite never seeds timings.
+set -eu
+cd "$(dirname "$0")/.."
+server=$(realpath "$1")
+models=$(realpath "$2")
+test -x "$server"
+umask 077
+dir=$(mktemp -d "$PWD/.blood/speech.XXXXXXXX")
+trap 'rm -rf -- "$dir"' EXIT
+mkdir "$dir/reader" "$dir/manager" "$dir/match"
+python3 tools/speech-fixture "$dir/match" >"$dir/starts.json"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext subjectAltName=DNS:localhost -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+
+# Isolate both the server and client from external networks, including model downloads.
+bwrap --unshare-net --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- sh -eu -s "$server" "$models" "$dir" <<'ISOLATED'
+server=$1
+models=$2
+dir=$3
+export PAGEHOUND_OFFLINE=1 XDG_DATA_HOME="$dir/storage" SDL_AUDIODRIVER=dummy
+unset PAGEHOUND_MODEL PAGEHOUND_TEST_CLIENTS PAGEHOUND_TEST_PORT
+pagehound() { LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" "$@"; }
+pagehound init
+mkdir -p "$dir/state/models/zipformer-en-20m"
+cp "$models/zipformer-en-20m/"*.onnx "$models/zipformer-en-20m/tokens.txt" "$dir/state/models/zipformer-en-20m/"
+cp "$models/ggml-base.bin" "$dir/state/models/"
+pagehound library-add Match "$dir/match"
+for name in reader manager; do
+    printf '%s\n' sample-local-127 | pagehound user-add "$name" --library Match --download
+done
+pagehound promote-admin manager
+pagehound scan
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
+    --cert "$dir/cert.pem" --key "$dir/key.pem" >"$dir/server.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+curl -fs --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --cacert "$dir/cert.pem" \
+    "https://localhost:$port/v1/info" >/dev/null
+kill -0 "$pid"
+export BLOOD_NO_VERDICT_CACHE=1 PAGEHOUND_SPEECH_ROOT="$dir" PAGEHOUND_SPEECH_PORT="$port"
+tools/blood-linux test -k 'disposable Pagehound speech' --timeout 300 || {
+    python3 - "$dir/state/library.sqlite" <<'REPORT'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    print("Voice windows", db.execute("SELECT ms,voice,first_word,last_word FROM windows ORDER BY ms").fetchall())
+    print("Cues", db.execute("SELECT count(*) FROM cues").fetchone()[0])
+    for row in db.execute("SELECT kind, state, progress, note FROM work"):
+        print(row)
+REPORT
+    tail -10 "$dir/server.log"
+    exit 1
+}
+test -s "$dir/verified"
+cat "$dir/verified"
+ISOLATED

@@ -40,6 +40,16 @@ Automatic sign-in uses macOS Keychain, Windows Credential Manager or an unlocked
 
 On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. Run [tools/test-network](../tools/test-network) for artwork, audio, session renewal and error responses. The network test also uses FFmpeg to generate silent audio. Both use Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
 
+### Test speech alignment on Linux
+
+[tools/test-analysis](../tools/test-analysis) takes a Pagehound server built with the speech feature and a read-only source directory containing the server’s approved CPU models (`zipformer-en-20m/` and `ggml-base.bin`). It also needs FFmpeg with the Flite filter, Python 3, OpenSSL, curl and bubblewrap with network namespaces.
+
+```sh
+tools/test-analysis /path/to/pagehound-server /path/to/models
+```
+
+The test builds a short EPUB and MP3 from the same passage. The server and two Desktop clients run on isolated loopback with a temporary certificate and fresh accounts. No timing map is supplied. The test checks approval, analysis and silent playback, then removes its working directory.
+
 ## Linux
 
 Use a Vulkan-capable desktop. The native upload chooser uses GTK 3. On Ubuntu 24.04 or Linux Mint 22, install the build tools, desktop headers and audio runtime.

@@ -1,0 +1,119 @@
+namespace pagehound_desktop
+
+// No seed map. Use the two actual clients to request, approve and monitor
+// analysis. The approver may lose visibility once the request leaves the queue.
+priv fn speech_request(mut s: State, mut admin: State) -> bool
+    needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.net.account is .Some(reader) && !reader.analyze && reader.download
+    assert admin.net.account is .Some(manager) && manager.analyze
+    assert s.books.len() == 1 && s.books[0].editions.len() == 2 && s.books[0].catalog_timing().is_empty()
+    assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+    assert s.account_event(.MoreOptions, mut c)
+    exchange(mut s)
+    assert s.account_event(.Show { panel: .Analysis }, mut c)
+    exchange(mut s)
+    let .Some((i, j)) = s.books[0].analysis_pair() else { return false }
+    assert s.books[0].editions[i].analysis.is_none() && s.books[0].editions[j].analysis.is_none()
+    assert s.account_event(.ManageJob { action: "start", job: "", base: 0 }, mut c)
+    exchange(mut s)
+    let .Some(request) = s.books[0].editions[i].analysis.clone() else { return false }
+    assert request.state == "requested" && !request.id.is_empty() && s.net.work.free()
+
+    assert admin.account_event(.Settings { screen: .Jobs }, mut c)
+    exchange(mut admin)
+    assert admin.settings == .Jobs && admin.net.work.rows.len() == 1
+    let row = admin.net.work.rows[0].clone()
+    assert row.state == "requested" && row.id == request.id && row.item == s.books[0].audio
+    assert admin.account_event(.OpenJob { id: row.id.clone() }, mut c)
+    exchange(mut admin)
+    assert admin.panel == .Analysis && admin.books[0].audio == s.books[0].audio
+    let .Some((n, _)) = admin.books[0].analysis_pair() else { return false }
+    let .Some(job) = admin.books[0].editions[n].analysis.clone() else { return false }
+    assert job.id == request.id && job.state == "requested"
+    assert admin.account_event(.ManageJob { action: "approve", job: job.id.clone(), base: job.revision }, mut c)
+    exchange(mut admin)
+    assert admin.net.work.free()
+    assert admin.panel == .Details && admin.net.notice == "Analysis request approved."
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 210000000000 {
+        assert s.account_event(.RefreshJobs, mut c)
+        exchange(mut s)
+        // A transition between the edition reads can require one more refresh.
+        if s.net.work.verified == s.books[0].audio {
+            let .Some(current) = s.books[0].editions[i].analysis else { return false }
+            assert current.id == request.id
+            if current.state == "complete" { return !s.books[0].catalog_timing().is_empty() }
+            assert running_job(current.state)
+        }
+        std.time.sleep(std.time.millis(1000))
+    }
+    false
+}
+
+test "disposable Pagehound speech approval creates playable Read Along timings" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let offline = State { books: [] }
+        let cmds = ui.Cmds.new<Msg>()
+        assert !offline.account_event(.RefreshJobs, mut cmds)
+        assert offline.net.job == .Idle
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_SPEECH_ROOT") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_SPEECH_PORT") else { assert false; return }
+        let number = std.num.parse_u64(port)?
+        assert number >= 1024 && number <= 65535 && !root.is_empty() && Media.available() != 0
+        let starts = std.json.decode<Vec<u64>>(std.sys.Fs.read_text("$root/starts.json")?)?
+        assert starts.len() == 10
+        let url = "https://localhost:$number"
+        let s = State { books: [], settings: .Account, login: LoginStore { home: "$root/reader/" } }
+        s.net.origin = url.clone()
+        login_client(mut s, "reader")
+        let admin = State { books: [], settings: .Account, login: LoginStore { home: "$root/manager/" } }
+        admin.net.origin = url.clone()
+        login_client(mut admin, "manager")
+        assert speech_request(mut s, mut admin)
+        let id = s.books[0].catalog_timing()
+        let c = ui.Cmds.new<Msg>()
+        assert s.account_event(.Shelf, mut c)
+        s.net.reload = true
+        exchange(mut s)
+        assert s.books[0].catalog_timing() == id
+        s.decoder = true
+        s.stream.silent = true
+        s.folds = word_table(std.sys.Fs.read_text("assets/word-fold.json")?)
+        assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.books[0].map_key() == id
+        assert s.account_event(.ReadBook, mut c)
+        exchange(mut s)
+        assert s.mode == .Read && s.panel == .None && s.books[0].text.len() == starts.len()
+        assert s.account_event(.ReadAt { paragraph: 1 }, mut c)
+        exchange(mut s)
+        assert s.account_event(.Select { mode: .Along }, mut c)
+        exchange(mut s)
+        assert s.net.read_error == ""
+        assert s.books[0].timing.id == id && !id.is_empty()
+        if s.net.handoff.choice == .Some(Mode.Along) {
+            assert s.account_event(.StartAt { source: .Read }, mut c)
+            exchange(mut s)
+        }
+        assert s.panel == .None && s.mode == .Along && s.books[0].narrated == 1
+        let worst = 0u64
+        for row in [7u64, 2, 5] {
+            let .Some(point) = s.books[0].timing.start(row) else { assert false; return }
+            let delta = std.num.max(point.ms, starts[row]) - std.num.min(point.ms, starts[row])
+            worst = std.num.max(worst, delta)
+            assert delta < 3000
+            let target = (starts[row] + 4000) * (RATE / 1000)
+            assert s.stream_event(.Seek { frame: target }, mut c)
+            exchange(mut s)
+            assert s.books[0].timing.at(target) == .Some(row) && s.books[0].narrated == row
+            assert s.stream_event(.Play, mut c)
+            advance_stream(mut s, target + RATE)
+            assert s.player.playing && s.books[0].narrated == row && s.books[0].frame < target + 3 * RATE
+            assert s.stream_event(.Play, mut c)
+            exchange(mut s)
+        }
+        s.stop_stream()
+        let report = "Verified ${s.books[0].timing.points.len()} cues, three playback seeks and maximum sampled paragraph error of $worst ms.\n"
+        std.sys.Fs.write_atomic("$root/verified", std.bytes.of_str(report))?
+    }
+}
