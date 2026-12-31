@@ -3,6 +3,7 @@ namespace pagehound_desktop
 // Web's detailbody has a separate back row and a 71rem reading area.
 // Keep the controls with the byline until they need their own row.
 fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    document_keys(mut v, s)
     if s.book_page == .Information {
         let room = std.num.min<f32>(width, 860.0)
         v.scroll("information-${b.id()}", ui.Box { h: .Fill, pad: ui.Insets.xy((width - room) / 2.0, 20.0) }) { mut v =>

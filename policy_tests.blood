@@ -28,9 +28,10 @@ test "policy navigation stays pinned while reading and returns to either source 
                 assert scene.focused() == link
                 let .Some(link_rect) = scene.rect_of(link) else { assert false; return }
                 assert link_rect.x >= 0.0 && link_rect.x + link_rect.w <= 320.0
+                let usage = s.net.usage.latest
                 form_key(mut s, mut scene, mut shell, .PageDown)
                 let first = scene.scroll_of(scroll)
-                assert first > 0.0
+                assert first > 0.0 && s.net.usage.latest == usage
                 for k in [ui.KeyIn.PageDown, .PageDown] {
                     scene.input_with(mut s, .Key { key: k, mods: ui.Mods {} }, draw_book_window, test_reader_event)
                 }

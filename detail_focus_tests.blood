@@ -127,3 +127,341 @@ test "device removal stays focused while a system key pauses a different recordi
         scene.close()
     }
 }
+
+test "page keys read long book descriptions and publishing facts without activating hidden buttons" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for width in [320.0f32, 1040.0] {
+            let s = along_sample()
+            offline_input(mut s)
+            s.window_width = width
+            s.inspect_book(0, ui.Id.none())
+            let frame = s.books[0].frame
+            let page = ui.key("window").child("page")
+            let summary = page.child("details-${s.books[0].id()}")
+            let info = page.child("information-${s.books[0].id()}")
+            let synopsis = summary.child("body").child("description").child("synopsis")
+            let trigger = s.detail_controls_id(0).child("modes").child("more")
+            let star1 = s.detail_controls_id(0).child("stars").child("star-1")
+            // On a page too short to scroll, paging keys keep focus put, and
+            // same-turn PageDown + Tab/Shift+Tab step from that control.
+            let tall = ui.Scene.new<Msg>(width, 960.0)
+            let shell = ui.FakeShell {}
+            let star2 = s.detail_controls_id(0).child("stars").child("star-2")
+            s.form.target = star1
+            settle_form(mut s, mut tall, mut shell)
+            form_key(mut s, mut tall, mut shell, .PageDown)
+            assert tall.focused() == star1 && s.books[0].rating == 0
+            form_key(mut s, mut tall, mut shell, .End)
+            assert tall.focused() == star1
+            tall.input_with(mut s, .Key { key: .PageDown }, draw_book_window, test_reader_event)
+            tall.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut tall, mut shell)
+            assert tall.focused() == star2
+            tall.input_with(mut s, .Key { key: .PageDown }, draw_book_window, test_reader_event)
+            tall.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut tall, mut shell)
+            assert tall.focused() == star1
+            tall.close()
+
+            s.books[0].editions[0].description = std.text.repeat("The mail train left the last station at dusk. ", 160)
+            for n in 1..50 { s.books[0].editions[0].tags.push("Northern district $n") }
+            let scene = ui.Scene.new<Msg>(width, 360.0)
+            // Masthead focus outside the scroller stays pinned while paging,
+            // including same-turn PageDown + Tab to the next masthead button.
+            // Enter arriving between the scroll frame and the Tab frame must
+            // not pre-focus and activate Theme before Tab resolves to Style.
+            let theme_btn = page.child("masthead").child("Theme")
+            let style_btn = page.child("masthead").child("Style")
+            let usage_before = s.net.usage.latest
+            s.form.target = theme_btn
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .PageDown)
+            assert scene.scroll_of(summary) > 0.0 && scene.focused() == theme_btn && s.net.usage.latest > usage_before
+            form_key(mut s, mut scene, mut shell, .Home)
+            assert scene.scroll_of(summary) == 0.0 && scene.focused() == theme_btn
+            scene.input_with(mut s, .Key { key: .PageDown }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            let mid = s.form_move(mut scene)
+            let mid_pending = !s.form.target.is_none() || s.form.steps != 0
+            assert mid_pending && s.reveal_focus(mid, mid_pending).is_none() && scene.focused().is_none()
+            scene.invalidate()
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+            assert s.preview.is_none()
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.scroll_of(summary) > 0.0 && scene.focused() == style_btn && s.preview.is_none()
+            form_key(mut s, mut scene, mut shell, .Home)
+            assert scene.scroll_of(summary) == 0.0 && scene.focused() == style_btn
+
+            s.form.target = synopsis
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.expanded
+            form_key(mut s, mut scene, mut shell, .Home)
+            assert scene.scroll_of(summary) == 0.0
+
+            // Same-turn PageDown + Enter/Space cannot press an offscreen star.
+            s.form.target = star1
+            settle_form(mut s, mut scene, mut shell)
+            scene.input_with(mut s, .Key { key: .PageDown }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Space }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            let top = scene.scroll_of(summary)
+            assert top > 0.0 && s.books[0].rating == 0
+            if scene.focused().is_none() {
+                form_key(mut s, mut scene, mut shell, .Enter)
+                form_key(mut s, mut scene, mut shell, .Space)
+                assert s.books[0].rating == 0
+            }
+            form_key(mut s, mut scene, mut shell, .PageDown)
+            assert scene.scroll_of(summary) > top
+            form_key(mut s, mut scene, mut shell, .PageUp)
+            let back_top = scene.scroll_of(summary) - top
+            assert back_top > -0.01 && back_top < 0.01
+
+            // Resize while disarmed keeps the reader scrolled down without snapping back.
+            form_key(mut s, mut scene, mut shell, .End)
+            let .Some(summary_end) = scene.scroll_range_of(summary) else { assert false; return }
+            assert summary_end.most > 0.0 && scene.scroll_of(summary) == summary_end.most
+            let other: f32 = if width < 700.0 { 1040.0 } else { 320.0 }
+            scene.input_with(mut s, .Resize { width: other, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.scroll_of(summary) > 0.0 && scene.focused().is_none()
+            scene.input_with(mut s, .Resize { width, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.scroll_of(summary) > 0.0 && scene.focused().is_none()
+
+            // Tab and Shift+Tab after paging land on the first / last visible control in view.
+            form_key(mut s, mut scene, mut shell, .End)
+            let shown = visible_controls(scene, summary)
+            assert !shown.is_empty()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, summary, shown[0])
+            // Paging when the focused control stays in view keeps it focused.
+            form_key(mut s, mut scene, mut shell, .End)
+            assert scene.focused() == shown[0]
+            s.form.target = star1
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .End)
+            assert scene.focused().is_none()
+            let shown_back = visible_controls(scene, summary)
+            assert !shown_back.is_empty()
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            expect_in_view(scene, summary, shown_back[shown_back.len() - 1])
+
+            // Same-turn End + Tab lands on a visible control at the new scroll position.
+            s.form.target = star1
+            settle_form(mut s, mut scene, mut shell)
+            scene.input_with(mut s, .Key { key: .End }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.scroll_of(summary) > 0.0
+            expect_in_view(scene, summary, scene.focused())
+
+            // Same-turn End + Tab when a control stays in view after a real scroll steps from it.
+            let mild = ui.Scene.new<Msg>(width, 620.0)
+            let short_prose = s.books[0].editions[0].description.clone()
+            s.books[0].editions[0].description = std.text.repeat("The mail train left the last station at dusk. ", 10)
+            s.expanded = false
+            let synopsis_mild = summary.child("body").child("description").child("synopsis")
+            s.form.target = synopsis_mild
+            settle_form(mut s, mut mild, mut shell)
+            let .Some(mild_range) = mild.scroll_range_of(summary) else { assert false; return }
+            if width == 320.0 {
+                // At 320x620, scrolling to End moves by a real delta while leaving star1/synopsis in view.
+                let .Some(view_m) = mild.rect_of(summary) else { assert false; return }
+                let .Some(btn_m) = mild.rect_of(synopsis_mild) else { assert false; return }
+                let delta_m = mild_range.most - mild.scroll_of(summary)
+                assert delta_m > 0.0 && btn_m.y - delta_m >= view_m.y - 0.1 && btn_m.y - delta_m + btn_m.h <= view_m.y + view_m.h + 0.1
+                mild.input_with(mut s, .Key { key: .End }, draw_book_window, test_reader_event)
+                mild.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut mild, mut shell)
+                assert mild.focused() == trigger && mild.scroll_of(summary) > 0.0
+            }
+            mild.close()
+            s.books[0].editions[0].description = move short_prose
+            s.expanded = true
+
+            // Resize across the 736px breakpoint while disarmed in prose remaps the remembered star.
+            s.form.target = star1
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Home)
+            form_key(mut s, mut scene, mut shell, .PageDown)
+            form_key(mut s, mut scene, mut shell, .PageDown)
+            form_key(mut s, mut scene, mut shell, .PageDown)
+            assert scene.focused().is_none()
+            scene.input_with(mut s, .Resize { width: other, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert visible_controls(scene, summary).is_empty()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, summary, s.detail_controls_at(0, other).child("stars").child("star-2"))
+            scene.input_with(mut s, .Resize { width, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+
+            // Collapsing Less brings the shortened More button into view and keeps focus.
+            s.form.target = synopsis
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert !s.expanded
+            expect_in_view(scene, summary, synopsis)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.expanded
+
+            s.form.target = trigger
+            settle_form(mut s, mut scene, mut shell)
+            assert s.measure_more(scene, 0)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.book_page == .Options
+            let before = scene.scroll_of(summary)
+            form_key(mut s, mut scene, mut shell, .End)
+            assert scene.scroll_of(summary) == before && scene.focused() == options_menu().child("Book details")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.book_page == .Information
+            expect_in_view(scene, info, info.child("body").child("Back"))
+            assert scene.rect_of(info.child("body").child("panes").child("place").child("ready")).is_none()
+
+            // Same-turn End + Enter/Space cannot press the scrolled-away Back button.
+            scene.input_with(mut s, .Key { key: .End }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Space }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            let .Some(end) = scene.scroll_range_of(info) else { assert false; return }
+            assert end.most > 0.0 && scene.scroll_of(info) == end.most && s.book_page == .Information && scene.focused().is_none()
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.book_page == .Information
+
+            // With no button visible inside Information, Shift+Tab steps back from the
+            // remembered Back button to the masthead without moving the scroll, and
+            // Tab continues forward to the next control in Information.
+            assert visible_controls(scene, info).is_empty()
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            assert scene.scroll_of(info) == end.most && !scene.focused().is_none()
+            s.form.target = info.child("body").child("Back")
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .End)
+            assert visible_controls(scene, info).is_empty() && scene.focused().is_none()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, info, info.child("body").child("follow").child("policy").child(follow_label("ask")))
+
+            // Same-turn PageUp + Escape from Information must not leak scroll onto Summary.
+            let summary_before = scene.scroll_of(summary)
+            scene.input_with(mut s, .Key { key: .PageUp }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Escape }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.book_page == .Summary && s.expanded && scene.scroll_of(summary) == summary_before
+            expect_in_view(scene, summary, trigger)
+            assert s.books[0].frame == frame && s.net.progress.pending.is_none()
+            scene.close()
+        }
+    }
+}
+
+test "book page scrolling ignores overlays, preserves rating arrows, waveform seeking and background work" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = samples()?
+        offline_input(mut s)
+        s.window_width = 320.0
+        s.books[0].editions[0].description = std.text.repeat("The mail train left the last station at dusk. ", 90)
+        s.books[1].editions[0].description = std.text.repeat("A lantern burned beside the quay. ", 90)
+        s.inspect_book(0, ui.Id.none())
+        s.expanded = true
+        let scene = ui.Scene.new<Msg>(320.0, 360.0)
+        let shell = ui.FakeShell {}
+        let page = ui.key("window").child("page")
+        let summary0 = page.child("details-${s.books[0].id()}")
+
+        // Rating arrows move star focus without scrolling or applying a rating.
+        let star1 = s.detail_controls_id(0).child("stars").child("star-1")
+        s.form.target = star1
+        settle_form(mut s, mut scene, mut shell)
+        let before_arrows = scene.scroll_of(summary0)
+        form_key(mut s, mut scene, mut shell, .Down)
+        assert scene.scroll_of(summary0) == before_arrows && scene.focused() == s.detail_controls_id(0).child("stars").child("star-2") && s.books[0].rating == 0
+        form_key(mut s, mut scene, mut shell, .Up)
+        assert scene.scroll_of(summary0) == before_arrows && scene.focused() == star1
+
+        // Style picker modal blocks book scrolling.
+        s.form.target = page.child("masthead").child("Style")
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.preview.is_some()
+        let before_picker = scene.scroll_of(summary0)
+        form_key(mut s, mut scene, mut shell, .PageDown)
+        form_key(mut s, mut scene, mut shell, .End)
+        assert scene.scroll_of(summary0) == before_picker && s.preview.is_some()
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.preview.is_none()
+
+        // Device removal prompt blocks book scrolling.
+        s.local.removing = true
+        s.books[0].source = .Some(DeviceFile { path: "fixtures/mail.epub", bytes: 1, modified: 1 })
+        s.form.target = s.detail_controls_id(0).child("remove").child("Cancel")
+        settle_form(mut s, mut scene, mut shell)
+        let before_remove = scene.scroll_of(summary0)
+        form_key(mut s, mut scene, mut shell, .PageDown)
+        assert scene.scroll_of(summary0) == before_remove && scene.focused() == s.detail_controls_id(0).child("remove").child("Cancel")
+        s.local.removing = false
+        s.books[0].source = .None
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+
+        // Paging does not cancel an active automatic download or pending chapter load.
+        s.books[0].next_group = .Some(4)
+        s.download.automatic = .Some(AutoTarget { book: 0, kind: .Ebook,
+            version: s.books[0].editions[0].stamp(false), access: "acct" })
+        form_key(mut s, mut scene, mut shell, .PageDown)
+        assert scene.scroll_of(summary0) > 0.0 && s.books[0].next_group == .Some(4) && s.download.automatic.is_some()
+        s.books[0].next_group = .None
+        s.download.automatic = .None
+
+        // Tall related book tiles in a tight 320x300 window still take Tab/Shift+Tab
+        // after End (via viewport-intersection fallback) instead of snapping to the top.
+        let short_scene = ui.Scene.new<Msg>(320.0, 300.0)
+        s.form.target = star1
+        settle_form(mut s, mut short_scene, mut shell)
+        form_key(mut s, mut short_scene, mut shell, .End)
+        let .Some(short_end) = short_scene.scroll_range_of(summary0) else { assert false; return }
+        assert short_end.most > 0.0 && short_scene.scroll_of(summary0) == short_end.most && short_scene.focused().is_none()
+        let end_controls = visible_controls(short_scene, summary0)
+        assert !end_controls.is_empty()
+        form_key(mut s, mut short_scene, mut shell, .Tab)
+        assert short_scene.focused() == end_controls[0] && short_scene.scroll_of(summary0) > short_end.most / 2.0
+        // Pressing End on a tall tile covering the viewport (both with a small delta
+        // and again at delta == 0) keeps it focused instead of dropping focus.
+        form_key(mut s, mut short_scene, mut shell, .End)
+        assert short_scene.scroll_of(summary0) == short_end.most && short_scene.focused() == end_controls[0]
+        form_key(mut s, mut short_scene, mut shell, .End)
+        assert short_scene.scroll_of(summary0) == short_end.most && short_scene.focused() == end_controls[0]
+        s.form.target = star1
+        settle_form(mut s, mut short_scene, mut shell)
+        form_key(mut s, mut short_scene, mut shell, .End)
+        form_key(mut s, mut short_scene, mut shell, .Tab, true)
+        assert short_scene.focused() == end_controls[end_controls.len() - 1] && short_scene.scroll_of(summary0) > short_end.most / 2.0
+        short_scene.close()
+
+        // Same-turn PageDown + opening a related book does not leak scroll to the next book.
+        let next = s.recommendations[0].indices[0]
+        let summary_next = page.child("details-${s.books[next].id()}")
+        scene.input_with(mut s, .Key { key: .PageDown }, draw_book_window, test_reader_event)
+        let c = ui.Cmds.new<Msg>()
+        s.update_client(.Related { index: next, trigger: ui.key("related") }, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.current == .Some(next) && scene.scroll_of(summary_next) == 0.0
+
+        // Listen waveform Home and End still seek directly.
+        s.current = .Some(0)
+        s.panel = .None
+        s.mode = .Listen
+        s.books[0].frame = RATE * 20
+        let pos = listen_scroll().child("spread").child("recording").child("player").child("timeline").child("seek").child("position")
+        s.form.target = pos
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .End)
+        assert s.books[0].frame == s.books[0].frames()
+        form_key(mut s, mut scene, mut shell, .Home)
+        assert s.books[0].frame == 0
+        scene.close()
+    }
+}

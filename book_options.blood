@@ -60,6 +60,7 @@ fn State.change_book_page(mut s: State, target: BookPage, mut cmds: ui.Cmds<Msg>
             ui.key("window").child("page").child("information-${s.books[i].id()}").child("body").child("Back")
         }
     }
+    s.document = DocumentScroll {}
     s.book_page = target
     s.form_target(focus, mut cmds)
 }

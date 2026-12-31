@@ -183,12 +183,18 @@ test "a portal timeout retries once on startup and preserves a known preference"
 }
 
 priv fn settle_form(mut s: State, mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell) needs { Audio } {
-    for _ in 0..4 {
+    for _ in 0..5 {
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let scrolling = !s.document.steps.is_empty()
         let id = s.form_move(mut scene)
-        if id.is_none() && s.form.steps == 0 && s.form.target.is_none() { return }
+        let pending = !s.form.target.is_none() || s.form.steps != 0
+        if scrolling { scene.invalidate() }
+        if id.is_none() && !scrolling && !pending { return }
+        let focus = s.reveal_focus(id, pending)
+        if !focus.is_none() && focus != scene.focused() {
+            scene.input_with(mut s, .Focus { id: focus }, draw_book_window, change_look)
+        }
         if id.is_none() { scene.invalidate() }
-        else { scene.input_with(mut s, .Focus { id }, draw_book_window, change_look) }
     }
     assert false
 }

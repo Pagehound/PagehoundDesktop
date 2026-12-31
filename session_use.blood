@@ -84,7 +84,7 @@ fn State.focus_changed(mut s: State, focused: bool, now: i64) {
 fn deliberate(msg: Msg) -> bool {
     match msg {
         .Admin { .. } | .Themes { .. } | .ImportEpub { .. } | .Invite { .. } | .ReviewDownload { .. } | .Storage { .. } | .OfflineBook { .. } | .Address { .. } | .Username { .. } | .Password { .. } | .PollWork | .RestoreLogin | .ForgetLogin | .LocalLibrary | .AddBooks | .AddFolder | .FolderChoice { .. } | .RemoveLocal | .ConfirmRemove | .SignIn | .SignOut | .AskSignOut | .CancelSignOut | .StopRestore | .RetryLibrary | .LoginNext { .. } | .Poll |
-            .RefreshAccount | .FocusControl { .. } | .ScrollPolicy { .. } | .FormTab { .. } | .RadioKey { .. } | .RefreshLook | .ClearNotice { .. } | .Tick | .MediaKeys | .Quit => false
+            .RefreshAccount | .FocusControl { .. } | .ScrollDocument { .. } | .FormTab { .. } | .RadioKey { .. } | .RefreshLook | .ClearNotice { .. } | .Tick | .MediaKeys | .Quit => false
         .SwitchDefault { .. } | .HighlightDefault | .FinishDefault | .SaveDefaults | .ReviewDefaults { .. } |
             .RecheckSettings | .LeaveDefaults { .. } | .AskRevoke | .CancelRevoke | .RevokeOthers { .. } |
             .ReturnAudio | .CloseAudio | .Upload | .PickFiles | .ChangeDestination | .ExpandTracks | .Destination { .. } | .UploadTitle { .. } |

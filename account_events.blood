@@ -485,6 +485,12 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         s.device.refresh(s.style_mode(), s.zones)
         return
     }
+    if msg is .ScrollDocument { id, step } {
+        if s.queue_scroll(id, step, mut cmds) && s.online() && s.settings != .Privacy {
+            s.net.usage.input(wall_ms(), false)
+        }
+        return
+    }
     // A confirmation queued before Cancel or a screen change is obsolete.
     // Login cancellation and clean sign-out via AskSignOut stay independent.
     if msg is .SignOut && s.online() && (!s.net.confirm_logout || s.account_prompt().is_none()) { return }
@@ -527,13 +533,6 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         msg = .Seek { frame }
     }
     if msg is .OpenPolicy && !s.accept_policy_link(std.sys.Clock.now() / 1000000) { return }
-    if msg is .ScrollPolicy { step } {
-        if s.settings == .Privacy && s.current.is_none() {
-            if step == .Start || step == .End { s.policy_steps.clear() }
-            s.policy_steps.push(step)
-        }
-        return
-    }
     if msg is .FormTab || msg is .RadioKey {
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action

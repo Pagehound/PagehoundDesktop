@@ -107,16 +107,14 @@ priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) 
 
 fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let places = saved_places(b, s.online())
-    let paired = !s.online() && b.supports(.Along)
     let in_player = s.mini.is_some() && s.current == s.audio_index() && b.ebook.is_empty()
-    let status = paired || (!places.is_empty() && !in_player)
+    let status = !places.is_empty() && !in_player
     let gap = width * 0.09
     let split = status && width >= 736.0
     let section = if split { v.open_row("panes", ui.Box { gap }) } else { v.open_col("panes", ui.Box { gap: 24.0 }) }
     if status {
         v.col("place", ui.Box { gap: 16.0 }) { mut v =>
-            heading(mut v, t, if paired { "Read Along" } else { "Your place" })
-            if paired { v.text("ready", "Ready", v.style(type_style(t.ink, 18.0))) }
+            heading(mut v, t, "Your place")
             for i in 0..places.len() { account_text(mut v, t, "location-$i", places[i]) }
         }
     }

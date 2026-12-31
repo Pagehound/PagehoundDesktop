@@ -158,7 +158,7 @@ enum Msg {
     Marker
     Settings { screen: Settings }
     OpenPolicy
-    ScrollPolicy { step: PolicyStep }
+    ScrollDocument { id: ui.Id, step: DocumentStep }
     Pick { kind: Picker, trigger: ui.Id }
     Split
     ChooseTheme { id: str, dark: bool }
@@ -188,7 +188,7 @@ struct State {
     local: DeviceShelf = DeviceShelf {}
     local_files: Vec<u64> = []
     from_login: bool = false
-    policy_steps: Vec<PolicyStep> = []
+    document: DocumentScroll = DocumentScroll {}
     last_policy_link: Option<u64> = .None
     net: Connection = Connection {}
     cover_fetch: ArtTransfer = ArtTransfer {}
@@ -368,8 +368,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
             s.cancel_edit()
             s.from_login = s.settings == .Account && screen == .Privacy
             s.settings = screen
-            s.policy_steps.clear()
-            if screen == .Privacy { s.policy_steps.push(.Start) }
+            s.document = DocumentScroll {}
+            if screen == .Privacy { s.document = DocumentScroll { owner: policy_root().child("document"), steps: [.Start] } }
             s.link_failed = false
         }
         .OpenPolicy => {
@@ -383,8 +383,12 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .Save => s.save_edit()
         .Cancel => s.cancel_edit()
         .Synopsis => {
-            if s.current.is_some() && s.panel == .Details { s.expanded = !s.expanded }
-            else if s.current.is_none() && s.browser.section == .Authors && !s.net.author.short.is_empty() &&
+            if s.current is .Some(i) && i < s.books.len() && s.panel == .Details && s.book_page == .Summary {
+                s.expanded = !s.expanded
+                if !s.expanded {
+                    s.form_target(ui.key("window").child("page").child("details-${s.books[i].id()}").child("body").child("description").child("synopsis"), mut cmds)
+                }
+            } else if s.current.is_none() && s.browser.section == .Authors && !s.net.author.short.is_empty() &&
                 s.net.author.owner.id == s.browser.group { s.net.author.expanded = !s.net.author.expanded }
         }
         .FilterBy { value } => s.filter = value

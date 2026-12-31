@@ -202,7 +202,9 @@ priv fn State.removal_controls(s: State, i: u64) -> ui.Id {
 }
 
 fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
-    if !s.policy_steps.is_empty() { s.scroll_policy(mut scene) }
+    let (scrolled, restored) = if !s.document.steps.is_empty() { s.scroll_document(mut scene) } else { (false, ui.Id.none()) }
+    if s.document.disarmed && s.document.owner != s.document_id() { s.document = DocumentScroll {} }
+    if scrolled && (s.form.steps != 0 || !s.form.target.is_none()) { return ui.Id.none() }
     if s.mark_focus.is_some() { s.restore_mark_focus(scene) }
     if s.list_focus.is_some() { s.restore_list_focus(scene) }
     if !s.net.work.focus.is_none() { s.restore_analysis_focus(scene) }
@@ -221,9 +223,13 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             if scene.focus_visible() { s.form.target = scene.focused() }
             else if scene.focused().is_none() && s.form_keyboard { s.form.target = s.form_cursor }
         }
-        if s.panel == .Details && s.current is .Some(i) && i < s.books.len() &&
-            !s.form.target.is_none() && scene.rect_of(s.form.target).is_none() {
-            s.form.target = s.resized_detail_control(i, previous, window.w, s.form.target, scene)
+        if s.panel == .Details && s.current is .Some(i) && i < s.books.len() {
+            if !s.form.target.is_none() && scene.rect_of(s.form.target).is_none() {
+                s.form.target = s.resized_detail_control(i, previous, window.w, s.form.target, scene)
+            }
+            if !s.document.last.is_none() && scene.rect_of(s.document.last).is_none() {
+                s.document.last = s.resized_detail_control(i, previous, window.w, s.document.last, scene)
+            }
         }
         if s.panel == .Marks && s.edit is .None && s.current is .Some(i) &&
             i < s.books.len() && !s.form.target.is_none() && scene.rect_of(s.form.target).is_none() {
@@ -241,12 +247,17 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         }
     }
     if s.form.steps == 0 && s.form.target.is_none() {
+        if !restored.is_none() { return restored }
         s.form_cursor = scene.focused()
         s.form_keyboard = scene.focus_visible()
+        if !s.form_cursor.is_none() { s.document.disarmed = false; s.document.last = ui.Id.none() }
         return ui.Id.none()
     }
     let request = s.form
     s.form = FormFocus {}
+    let disarmed = s.document.disarmed && s.document.owner == s.document_id()
+    let remembered = if disarmed { s.document.last } else { ui.Id.none() }
+    if disarmed { s.document.disarmed = false; s.document.last = ui.Id.none() }
     // Escape and a resize can share a turn. Resolve Share series against
     // the rendered shelf, even if the previous frame still had the form.
     if s.current.is_none() && s.browser.section == .Series && !s.browser.group.is_empty() &&
@@ -271,8 +282,33 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         return ui.Id.none()
     }
     if request.steps != 0 {
-        let start = if current < 0 && request.steps < 0 { 0 } else { current }
-        target = order[((start + request.steps % n + n) % n).to_u64()]
+        let stepped = false
+        if disarmed && request.target.is_none() && scene.focused().is_none() {
+            let shown = visible_controls(scene, s.document_id())
+            if !shown.is_empty() {
+                let anchor = if request.steps > 0 { shown[0] } else { shown[shown.len() - 1] }
+                let found = for i in 0..order.len() {
+                    if order[i] == anchor { break i.to_i32() }
+                } else { -1 }
+                if found >= 0 {
+                    let extra = if request.steps > 0 { request.steps - 1 } else { request.steps + 1 }
+                    target = order[((found + extra % n + n) % n).to_u64()]
+                    stepped = true
+                }
+            } else if !remembered.is_none() {
+                let found = for i in 0..order.len() {
+                    if order[i] == remembered { break i.to_i32() }
+                } else { -1 }
+                if found >= 0 {
+                    target = order[((found + request.steps % n + n) % n).to_u64()]
+                    stepped = true
+                }
+            }
+        }
+        if !stepped {
+            let start = if current < 0 && request.steps < 0 { 0 } else { current }
+            target = order[((start + request.steps % n + n) % n).to_u64()]
+        }
     }
     let reveal = target
     let field = ui.Id.none()
@@ -345,13 +381,20 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
     if target != scene.focused() && scene.control(target).is_some() { target } else { ui.Id.none() }
 }
 
+// Only pre-focus a resolved target; when steps are still pending, target is
+// the old control the reader is stepping away from.
+fn State.reveal_focus(s: State, id: ui.Id, pending: bool) -> ui.Id {
+    if !pending { return id }
+    if s.form.steps == 0 { s.form.target } else { ui.Id.none() }
+}
+
 fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
-    if s.form_root().is_none() { s.mark_focus = .None; s.list_focus = .None; s.net.work.focus = ui.Id.none(); s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
+    if s.form_root().is_none() { s.document = DocumentScroll {}; s.mark_focus = .None; s.list_focus = .None; s.net.work.focus = ui.Id.none(); s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
     let .Some(ix) = app.find_slot(1) else { return }
     let .Some(slot) = app.take_slot(ix) else { return }
-    let policy = !s.policy_steps.is_empty()
+    let scrolling = !s.document.steps.is_empty()
     let id = s.form_move(mut slot.session.scene)
-    if policy { slot.session.invalidate() }
+    if scrolling { slot.session.invalidate() }
     let pending = !s.form.target.is_none() || s.form.steps != 0 ||
         (s.mark_focus.is_some() && (!s.online() || s.net.edits.free())) ||
         (s.list_focus.is_some() && (!s.online() || s.net.collections.free()))
@@ -360,8 +403,8 @@ fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.W
     app.restore_slot(ix, move slot)
     // Move focus off the old button before the next key is routed. Blood
     // holds an offscreen focus request until the scroll is presented.
-    if pending || policy { app.wake_now() }
-    if pending { id = s.form.target }
+    if pending || scrolling { app.wake_now() }
+    id = s.reveal_focus(id, pending)
     if !id.is_none() && before != id {
         let _ = app.send(mut s, 1, .FocusControl { id }, |mut _state, move msg, mut cmds| {
             if msg is .FocusControl { id } { cmds.focus(id) }

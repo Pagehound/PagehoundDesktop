@@ -1,0 +1,140 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum DocumentStep { Start, End, Previous, Next, Up, Down }
+
+struct DocumentScroll {
+    owner: ui.Id = ui.Id.none()
+    steps: Vec<DocumentStep> = []
+    restore: ui.Id = ui.Id.none()
+    restore_keyboard: bool = false
+    last: ui.Id = ui.Id.none()
+    disarmed: bool = false
+}
+
+fn State.document_id(s: State) -> ui.Id {
+    let page = ui.key("window").child("page")
+    if s.form_root() != page || s.net.transfer.stage != .Closed || s.preview.is_some() ||
+        s.local.folder.is_some() || s.net.admin.page != .Closed || s.net.themes.page != .Closed ||
+        s.net.importer.page != .Closed || s.net.invitation.page != .Closed || !s.net.originals.files.is_empty() ||
+        s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.net.curation.page != .Closed ||
+        !s.account_prompt().is_none() || s.kept.open { return ui.Id.none() }
+    if s.settings == .Privacy && s.current.is_none() { return policy_root().child("document") }
+    let .Some(i) = s.current else { return ui.Id.none() }
+    if s.settings != .Closed || i >= s.books.len() || s.panel != .Details || s.book_page == .Options ||
+        s.local.removing || !(s.edit is .None) { return ui.Id.none() }
+    let key = if s.book_page == .Information { "information" } else { "details" }
+    page.child("$key-${s.books[i].id()}")
+}
+
+fn document_keys(mut v: ui.View<Msg>, s: State) {
+    let id = s.document_id()
+    if id.is_none() { return }
+    v.key(.Home, ui.Mods {}, .ScrollDocument { id, step: .Start })
+    v.key(.End, ui.Mods {}, .ScrollDocument { id, step: .End })
+    v.key(.PageUp, ui.Mods {}, .ScrollDocument { id, step: .Previous })
+    v.key(.PageDown, ui.Mods {}, .ScrollDocument { id, step: .Next })
+    if s.settings == .Privacy {
+        v.key(.Up, ui.Mods {}, .ScrollDocument { id, step: .Up })
+        v.key(.Down, ui.Mods {}, .ScrollDocument { id, step: .Down })
+    }
+}
+
+fn State.queue_scroll(mut s: State, id: ui.Id, step: DocumentStep, mut cmds: ui.Cmds<Msg>) -> bool {
+    if id.is_none() || id != s.document_id() { return false }
+    if s.document.owner != id { s.document = DocumentScroll { owner: id } }
+    if step == .Start || step == .End { s.document.steps.clear() }
+    if s.settings != .Privacy {
+        // Disarm Enter/Space before the scroll is drawn, and drop any earlier
+        // pending Tab in this turn so its reveal cannot undo the page scroll.
+        // Privacy keeps its navigation buttons outside the document scroller.
+        if !s.form.target.is_none() {
+            s.document.restore = s.form.target
+            s.document.restore_keyboard = true
+            s.document.last = s.form.target
+        } else if !s.form_cursor.is_none() {
+            s.document.restore = s.form_cursor
+            s.document.restore_keyboard = s.form_keyboard
+            s.document.last = s.form_cursor
+        }
+        cmds.focus(ui.Id.none())
+        s.form = FormFocus {}
+        s.form_keyboard = false
+        s.form_cursor = ui.Id.none()
+        s.document.disarmed = true
+    }
+    s.document.steps.push(step)
+    true
+}
+
+fn visible_controls(scene: ui.Scene<Msg>, id: ui.Id) -> Vec<ui.Id> {
+    let .Some(view) = scene.rect_of(id) else { return [] }
+    let shown: Vec<ui.Id> = []
+    let partial: Vec<ui.Id> = []
+    for c in form_order(scene, id) {
+        let .Some(r) = scene.rect_of(c) else { continue }
+        if r.h <= 0.0 || r.w <= 0.0 { continue }
+        if r.y >= view.y - 0.1 && r.y + r.h <= view.y + view.h + 0.1 {
+            shown.push(c)
+        } else if r.y + r.h > view.y + 0.1 && r.y < view.y + view.h - 0.1 {
+            partial.push(c)
+        }
+    }
+    if !shown.is_empty() { move shown } else { move partial }
+}
+
+fn State.scroll_document(mut s: State, mut scene: ui.Scene<Msg>) -> (bool, ui.Id) {
+    let id = s.document.owner
+    if id != s.document_id() { s.document = DocumentScroll {}; return (false, ui.Id.none()) }
+    let .Some(view) = scene.rect_of(id) else {
+        if s.settings != .Privacy { s.document = DocumentScroll {} }
+        return (false, ui.Id.none())
+    }
+    let .Some(range) = scene.scroll_range_of(id) else { s.document = DocumentScroll {}; return (false, ui.Id.none()) }
+    let page = std.num.max<f32>(24.0, view.h - 36.0)
+    let start = scene.scroll_of(id)
+    let y = start
+    for step in s.document.steps {
+        y = match step {
+            .Start => 0.0
+            .End => range.most
+            .Previous => std.num.max<f32>(0.0, y - page)
+            .Next => std.num.min(range.most, y + page)
+            .Up => std.num.max<f32>(0.0, y - 36.0)
+            .Down => std.num.min(range.most, y + 36.0)
+        }
+    }
+    let delta = y - start
+    let _ = scene.eph.scroll_by(id, delta, range.most, scene.now_ns)
+    s.document.steps.clear()
+    let focus = s.document.restore
+    let keyboard = s.document.restore_keyboard
+    s.document.restore = ui.Id.none()
+    s.document.restore_keyboard = false
+    if s.settings == .Privacy {
+        s.document = DocumentScroll {}
+        return (delta != 0.0, ui.Id.none())
+    }
+    if focus.is_none() { return (delta != 0.0, ui.Id.none()) }
+    let inside = form_order(scene, id).contains(focus)
+    let keep = if !inside { true } else if scene.rect_of(focus) is .Some(button) {
+        let moved = button.y - delta
+        let top = std.num.max(moved, view.y)
+        let bottom = std.num.min(moved + button.h, view.y + view.h)
+        if delta == 0.0 { bottom > top + 0.1 }
+        else if button.h > view.h { bottom - top >= view.h * 0.5 }
+        else { moved >= view.y - 0.1 && moved + button.h <= view.y + view.h + 0.1 }
+    } else { false }
+    if keep && scene.control(focus).is_some() {
+        s.document = DocumentScroll {}
+        s.form_cursor = focus
+        s.form_keyboard = keyboard
+        if s.form.steps != 0 && s.form.target.is_none() {
+            s.form.target = focus
+            return (delta != 0.0, ui.Id.none())
+        }
+        if s.form.steps == 0 && s.form.target.is_none() { return (delta != 0.0, focus) }
+        return (delta != 0.0, ui.Id.none())
+    }
+    (delta != 0.0, ui.Id.none())
+}

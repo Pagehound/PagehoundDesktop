@@ -1,8 +1,5 @@
 namespace pagehound_desktop
 
-@derive(Copy, Eq)
-enum PolicyStep { Start, End, Previous, Next, Up, Down }
-
 fn policy_root() -> ui.Id { ui.key("window").child("page").child("policy") }
 
 // A held activation key can keep repeating while the browser takes focus.
@@ -13,28 +10,6 @@ fn State.accept_policy_link(mut s: State, now: u64) -> bool {
     !repeated
 }
 
-fn State.scroll_policy(mut s: State, mut scene: ui.Scene<Msg>) {
-    if s.settings != .Privacy { s.policy_steps.clear(); return }
-    let id = policy_root().child("document")
-    let .Some(view) = scene.rect_of(id) else { return }
-    let .Some(range) = scene.scroll_range_of(id) else { s.policy_steps.clear(); return }
-    let page = std.num.max<f32>(24.0, view.h - 36.0)
-    let start = scene.scroll_of(id)
-    let y = start
-    for step in s.policy_steps {
-        y = match step {
-            .Start => 0.0
-            .End => range.most
-            .Previous => std.num.max<f32>(0.0, y - page)
-            .Next => std.num.min(range.most, y + page)
-            .Up => std.num.max<f32>(0.0, y - 36.0)
-            .Down => std.num.min(range.most, y + 36.0)
-        }
-    }
-    s.policy_steps.clear()
-    let _ = scene.eph.scroll_by(id, y - start, range.most, scene.now_ns)
-}
-
 fn policy_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let column: ui.Sizing = .Fixed { pt: std.num.min(width, 700.0) }
     let body = v.style(type_style(t.ink, 17.0))
@@ -42,12 +17,7 @@ fn policy_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let heading = v.style(type_style(t.ink, 23.0, ui.FACE_USER))
     let date = v.style(type_style(t.tint(0.8), 15.0))
     v.col("policy", ui.Box { align: .Center, h: .Fill }) { mut v =>
-        v.key(.Home, ui.Mods {}, .ScrollPolicy { step: .Start })
-        v.key(.End, ui.Mods {}, .ScrollPolicy { step: .End })
-        v.key(.PageUp, ui.Mods {}, .ScrollPolicy { step: .Previous })
-        v.key(.PageDown, ui.Mods {}, .ScrollPolicy { step: .Next })
-        v.key(.Up, ui.Mods {}, .ScrollPolicy { step: .Up })
-        v.key(.Down, ui.Mods {}, .ScrollPolicy { step: .Down })
+        document_keys(mut v, s)
         // Navigation stays in view even when a focused button owns Enter.
         v.row("navigation", ui.Box { w: column, align: .Center, justify: .SpaceBetween,
             pad: ui.Insets { top: if std.os.macos() { 28.0 } else { 12.0 }, bottom: 8.0 } }) { mut v =>
