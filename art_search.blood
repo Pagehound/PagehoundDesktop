@@ -1,17 +1,5 @@
 namespace pagehound_desktop
 
-@derive(std.Json)
-struct ArtSource { value: str }
-
-@derive(std.Json)
-struct ArtField {
-    key: str
-    kind: str = ""
-    required: bool = false
-    value: str = ""
-    choices: Vec<ArtSource> = []
-}
-
 struct ArtCandidate {
     nonce: str
     detail: str
@@ -36,7 +24,7 @@ fn ArtLookup.accepts(a: ArtLookup, portrait: bool) -> bool {
 
 // Only the known catalog forms can send a search. Unknown fields and sources
 // never become additional parameters, destinations or links.
-fn ArtLookup.configure(mut a: ArtLookup, action: ArtAction, portrait: bool) {
+fn ArtLookup.configure(mut a: ArtLookup, action: ManageAction, portrait: bool) {
     a.offered = false
     if action.fields.is_empty() || !action.confirmation.is_empty() || !action.image.is_empty() { return }
     let field = action.fields[0]
@@ -67,7 +55,7 @@ fn ArtLookup.problem(a: ArtLookup) -> str {
     ""
 }
 
-fn ArtAction.candidate(a: ArtAction) -> Option<ArtCandidate> {
+fn ManageAction.candidate(a: ManageAction) -> Option<ArtCandidate> {
     if a.id != "save" || !a.fields.is_empty() || a.destructive || a.confirmation.trim().is_empty() ||
         a.confirmation.len() > 1024 || a.detail.len() > 2052 || !safe_item(a.image) || a.values.len() != 1 ||
         a.values.lookup("nonce") != .Some(a.image.clone()) { return .None }
@@ -81,7 +69,7 @@ fn ArtEditor.select_candidate(mut q: ArtEditor, item: ArtCandidate) {
     q.page = .Image
 }
 
-fn ArtEditor.results(mut q: ArtEditor, actions: Vec<ArtAction>) -> bool {
+fn ArtEditor.results(mut q: ArtEditor, actions: Vec<ManageAction>) -> bool {
     if actions.len() > 8 { return false }
     let entries: Vec<ArtCandidate> = []
     for a in actions {

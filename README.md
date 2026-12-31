@@ -21,6 +21,8 @@ Enter your [Pagehound Server](https://github.com/Pagehound/PagehoundServer) addr
 
 If the library is updating, Desktop tries again automatically. Choose **Retry library** if it takes longer. You won’t need to enter your password again.
 
+Managers with permission to add readers can open **Settings → Add reader**. Enter a username and a new password, then choose which shared libraries the reader can use. **Add without books** creates an account with no library access.
+
 **Home** opens with your most recent unfinished book. Choose **Read** or **Listen** to continue, or select the cover for book details. **See all** beside **Recently added** opens the library by date added.
 
 Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a [supported EPUB](docs/Parity.md#reading) up to 128 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.

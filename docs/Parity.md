@@ -15,7 +15,13 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio conversion, cover search and editing | Administration, invitations, theme management and EPUB inspection |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio conversion, cover search and editing, and adding readers as a manager | Administration, theme management and EPUB inspection |
+
+## Adding readers
+
+The server offers **Settings → Add reader** to managers with permission to create readers. The library list contains only their shared libraries. A single library starts selected. An empty selection changes the action to **Add without books**. The password stays masked and is cleared when the request starts or the form closes.
+
+[Reader tests](../invite_tests.blood) exercise the native form at 320 and 900 points wide. The [disposable server test](../tools/test-server) creates a reader, signs in as that reader, checks library access and permissions, and tries a duplicate username. A lost reply never triggers a repeat submission.
 
 ## Covers and portraits
 

@@ -1,0 +1,136 @@
+namespace pagehound_desktop
+
+fn invite_root() -> ui.Id { ui.key("window").child("page").child("invite") }
+
+fn State.invite_event(mut s: State, event: InviteEvent, mut cmds: ui.Cmds<Msg>) {
+    let root = invite_root()
+    let q = s.net.invitation
+    if q.page == .Closed {
+        if event is .Open && s.may_invite() && s.settings == .Appearance && s.preview.is_none() &&
+            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload &&
+            s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
+            s.net.invitation = Invitation { page: .Load, origin: s.net.origin.clone(), server: s.net.server.clone(), actor: a.userId.clone() }
+            s.form_target(root.child("Settings"), mut cmds)
+        }
+        return
+    }
+    if q.page == .Sending { return }
+    if event is .Back || !q.bound(s) {
+        if s.net.job == .Invite {
+            s.net.request = 0
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.job == .Renew && s.net.retry == .Invite { s.net.retry = .NoResume }
+        s.net.invitation = Invitation {}
+        let account = ui.key("window").child("page").child("settings").child("appearance").child("account")
+        s.form_target(account.child(if s.may_invite() { "invite" } else { "profile" }), mut cmds)
+        return
+    }
+    if event is .Retry && q.page == .Failed {
+        s.net.invitation.reload("")
+        s.form_target(root.child("Settings"), mut cmds)
+        return
+    }
+    if q.page != .Edit { return }
+    if event is .Username { text } {
+        if q.invalid == .User { s.net.invitation.invalid = .None }
+        s.net.invitation.username = text.clone()
+    } else if event is .Password { change } {
+        if q.invalid == .Password { s.net.invitation.invalid = .None }
+        if !s.net.invitation.secret.edit(change.clone()) {
+            // A rejected paste must never leave the previous password submittable.
+            s.net.invitation.secret = MaskedInput {}
+            s.net.invitation.message = "Use one line of up to 1,024 bytes."
+        } else if !(change.operation is .Select) { s.net.invitation.message = "" }
+    } else if event is .Next {
+        s.form_target(root.child("password"), mut cmds)
+    } else if event is .Toggle { id } {
+        for i in 0..q.grants.len() {
+            if q.grants[i].id == id {
+                s.net.invitation.grants[i].selected = !q.grants[i].selected
+                return
+            }
+        }
+    } else if event is .Submit { empty } && empty == q.selected().is_empty() {
+        let invalid = q.invalid_field()
+        s.net.invitation.invalid = invalid
+        s.net.invitation.message = ""
+        if invalid != .None {
+            s.form_target(root.child(if invalid == .User { "username" } else { "password" }), mut cmds)
+            return
+        }
+        s.net.invitation.username = s.net.invitation.username.trim().clone()
+        s.net.invitation.page = .Sending
+    }
+}
+
+fn invite_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f32) {
+    let q = s.net.invitation
+    if q.page != .Sending { v.key(.Escape, ui.Mods {}, .Invite { event: .Back }) }
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
+        style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        form_tabs(mut v)
+        v.scroll("invite", ui.Box { w: .Fixed { pt: std.num.min<f32>(width, 480.0) }, h: .Fill,
+            pad: ui.Insets.xy(0.0, 24.0), gap: 14.0 }) { mut v =>
+            if q.page == .Sending {
+                account_text(mut v, t, "working", "Adding reader…")
+                v.describe_live_polite()
+                return
+            }
+            action(mut v, t, "Settings", .Invite { event: .Back })
+            if q.page == .Load {
+                account_text(mut v, t, "working", "Checking access…")
+                v.describe_live_polite()
+                return
+            }
+            let heading = if q.page == .Added { "Reader added" } else { "New reader" }
+            v.text("title", heading, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+            v.describe_heading()
+            if !q.message.is_empty() {
+                account_text(mut v, t, "notice", q.message)
+                v.describe_live_polite()
+            }
+            if q.page == .Failed { action(mut v, t, "Try again", .Invite { event: .Retry }, true); return }
+            if q.page == .Added {
+                let names = q.selected(true)
+                let receipt = if names.is_empty() { "${q.username} has no library access yet." }
+                    else { "${q.username} can now read and listen in $names." }
+                account_text(mut v, t, "reader", receipt)
+                v.describe_live_polite()
+            } else if q.page == .Edit { invite_fields(mut v, q, t) }
+        }
+        if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+    }
+}
+
+fn invite_fields(mut v: ui.View<Msg>, q: Invitation, t: Palette) {
+    let spec = field_style(mut v, t)
+    let label = v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))
+    v.text("user", "Username", label)
+    v.field("username", "", q.username, spec, |move text| { .Invite { event: .Username { text: move text } } })
+    v.describe_label("Username")
+    v.on_key(.Enter, ui.Mods {}, .Invite { event: .Next })
+    if q.invalid == .User {
+        account_text(mut v, t, "name-problem", if q.username.trim().is_empty() { "Enter a username." }
+            else { "Use up to 120 bytes without control characters." })
+        v.describe_live_polite()
+    }
+    v.text("pass", "New password", label)
+    v.text_field("password", "12 or more characters recommended", q.secret.field, spec, |move change| { .Invite { event: .Password { change: move change } } })
+    v.describe_label("New password, 12 to 1,024 bytes")
+    if q.invalid == .Password {
+        account_text(mut v, t, "password-problem", if q.secret.value.is_empty() { "Enter a password." } else { "Use a longer password." })
+        v.describe_live_polite()
+    }
+    let empty = q.selected().is_empty()
+    if !q.grants.is_empty() {
+        v.text("shared", "Shared libraries", label)
+        v.col("libraries", ui.Box { gap: 2.0 }) { mut v =>
+            for grant in q.grants {
+                setting_toggle(mut v, t, grant.id, grant.name, .Invite { event: .Toggle { id: grant.id.clone() } }, grant.selected)
+            }
+        }
+    }
+    if !empty { account_text(mut v, t, "role", "Reading and listening only") }
+    action(mut v, t, if empty { "Add without books" } else { "Add reader" }, .Invite { event: .Submit { empty } }, true)
+}

@@ -59,6 +59,7 @@ fn State.request_for(s: State) -> Option<Request> {
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs | .WaveProbe | .RetryWave => s.work_request(bearer)
         .Art => c.art.request(s, bearer)
+        .Invite => c.invitation.request(s, bearer)
         .Conversion => c.conversion.request(s, bearer)
         .SaveEdition => s.curation_request(bearer)
         .SaveCollection => c.collections.request(bearer)
@@ -168,7 +169,7 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.retry = .NoResume
         return
     }
-    if s.net.update_pairs && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
+    if s.net.update_pairs && s.net.invitation.page == .Closed && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
         s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
         (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
         s.net.keep_settings = true
@@ -187,6 +188,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
         s.net.job = .SaveAnalysis
+    } else if s.net.invitation.waiting() {
+        s.net.job = .Invite
     } else if s.net.art.waiting() {
         s.net.job = .Art
     } else if s.net.conversion.waiting() {
@@ -379,7 +382,7 @@ fn State.authenticated(mut s: State, data: str) {
                 return
             }
             if !s.park_upload() && targets_changed { s.net.feedback = "Your upload choices changed. Check the library before continuing." }
-            s.await_catalog(true)
+            s.suspend_catalog(true)
             s.net.tokens = move tokens
             s.net.account = .Some(move account)
             if next == .Catalog && (s.net.restarted || s.net.walk.attempts > 0) && s.net.pages.is_empty() {
@@ -423,7 +426,7 @@ fn State.accept_page(mut s: State, data: str) {
     }
     else if !account.same_access(grants) {
         let changes = s.net.walk.changes
-        s.await_catalog(true)
+        s.suspend_catalog(true)
         s.net.account = .Some(grants.clone())
         // The first page following a 410 already starts a fresh snapshot.
         if changes || (!s.net.restarted && s.net.walk.attempts == 0) || !s.net.pages.is_empty() {
@@ -520,6 +523,9 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
         // A manage write has no idempotency key. Renew only to read a new form.
+        if job == .Invite && s.net.invitation.page == .Sending {
+            s.net.invitation.reload("Your session changed. Review the libraries and enter the password again.")
+        }
         if job == .Art && s.net.art.page != .Load {
             s.net.reset_art_form()
             s.net.art.page = .Load
@@ -570,6 +576,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .Invite { s.invite_reply(-1, ""); return }
             if job == .Art { s.art_result(-1, []); return }
             if job == .Conversion { s.conversion_result(-1, ""); return }
             if job == .SaveEdition { s.curation_result(-1, ""); return }
@@ -640,6 +647,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }
+    if job == .Invite { s.invite_reply(code, bytes.to_str() ?? ""); return }
     if job == .Art { s.art_result(code, move bytes); return }
     if job == .Conversion { s.conversion_result(code, bytes.to_str() ?? ""); return }
     if code == 200 && (job == .CheckFollow || job == .CheckDecisions || job == .RefreshEdit || checks_position(job)) &&
@@ -859,6 +867,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         s.net.progress.sent = p.request.id.clone()
     }
     if s.net.job == .Login { s.net.clear_password() }
+    if s.net.job == .Invite { s.net.invitation.secret = MaskedInput {} }
     if s.net.request == 0 {
         s.request_failed()
     }
@@ -867,6 +876,15 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
 // A rejected request never creates a handle to poll. Finish its local
 // journal transition now so the next frame can start the replacement load.
 fn State.request_failed(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.job == .Invite && s.net.invitation.page == .Sending {
+        s.net.job = .Idle
+        s.net.retry = .Idle
+        s.net.invitation.secret = MaskedInput {}
+        if !s.net.invitation.bound(s) { s.net.invitation = Invitation {}; return }
+        s.net.invitation.page = .Edit
+        s.net.invitation.message = "Couldn’t send the request. Enter the password and try again."
+        return
+    }
     if s.net.job == .SaveEdit { s.net.edits.requested = .None }
     s.receive(-1, [])
     if s.net.curation.settled { s.prepare_curation() }

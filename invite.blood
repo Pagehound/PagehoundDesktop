@@ -1,0 +1,200 @@
+namespace pagehound_desktop
+
+// The delegated reader form cannot set a role, grant downloads or target
+// an existing user. Admin operations have a different area and revision.
+@derive(Copy, Eq)
+enum InvitePage { Closed, Load, Edit, Sending, Added, Failed, Unknown }
+
+enum InviteEvent {
+    Open
+    Back
+    Retry
+    Username { text: str }
+    Password { change: ui.FieldChange }
+    Next
+    Toggle { id: str }
+    Submit { empty: bool }
+}
+
+struct ReaderGrant {
+    id: str
+    name: str
+    selected: bool
+}
+
+struct Invitation {
+    page: InvitePage = .Closed
+    origin: str = ""
+    server: Option<ServerId> = .None
+    actor: str = ""
+    revision: str = ""
+    username: str = ""
+    secret: MaskedInput = MaskedInput {}
+    grants: Vec<ReaderGrant> = []
+    message: str = ""
+    invalid: LoginField = .None
+}
+
+fn State.may_invite(s: State) -> bool {
+    s.online() && s.net.catalog_ready && !s.net.invite_stale && s.net.account is .Some(a) && a.nativeManage && a.invite && !a.admin
+}
+
+fn Invitation.bound(q: Invitation, s: State) -> bool {
+    s.may_invite() && s.settings == .Appearance && s.net.origin == q.origin && s.net.server == q.server &&
+        s.net.account is .Some(a) && a.userId == q.actor
+}
+
+fn Account.offers(a: Account, id: str, name: str) -> bool {
+    if !safe_item(id) || name.trim().is_empty() { return false }
+    for lib in a.libraries {
+        if lib.id == id {
+            return lib.name == name && (lib.visibility == "shared" || (!a.privateLibrariesV1 && lib.visibility.is_empty()))
+        }
+    }
+    false
+}
+
+fn ManageField.blank(f: ManageField, key: str, kind: str) -> bool {
+    f.key == key && f.kind == kind && f.required && f.value.is_empty() && f.choices.is_empty()
+}
+
+fn Invitation.waiting(q: Invitation) -> bool { q.page == .Load || q.page == .Sending }
+
+// A submitted request may finish during the normal bounded shutdown wait.
+// Never start an unsent request on the way out.
+fn Connection.leave_invite(mut c: Connection) {
+    if c.job == .Invite && c.request != 0 && c.invitation.page == .Sending {
+        c.invitation.secret = MaskedInput {}
+    } else { c.invitation = Invitation {} }
+}
+
+@derive(Copy, Eq)
+enum GrantCheck { Ready, Invalid, Changed }
+
+fn Invitation.load(mut q: Invitation, data: str, account: Account) -> GrantCheck {
+    let .Ok(form) = try std.json.decode<ManageForm>(data) else { return .Invalid }
+    if form.changed || !manage_revision(form.revision) || form.revision.len() > 256 ||
+        form.sections.len() != 1 || form.sections[0].actions.len() != 1 { return .Invalid }
+    let action = form.sections[0].actions[0]
+    let fields = action.fields
+    if action.id != "invite" || action.destructive || !action.confirmation.is_empty() || !action.values.is_empty() ||
+        !action.image.is_empty() || fields.len() < 2 || fields.len() > 3 || !fields[0].blank("username", "text") ||
+        !fields[1].blank("password", "password") { return .Invalid }
+    let grants: Vec<ReaderGrant> = []
+    let seen = std.Set.new<str>()
+    if fields.len() == 3 {
+        let menu = fields[2]
+        if menu.key != "libraries" || menu.kind != "multi" || menu.required || menu.choices.is_empty() ||
+            menu.choices.len() > 1024 { return .Invalid }
+        let initial = if menu.choices.len() == 1 { menu.choices[0].value.clone() } else { "" }
+        if menu.value != initial { return .Invalid }
+        for choice in menu.choices {
+            if !safe_item(choice.value) || choice.label.trim().is_empty() || !seen.insert(choice.value.clone()) { return .Invalid }
+            if !account.offers(choice.value, choice.label) { return .Changed }
+            let selected = !initial.is_empty()
+            // Never add an access grant silently when reloading a stale form.
+            if !q.revision.is_empty() {
+                selected = false
+                for old in q.grants {
+                    if old.id == choice.value && old.name == choice.label { selected = old.selected; break }
+                }
+            }
+            grants.push(ReaderGrant { id: choice.value.clone(), name: choice.label.clone(), selected })
+        }
+    }
+    for lib in account.libraries { if lib.visibility != "private" && !seen.contains(lib.id) { return .Changed } }
+    q.grants = move grants
+    q.revision = form.revision.clone()
+    q.page = .Edit
+    .Ready
+}
+
+fn Invitation.selected(q: Invitation, names: bool = false) -> str {
+    let out: Vec<str> = []
+    for grant in q.grants {
+        if grant.selected { out.push(if names { grant.name.clone() } else { grant.id.clone() }) }
+    }
+    std.text.join(out, if names { ", " } else { "," })
+}
+
+fn Invitation.invalid_field(q: Invitation) -> LoginField {
+    let name = q.username.trim()
+    if name.is_empty() || name.len() > 120 { return .User }
+    for ch in name.chars() {
+        if ch < ' ' || (ch >= '\u{7f}' && ch <= '\u{9f}') { return .User }
+    }
+    if q.secret.value.len() < 12 || q.secret.value.len() > 1024 { return .Password }
+    .None
+}
+
+fn Invitation.request(q: Invitation, s: State, token: str) -> Option<Request> {
+    if !q.bound(s) { return .None }
+    let root = "{\"area\":\"add-reader\""
+    if q.page == .Load {
+        return .Some(Request { method: 1, path: "/v1/manage", token: token.clone(), body: "$root}" })
+    }
+    let .Some(account) = s.net.account else { return .None }
+    if q.page != .Sending || q.invalid_field() != .None || !manage_revision(q.revision) { return .None }
+    for grant in q.grants { if !account.offers(grant.id, grant.name) { return .None } }
+    // The server distinguishes an omitted library field from an empty selection.
+    let values = "{\"username\":${std.json.encode(q.username.trim())},\"password\":${std.json.encode(q.secret.value)}"
+    if !q.grants.is_empty() { values.push(",\"libraries\":${std.json.encode(q.selected())}") }
+    .Some(Request { method: 1, path: "/v1/manage", token: token.clone(),
+        body: "$root,\"action\":\"invite\",\"revision\":${std.json.encode(q.revision)},\"values\":$values}}" })
+}
+
+fn Invitation.reload(mut q: Invitation, message: str) {
+    q.secret = MaskedInput {}
+    q.page = .Load
+    q.message = message.clone()
+    q.invalid = .None
+}
+
+fn State.refresh_invite_grants(mut s: State, changed: bool) {
+    let note = if changed { "The available libraries changed. Open Add reader again." }
+        else { "Your permission to add readers changed." }
+    s.net.invitation = Invitation {}
+    if s.can_refresh_library() && s.mini.is_none() {
+        s.await_catalog(changed)
+        s.net.keep_settings = true
+        s.net.reload = true
+        s.net.feedback = note
+    } else {
+        // Reuse the deferred full reload. Do not abandon a playing book or a pending save.
+        s.net.invite_stale = true
+        s.net.update_pairs = true
+        s.net.notice = "Access changed. Refresh your library when you finish listening or saving."
+    }
+}
+
+fn State.invite_reply(mut s: State, code: i32, data: str) {
+    s.net.invitation.secret = MaskedInput {}
+    let q = s.net.invitation
+    if !q.bound(s) { s.net.invitation = Invitation {}; return }
+    if code == 403 { s.refresh_invite_grants(false); return }
+    if q.page == .Load && s.net.account is .Some(a) {
+        if code == 200 {
+            match s.net.invitation.load(data, a) {
+                .Ready => { return }
+                .Changed => { s.refresh_invite_grants(true); return }
+                .Invalid => {}
+            }
+        }
+        s.net.invitation.page = .Failed
+        s.net.invitation.message = "Couldn’t load the reader form. Check your library access."
+        return
+    }
+    if q.page != .Sending { return }
+    if code == 200 && (try std.json.decode<ManageForm>(data)) is .Ok(form) && form.changed && form.sections.is_empty() {
+        s.net.invitation.page = .Added
+        s.net.usage.credit(s.net.usage.sent)
+    } else if code == 409 {
+        s.net.invitation.reload("That username is taken or the available libraries changed.")
+    } else if code == 400 || code == 429 {
+        s.net.invitation.page = .Edit
+        s.net.invitation.message = if code == 429 { "Pagehound is busy. Try again shortly." } else { "Check the username and password." }
+    } else {
+        s.net.invitation.page = .Unknown
+        s.net.invitation.message = "The reader may have been added. Ask them to sign in before trying again."
+    }
+}

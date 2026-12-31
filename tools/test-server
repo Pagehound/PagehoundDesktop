@@ -106,6 +106,7 @@ printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --dow
 printf '%s\n' sample-local-127 | pagehound user-add walker --library Books --download
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
 printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
+printf '%s\n' sample-local-127 | pagehound user-add librarian --library Match --library Empty
 pagehound scan
 ffmpeg -v error -f lavfi -i color=c=teal:s=64x96 -frames:v 1 -threads 1 "$dir/portrait.jpg"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -116,6 +117,18 @@ curl -fs --noproxy '*' --retry 6 --retry-connrefused --retry-delay 1 --cacert "$
     "https://localhost:$port/v1/info" > /dev/null
 kill -0 "$pid"
 python3 tools/seed-map "$dir" "$port"
+# Delegate reader creation on this scratch server only.
+python3 - "$dir" <<'MANAGER'
+from pathlib import Path
+import sqlite3
+import sys
+
+root = Path(sys.argv[1]).resolve()
+assert root.parent == Path(".blood").resolve() and root.name.startswith("https.")
+with sqlite3.connect(root / "state" / "library.sqlite") as db:
+    db.execute("INSERT INTO managers SELECT id FROM users WHERE username='librarian'")
+    db.execute("INSERT OR REPLACE INTO user_permissions(user, invite) SELECT id,1 FROM users WHERE username='librarian'")
+MANAGER
 export XDG_DATA_HOME="$dir/storage"
 export PAGEHOUND_TEST_PORT="$port"
 export BLOOD_NO_VERDICT_CACHE=1
@@ -152,6 +165,9 @@ for kind in ("mp3", "opus"):
         assert len(archive.namelist()) == 2 and all(x.endswith("." + kind) for x in archive.namelist()), archive.namelist()
 assert not list(root.glob("*/.pagehound-*.part"))
 VERIFY
+mkdir "$dir/librarian" "$dir/invited"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound add reader' --timeout 90
 # Change artwork before the metadata test renames the author.
 mkdir "$dir/art" "$dir/art-other"
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \

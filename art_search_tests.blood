@@ -50,9 +50,9 @@ test "artwork search validates the offered catalog and bounds each search and re
     s.schedule()
     assert s.request_for() is .Some(r) && r.body.contains("\"source\":\"audible\",\"query\":\"\\\"Quoted\\\"\"") &&
         r.timeout_ms == 60000 && r.path == "/v1/manage"
-    let actions: Vec<ArtAction> = []
+    let actions: Vec<ManageAction> = []
     for i in 0..9 {
-        let candidate = ArtAction { id: "save", label: "Select", image: "image-$i", confirmation: "Use cover?" }
+        let candidate = ManageAction { id: "save", label: "Select", image: "image-$i", confirmation: "Use cover?" }
         candidate.values.insert("nonce", candidate.image.clone())
         actions.push(move candidate)
     }

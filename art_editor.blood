@@ -20,28 +20,6 @@ enum ArtEvent {
     Retry
 }
 
-@derive(std.Json)
-struct ArtAction {
-    id: str
-    label: str
-    confirmation: str = ""
-    destructive: bool = false
-    image: str = ""
-    detail: str = ""
-    fields: Vec<ArtField> = []
-    values: Map<str, str> = Map.new<str, str>()
-}
-
-@derive(std.Json)
-struct ArtSection { actions: Vec<ArtAction> = [] }
-
-@derive(std.Json)
-struct ArtReply {
-    changed: bool
-    revision: str = ""
-    sections: Vec<ArtSection>
-}
-
 struct ArtEditor {
     page: ArtPage = .Closed
     id: str = ""
@@ -120,7 +98,7 @@ fn ArtEditor.request(q: ArtEditor, s: State, bearer: str) -> Option<Request> {
     if q.page == .Load {
         return .Some(Request { method: 1, path: "/v1/manage", token: bearer.clone(), body: "$root}" })
     }
-    if !art_revision(q.revision) { return .None }
+    if !manage_revision(q.revision) { return .None }
     if q.page == .Verify {
         if q.edition.is_some() {
             return .Some(Request { path: "/v1/items/${q.id}", token: bearer.clone(), limit: 8388608 })
@@ -154,12 +132,6 @@ fn ArtEditor.request(q: ArtEditor, s: State, bearer: str) -> Option<Request> {
         body: "$root,\"revision\":${std.json.encode(q.revision)},$write}" })
 }
 
-fn art_revision(token: str) -> bool {
-    if token.is_empty() || token.len() > 512 { return false }
-    for c in std.bytes.of_str(token) { if c <= 32 || c >= 127 { return false } }
-    true
-}
-
 // The server's opaque editor revision protects subsequent writes. A move
 // before we received it could still put a different audience on this form.
 @derive(Copy)
@@ -185,8 +157,8 @@ fn ArtEditor.access(q: ArtEditor, s: State, data: str) -> ArtAccess {
 }
 
 fn ArtEditor.read(mut q: ArtEditor, data: str) -> bool {
-    let .Ok(reply) = try std.json.decode<ArtReply>(data) else { return false }
-    if reply.changed || !art_revision(reply.revision) || reply.sections.len() != 1 { return false }
+    let .Ok(reply) = try std.json.decode<ManageForm>(data) else { return false }
+    if reply.changed || !manage_revision(reply.revision) || reply.sections.len() != 1 { return false }
     let actions = reply.sections[0].actions
     if q.page == .Load {
         let search = false

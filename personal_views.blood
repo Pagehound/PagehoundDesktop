@@ -1,11 +1,15 @@
 namespace pagehound_desktop
 
 fn settings_link(mut v: ui.View<Msg>, t: Palette, key: str, label: str, icon: Glyph, screen: Settings, caption: str = "") {
+    settings_action(mut v, t, key, label, icon, .Settings { screen }, caption)
+}
+
+fn settings_action(mut v: ui.View<Msg>, t: Palette, key: str, label: str, icon: Glyph, msg: Msg, caption: str = "") {
     let hit = row_target(mut v, t)
     hit.min_h = 48.0
     hit.gap = 12.0
     v.row(key, hit) { mut v =>
-        activate(mut v, .Settings { screen }, if caption.is_empty() { label.clone() } else { "Account, $label, $caption" })
+        activate(mut v, msg, if caption.is_empty() { label.clone() } else { "Account, $label, $caption" })
         glyph(mut v, "icon", icon, 23.0, t.accent)
         v.decorative()
         v.col("name", ui.Box { gap: 4.0 }) { mut v =>

@@ -163,7 +163,7 @@ fn State.art_result(mut s: State, code: i32, move data: Vec<u8>) {
         return
     }
     if page == .Saving {
-        let saved = code == 200 && (try std.json.decode<ArtReply>(data.to_str() ?? "")) is .Ok(reply) &&
+        let saved = code == 200 && (try std.json.decode<ManageForm>(data.to_str() ?? "")) is .Ok(reply) &&
             reply.changed && reply.sections.is_empty()
         let result = if saved { "" }
             else if code == 410 { "The preview expired. Choose the image again." }

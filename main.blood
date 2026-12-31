@@ -14,6 +14,7 @@ enum Msg {
     Original { event: FileEvent }
     OfflineBook { event: OfflineAction }
     Storage { event: StorageAction }
+    Invite { event: InviteEvent }
     ReviewDownload { choice: ReviewChoice, key: str }
     Upload
     PickFiles
@@ -271,7 +272,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
     if s.kept.available { sh.every("offline", std.time.millis(if s.kept.opening != 0 { 35 } else if s.flow.dirty { 120 } else { 1000 }), .Poll) }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
     if s.net.waves.pending() || s.download.handle != 0 || s.net.renew_download || !s.net.check_media.is_empty() ||
-        s.net.art.waiting() || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
+        s.net.invitation.waiting() || s.net.art.waiting() || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
     }
@@ -612,6 +613,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         }
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
         state.cancel_download(true)
+        state.net.leave_invite()
         state.close_login()
         if !state.online() && state.local.loaded {
             state.finish_stream()
@@ -636,7 +638,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 let listing = state.net.collections.pending.is_some() && state.net.collections.problem.is_empty()
                 let draft = state.net.transfer.stage
                 let reporting = state.net.usage.pending || state.net.job == .Activity || state.net.retry == .Activity
-                if state.net.job != .Renew && !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && state.net.art.page != .Saving && state.net.conversion.page != .Saving && state.net.curation.page != .Saving && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
+                if state.net.job != .Renew && !state.net.personal_busy() && !reporting && !saving && !editing && !working && !listing && state.net.invitation.page != .Sending && state.net.art.page != .Saving && state.net.conversion.page != .Saving && state.net.curation.page != .Saving && draft != .Start && draft != .CancelDraft && draft != .Commit { break }
                 state.pump(true)
                 std.time.sleep(std.time.millis(15))
             }

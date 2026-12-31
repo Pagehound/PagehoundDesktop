@@ -1,0 +1,42 @@
+namespace pagehound_desktop
+
+// Native /v1/manage envelope. Each editor accepts only its own actions and fields.
+@derive(std.Json)
+struct ManageChoice { value: str, label: str = "" }
+
+@derive(std.Json)
+struct ManageField {
+    key: str
+    kind: str = ""
+    required: bool = false
+    value: str = ""
+    choices: Vec<ManageChoice> = []
+}
+
+@derive(std.Json)
+struct ManageAction {
+    id: str
+    label: str
+    confirmation: str = ""
+    destructive: bool = false
+    image: str = ""
+    detail: str = ""
+    fields: Vec<ManageField> = []
+    values: Map<str, str> = Map.new<str, str>()
+}
+
+@derive(std.Json)
+struct ManageSection { actions: Vec<ManageAction> = [] }
+
+@derive(std.Json)
+struct ManageForm {
+    changed: bool
+    revision: str = ""
+    sections: Vec<ManageSection>
+}
+
+fn manage_revision(token: str) -> bool {
+    if token.is_empty() || token.len() > 512 { return false }
+    for c in std.bytes.of_str(token) { if c <= 32 || c >= 127 { return false } }
+    true
+}

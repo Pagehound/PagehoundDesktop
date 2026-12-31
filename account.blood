@@ -51,7 +51,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Invite, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
@@ -75,6 +75,8 @@ struct Connection {
     renew_download: bool = false
     renewed_at: i64 = 0
     art: ArtEditor = ArtEditor {}
+    invitation: Invitation = Invitation {}
+    invite_stale: bool = false
     conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}
@@ -179,32 +181,45 @@ fn Connection.clear_password(mut c: Connection) {
 // The field, undo history, selection and accessibility tree see only one
 // asterisk per Unicode scalar. Apply the same selection to the private value.
 fn Connection.edit_password(mut c: Connection, move change: ui.FieldChange) {
-    if change.operation is .Undo || change.operation is .Redo { return }
+    let input = MaskedInput { value: std.mem.take(mut c.password), field: std.mem.replace(mut c.masked, ui.TextField {}) }
+    let _ = input.edit(move change)
+    c.password = std.mem.take(mut input.value)
+    c.masked = std.mem.replace(mut input.field, ui.TextField {})
+}
+
+struct MaskedInput {
+    value: str = ""
+    field: ui.TextField = ui.TextField {}
+}
+
+fn MaskedInput.edit(mut input: MaskedInput, move change: ui.FieldChange) -> bool {
+    if change.operation is .Undo || change.operation is .Redo { return true }
     let edit = !(change.operation is .Select)
     let mask = change.clone()
-    if change.text.len() > 1024 || change.text.contains("\n") || change.text.contains("\r") { return }
+    if change.text.len() > 1024 || change.text.contains("\n") || change.text.contains("\r") { return false }
     mask.text = std.text.repeat("*", std.text.char_count(change.text))
-    let field = c.masked.clone()
+    let field = input.field.clone()
     let _ = field.apply_change(mask)
     if edit {
         let n = std.text.char_count(change.text)
-        if field.selection.caret < n || field.value.len() < field.selection.caret { return }
+        if field.selection.caret < n || field.value.len() < field.selection.caret { return false }
         let left = field.selection.caret - n
         let right = field.value.len() - field.selection.caret
-        let count = c.masked.value.len()
-        if left + right > count { return }
+        let count = input.field.value.len()
+        if left + right > count { return false }
         let value = ""
         let i: u64 = 0
-        for ch in c.password.chars() {
+        for ch in input.value.chars() {
             if i == left { value.push(change.text) }
             if i < left || i >= count - right { std.text.push_char(mut value, ch) }
             i += 1
         }
         if i == left { value.push(change.text) }
-        if value.len() > 1024 || std.text.char_count(value) != field.value.len() { return }
-        c.password = move value
+        if value.len() > 1024 || std.text.char_count(value) != field.value.len() { return false }
+        input.value = move value
     }
-    c.masked = move field
+    input.field = move field
+    true
 }
 
 fn server_origin(address: str) -> Option<str> {
@@ -305,6 +320,8 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.originals = Originals {}
     s.net.renew_download = false
     s.net.close_art()
+    s.net.invitation = Invitation {}
+    s.net.invite_stale = false
     s.net.conversion = Conversion {}
     s.net.waves = WaveQueue {}
     s.net.curation = Curation {}
