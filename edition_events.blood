@@ -83,7 +83,11 @@ fn State.curate(mut s: State, event: EditionEvent) {
         }
         return
     }
-    s.net.curation.error = ""
+    // Selecting text or paging through a long description does not edit it.
+    if !(page == .Edit && (event is .Lines || (event is .Paragraph { change, .. } && change.operation is .Select))) {
+        s.net.curation.error = ""
+        s.net.curation.invalid = .None
+    }
     if page == .Recovery && event is .Discard && s.can_curate() {
         // Discard the local copy only. A timed-out operation may have committed.
         s.net.curation.settled = true
@@ -106,6 +110,7 @@ fn State.curate(mut s: State, event: EditionEvent) {
         return
     }
     if !s.can_curate() || ed.stamp(s.net.advertised) != op.first {
+        s.net.curation.invalid = .None
         s.net.curation.error = "The library changed. Return to the book and refresh."
         return
     }
@@ -142,8 +147,11 @@ fn State.curate(mut s: State, event: EditionEvent) {
         } else if event is .Review {
             let updated = op.clone()
             updated.fields = metadata_edits(ed, s.net.curation.values)
-            s.net.curation.error = metadata_problem(updated.fields, s.net.curation.values)
-            if !s.net.curation.error.is_empty() { return }
+            if metadata_problem(updated.fields, s.net.curation.values) is .Some((field, message)) {
+                s.net.curation.invalid = .Some(field)
+                s.net.curation.error = message.clone()
+                return
+            }
             s.net.curation.draft = .Some(move updated)
             s.net.curation.page = .Review
         }
@@ -173,8 +181,12 @@ fn State.edition_event(mut s: State, event: EditionEvent, mut cmds: ui.Cmds<Msg>
     }
     s.curate(event)
     let page = s.net.curation.page
-    if from == page && !(event is .Page || event is .Lines || event is .Append) { return }
     let root = body.child("curate")
+    if page == .Edit && event is .Review && s.net.curation.invalid is .Some(field) {
+        s.form_target(s.net.curation.input_id(field), mut cmds)
+        return
+    }
+    if from == page && !(event is .Page || event is .Lines || event is .Append) { return }
     if page == .Closed && !trigger.is_none() { s.form_target(trigger, mut cmds) }
     else if page == .Edit && (event is .Lines || event is .Append) && !s.net.curation.description.lines.is_empty() {
         let d = s.net.curation.description
@@ -187,7 +199,7 @@ fn State.edition_event(mut s: State, event: EditionEvent, mut cmds: ui.Cmds<Msg>
             let label = if (prior < offset && rows.len() > MATCH_BATCH) || offset == 0 { "Next" } else { "Previous" }
             s.form_target(root.child("$page").child("pages").child(label), mut cmds)
         }
-    } else if page == .Edit { s.form_target(root.child("$page").child("field-0").child("value"), mut cmds) }
+    } else if page == .Edit { s.form_target(s.net.curation.input_id(0), mut cmds) }
     else if page == .Search { s.form_target(root.child("$page").child("search"), mut cmds) }
     else if page == .Review || page == .Recovery || page == .Leave {
         s.form_target(root.child("buttons").child("Back"), mut cmds)

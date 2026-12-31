@@ -377,3 +377,75 @@ test "a conflicted edition that moved to Private cannot broaden the Shared scope
     assert s.browser.scope == "shared" && s.current.is_none() && s.net.catalog_ready
     assert s.books.len() == 1 && s.net.shelf[0].audio == "a" && s.net.shelf[0].ebook.is_empty()
 }
+
+test "edition validation returns from Review to the invalid field with its explanation" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 1030.0] {
+            let s = curator()
+            s.net.request = 1
+            s.net.progress.path = "unused"
+            s.net.curation.path = "unused"
+            let scene = ui.Scene.new<Msg>(width, 400.0)
+            let shell = ui.FakeShell {}
+            let cmds = ui.Cmds.new<Msg>()
+            s.edition_event(.Edit { item: "letter" }, mut cmds)
+            settle_form(mut s, mut scene, mut shell)
+            let root = ui.key("window").child("page").child("curate")
+            let scroll = root.child("${s.net.curation.page}")
+            let review = root.child("buttons").child("Review")
+            let original = s.net.curation.values.clone()
+            // Input index, corrected field, and candidate value.
+            let cases: Vec<(u64, u64, str)> = [
+                (0, 0, original[0].clone()), (0, 0, " "),
+                (1, 1, std.text.repeat("A", 4097)),
+                (3, 2, "5"), (3, 3, std.text.repeat("1", 129)),
+                (4, 4, std.text.repeat("a", 257)),
+                (5, 5, std.text.repeat("Part of an old letter.\n", 3200))
+            ]
+            for test_case in cases {
+                let (changed, field, text) = test_case
+                s.curate(.Set { field: changed, text: text.clone() })
+                if field == 5 { s.edition_event(.Lines { offset: 6 }, mut cmds) }
+                s.form_target(review, mut cmds)
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.focused() == review
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                let group = scroll.child("field-$field")
+                let target = group.child(if field == 5 { "line-6" } else { "value" })
+                expect_in_view(scene, scroll, target)
+                assert s.net.curation.page == .Edit && !s.net.curation.error.is_empty()
+                let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+                let .Some(error) = scene.rect_of(group.child("error")) else { assert false; return }
+                assert error.y >= view.y - 0.1 && error.y + error.h <= view.y + view.h + 0.1
+                assert scene.rect_of(root.child("error")).is_none()
+                form_key(mut s, mut scene, mut shell, .Tab)
+                if field == 5 {
+                    assert scene.focused() == group.child("line-7")
+                    form_key(mut s, mut scene, mut shell, .End)
+                    assert s.net.curation.invalid == .Some(5) && !s.net.curation.error.is_empty()
+                    s.edition_event(.Lines { offset: 12 }, mut cmds)
+                    settle_form(mut s, mut scene, mut shell)
+                    expect_in_view(scene, scroll, group.child("line-12"))
+                    assert s.net.curation.invalid == .Some(5) && !s.net.curation.error.is_empty()
+                    scene.input_with(mut s, .Commit { text: "x" }, draw_book_window, test_reader_event)
+                    settle_form(mut s, mut scene, mut shell)
+                    assert s.net.curation.invalid.is_none() && s.net.curation.error.is_empty()
+                } else {
+                    let next = scroll.child("field-${field + 1}").child(if field == 4 { "line-0" } else { "value" })
+                    assert scene.focused() == next
+                }
+                s.curate(.Set { field: changed, text: original[changed].clone() })
+                assert s.net.curation.error.is_empty()
+            }
+            s.curate(.Set { field: 5, text: std.text.repeat("Page\n", 13000) })
+            s.curate(.Review)
+            assert s.net.curation.invalid == .Some(5)
+            s.books[0].editions[0].generation = "changed"
+            s.curate(.Lines { offset: 6 })
+            assert s.net.curation.invalid.is_none() && s.net.curation.error.contains("library changed")
+            scene.close()
+        }
+    }
+}

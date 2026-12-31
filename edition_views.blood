@@ -83,6 +83,14 @@ fn match_choices(mut v: ui.View<Msg>, s: State, ed: Edition, a: Account, t: Pale
     }
 }
 
+fn Curation.group_id(c: Curation, field: u64) -> ui.Id {
+    ui.key("window").child("page").child("curate").child("${c.page}").child("field-$field")
+}
+
+fn Curation.input_id(c: Curation, field: u64) -> ui.Id {
+    c.group_id(field).child(if field == 5 { "line-${c.description.offset}" } else { "value" })
+}
+
 fn metadata_form(mut v: ui.View<Msg>, c: Curation, t: Palette) {
     let spec = field_style(mut v, t)
     for field in 0..c.values.len() {
@@ -92,6 +100,10 @@ fn metadata_form(mut v: ui.View<Msg>, c: Curation, t: Palette) {
                 v.text("label", label, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
                 if field == 5 { v.text("rows", "One paragraph per field", v.style(type_style(t.tint(0.76), 14.0))) }
                 if field == 1 { v.text("split", "Separate names with ;", v.style(type_style(t.tint(0.76), 14.0))) }
+            }
+            if c.invalid == .Some(field) {
+                account_text(mut v, t, "error", c.error)
+                v.describe_live_polite()
             }
             if field == 5 { description_fields(mut v, c.description, t, spec) }
             else {
@@ -167,7 +179,7 @@ fn curation_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 }
             } else { account_text(mut v, t, "changed", "The library has changed. Check the latest editions before making a new request.") }
         }
-        if !c.error.is_empty() { account_text(mut v, t, "error", c.error); v.describe_live_polite() }
+        if c.invalid.is_none() && !c.error.is_empty() { account_text(mut v, t, "error", c.error); v.describe_live_polite() }
         if page == .Saving { return }
         v.row("buttons", ui.Box { w: .Fixed { pt: size }, gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
             action(mut v, t, "Back", .Curate { event: .Back })

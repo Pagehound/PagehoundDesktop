@@ -75,6 +75,7 @@ fn description_fields(mut v: ui.View<Msg>, d: DescriptionInput, t: Palette, spec
         v.text_field("line-$n", "Paragraph ${n + 1}", d.lines[i], spec, |move change| {
             .Curate { event: .Paragraph { n, change: move change } }
         })
+        v.describe_label("Description, paragraph ${n + 1}")
     }
     v.row("navigate", ui.Box { gap: 4.0 }) { mut v =>
         if d.offset >= DESCRIPTION_ROWS {

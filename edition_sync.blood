@@ -11,6 +11,7 @@ struct Curation {
     query: str = ""
     start: u64 = 0
     error: str = ""
+    invalid: Option<u64> = .None
     path: str = ""
     stored: str = ""
     ready: bool = false

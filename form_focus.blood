@@ -155,13 +155,26 @@ priv fn form_order(scene: ui.Scene<Msg>, root: ui.Id) -> Vec<ui.Id> {
     move ids
 }
 
-priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
-    let .Some(tile) = scene.rect_of(id) else { return false }
+priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id, field: ui.Id) -> bool {
+    let .Some(control) = scene.rect_of(id) else { return false }
     let .Some(index) = scene.slab.v.decl.find(id) else { return false }
     let parent = scene.slab.v.decl.parent[index.to_u64()]
     while parent != ui.NO_NODE {
         let outer = scene.slab.v.decl.id[parent.to_u64()]
         if scene.scroll_range_of(outer) is .Some(range) && scene.rect_of(outer) is .Some(view) {
+            let tile = control
+            if !field.is_none() {
+                // Include the label and error above the input, never the
+                // following paragraphs of a long description.
+                for key in ["line", "error"] {
+                    if scene.rect_of(field.child(key)) is .Some(header) && header.y <= control.y &&
+                        control.y + control.h - header.y <= view.h {
+                        tile.h = control.y + control.h - header.y
+                        tile.y = header.y
+                        break
+                    }
+                }
+            }
             let inset: f32 = if tile.h + 16.0 <= view.h { 8.0 } else { 0.0 }
             let dy = if tile.y < view.y + inset || tile.h >= view.h { tile.y - view.y - inset }
                 else if tile.y + tile.h > view.y + view.h - inset { tile.y + tile.h - view.y - view.h + inset }
@@ -258,7 +271,19 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         target = order[((start + request.steps % n + n) % n).to_u64()]
     }
     let reveal = target
-    if s.settings == .Account {
+    let field = ui.Id.none()
+    if s.net.curation.page == .Edit {
+        let c = s.net.curation
+        for i in 0..c.values.len() {
+            if target != c.input_id(i) { continue }
+            field = c.group_id(i)
+            if request.attempts == 0 && c.invalid == .Some(i) && scene.rect_of(field.child("error")).is_none() {
+                s.form = FormFocus { target, attempts: 1 }
+                return ui.Id.none()
+            }
+            break
+        }
+    } else if s.settings == .Account {
         let form = login_form()
         if root == form.child("forget") { reveal = context_row(scene, form, root, target) }
         for field in [LoginField.Server, .User, .Password] {
@@ -305,7 +330,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             if ids[i] == p.theme { reveal = options.child("choices").child("lists").child("main").index(i); break }
         }
     }
-    if request.attempts < 3 && reveal_control(mut scene, reveal) {
+    if request.attempts < 3 && reveal_control(mut scene, reveal, field) {
         s.form = FormFocus { target, attempts: request.attempts + 1 }
         return ui.Id.none()
     }
