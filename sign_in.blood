@@ -124,6 +124,7 @@ fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
         }
         if c.catalog_ready {
             if !c.no_reading || c.managed_settings() { settings_link(mut v, t, "defaults", "Reading and listening", .Narration, .Defaults) }
+            if s.download_settings_ready() { settings_link(mut v, t, "downloads", "Downloads", .Download, .Storage) }
             settings_link(mut v, t, "activity", "Activity", .Activity, .Jobs)
             if s.may_switch() { action(mut v, t, "On this device", .LocalLibrary) }
         }

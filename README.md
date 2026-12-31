@@ -75,7 +75,7 @@ In **Text**, preview a passage as you change the typeface, size, spacing and pag
 
 ### Read and listen offline
 
-With a saved sign-in and download permission, open **••• → Download** and choose **Keep offline** for an ebook or **Keep audiobook offline** for all tracks. If the server is unavailable at launch, choose **Open downloads**. Reconnect at least every seven days. You can remove the copy from the same book menu.
+With a saved sign-in and download permission, open **••• → Download** and choose **Keep offline** for an ebook or **Keep audiobook offline** for all tracks. If the server is unavailable at launch, choose **Open downloads**. Reconnect at least every seven days. Use **Settings → Downloads** to check space or remove copies. Select all libraries to see the total and **Remove all**.
 
 When you reconnect, open the book and choose **Review offline place**. Compare the passages or listening times. **Use offline place** updates the server. **Keep server place** updates your download. If the match between editions has changed, you can bookmark the offline place instead. Close the book to decide later.
 

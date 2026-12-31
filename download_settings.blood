@@ -1,0 +1,273 @@
+namespace pagehound_desktop
+
+const DOWNLOAD_PAGE: u64 = 12
+
+@derive(Eq)
+struct Removal {
+    // The checksum identifies the ordered list, account and offline places.
+    // An empty item selects the whole account only in the unfiltered view.
+    checksum: str
+    scope: str
+    item: str
+}
+
+enum StorageAction {
+    Page { start: u64 }
+    Ask { removal: Removal }
+    Confirm { removal: Removal }
+    Cancel
+}
+
+struct DownloadPanel {
+    start: u64 = 0
+    prompt: Option<Removal> = .None
+    error: str = ""
+}
+
+fn DownloadIndex.digest(a: DownloadIndex) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(a))))
+}
+
+fn State.download_settings_ready(s: State) -> bool {
+    let d = s.kept
+    s.online() && s.net.catalog_ready && d.checked && !d.open && !d.suspend && !d.purge && !d.reconcile &&
+        !d.unreadable && !d.grant_error && !d.access.is_empty() && !d.checksum.is_empty() &&
+        !d.index.scope.is_empty() && d.index.scope == s.kept_scope()
+}
+
+fn State.managed_downloads(s: State) -> Vec<u64> {
+    if !s.download_settings_ready() { return [] }
+    let d = s.kept
+    let scope = s.browser.scope
+    let rows: Vec<u64> = []
+    for i in 0..d.index.books.len() {
+        let e = d.index.books[i].edition
+        if scope.is_empty() || e.visibility == scope || scope == "id:${e.library}" { rows.push(i) }
+    }
+    move rows
+}
+
+fn State.storage_busy(s: State) -> bool {
+    s.download.handle != 0 || s.login.worker != 0 || s.net.loading() || s.net.reload || s.net.job == .Renew ||
+        s.net.renew_download || s.net.action_pending() || s.kept.accepted.is_some() || s.net.decisions.accepted.is_some() ||
+        (!s.net.decisions.checking.is_empty() && !s.net.decisions.failed) || s.net.transfer.stage != .Closed
+}
+
+// Commit the shorter list before unlinking anything. Only names derived
+// from the old, verified index are eligible for deletion.
+fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let stale = "Downloads changed. Refresh the library and try again."
+    if s.storage_busy() { return "Wait for the current save to finish." }
+    let rows = s.managed_downloads()
+    if rows.is_empty() || (item.is_empty() && !s.browser.scope.is_empty()) { return stale }
+    let .Some(old) = s.kept.read_index() else { return stale }
+    if old.digest() != s.kept.checksum || s.kept.index.digest() != s.kept.checksum { return stale }
+    let next = old.clone()
+    if item.is_empty() { next.books.clear() }
+    else {
+        let .Some(n) = next.find(item) else { return stale }
+        if !rows.contains(n) { return stale }
+        let _ = next.books.try_remove(n)
+    }
+    if !s.kept.store(move next) { return "Couldn’t update the downloads list. Your copies are still here." }
+    s.close_comparison()
+    let failed = false
+    for b in old.books {
+        if !item.is_empty() && b.edition.item != item { continue }
+        for part in 0..b.parts() {
+            let path = "${s.kept.root}/${b.part_key(old.scope, part)}"
+            if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { failed = true }
+        }
+    }
+    if failed { "Couldn’t delete every file. Refresh the library to retry." } else { "" }
+}
+
+fn download_setting() -> ui.Id {
+    ui.key("window").child("page").child("settings").child("appearance").child("account").child("downloads")
+}
+
+fn storage_root() -> ui.Id { ui.key("window").child("page").child("storage").child("copies") }
+
+fn storage_start(requested: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    std.num.min(requested / DOWNLOAD_PAGE, (count-1) / DOWNLOAD_PAGE) * DOWNLOAD_PAGE
+}
+
+fn State.removal(s: State, item: str) -> Removal {
+    Removal { item: item.clone(), checksum: s.kept.checksum.clone(), scope: s.browser.scope.clone() }
+}
+
+fn State.storage_event(mut s: State, event: StorageAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc } {
+    if s.settings != .Storage || s.preview.is_some() || s.current.is_some() || s.net.confirm_logout { return }
+    let rows = s.managed_downloads()
+    let root = storage_root()
+    let start = storage_start(s.kept.panel.start, rows.len())
+    let prompt = s.kept.panel.prompt.clone()
+    let focus = start
+    if event is .Cancel {
+        if prompt is .Some(p) && p.item.is_empty() && rows.len() > 1 && s.browser.scope.is_empty() {
+            s.kept.panel = DownloadPanel { start }
+            s.form_target(root.child("Remove all"), mut cmds)
+            return
+        }
+        if prompt is .Some(p) {
+            for i in start..std.num.min(start + DOWNLOAD_PAGE, rows.len()) {
+                if s.kept.index.books[rows[i]].edition.item == p.item { focus = i }
+            }
+        }
+    } else if event is .Page { start: to } {
+        if prompt.is_some() || to >= rows.len() || (to != start + DOWNLOAD_PAGE && start != to + DOWNLOAD_PAGE) { return }
+        focus = to
+    } else {
+        if rows.is_empty() { return }
+        let pick = match event {
+            .Ask { removal } | .Confirm { removal } => removal.clone()
+            _ => return
+        }
+        if pick != s.removal(pick.item) { return }
+        if pick.item.is_empty() {
+            if !s.browser.scope.is_empty() || rows.len() < 2 { return }
+        } else {
+            focus = for i in start..std.num.min(start + DOWNLOAD_PAGE, rows.len()) {
+                if s.kept.index.books[rows[i]].edition.item == pick.item { break i }
+            } else { return }
+        }
+        if event is .Ask {
+            if prompt.is_some() { return }
+            s.kept.panel = DownloadPanel { start, prompt: .Some(move pick) }
+            s.form_target(root.child("confirm").child("Cancel"), mut cmds)
+            return
+        }
+        if prompt != .Some(pick.clone()) || s.storage_busy() { return }
+        let message = s.remove_downloads(pick.item)
+        let count = s.managed_downloads().len()
+        if count == 0 {
+            s.settings = .Appearance
+            s.kept.panel = DownloadPanel {}
+            if !message.is_empty() { s.net.notice = message.clone() }
+            s.form_target(download_setting(), mut cmds)
+            return
+        }
+        focus = std.num.min(count-1, focus)
+        s.kept.panel.error = move message
+    }
+    s.kept.panel.start = storage_start(focus, rows.len())
+    s.kept.panel.prompt = .None
+    if focus < rows.len() { s.form_target(root.child("row-$focus").child("Remove"), mut cmds) }
+    else { s.form_target(root.child("Settings"), mut cmds) }
+}
+
+
+priv fn medium_name(b: KeptBook) -> str { if b.sound.is_some() { "Audiobook" } else { "Ebook" } }
+
+priv fn removal_confirmation(mut v: ui.View<Msg>, s: State, t: Palette, pick: Removal) {
+    let books = s.kept.index.books
+    let stale = pick != s.removal(pick.item)
+    let title = ""
+    let changed: u64 = 0
+    if !stale {
+        for b in books {
+            if !pick.item.is_empty() && pick.item != b.edition.item { continue }
+            if b.changed { changed += 1 }
+            if !pick.item.is_empty() { title = "Remove the ${std.text.lower(medium_name(b))} of “${b.title}” from this device?" }
+        }
+        if pick.item.is_empty() { title = "Remove all ${books.len()} downloads from this device?" }
+    }
+    if title.is_empty() { title = "Downloads changed. Review the list again." }
+    v.text_box("question", title, .Fill, .Hug, v.style(type_style(t.ink, 24.0, ui.FACE_USER)))
+    v.describe_heading()
+    if changed > 0 {
+        account_text(mut v, t, "loss", if changed == 1 { "This also deletes one unsynced place." }
+            else { "This also deletes $changed unsynced places." })
+    }
+    if !stale && s.storage_busy() {
+        account_text(mut v, t, "wait", "Wait for the current save to finish.")
+    }
+    v.row("confirm", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        action(mut v, t, "Cancel", .Storage { event: .Cancel }, true)
+        if !stale && !s.storage_busy() {
+            action(mut v, t, if pick.item.is_empty() { "Remove all" } else { "Remove" },
+                .Storage { event: .Confirm { removal: pick.clone() } })
+        }
+    }
+}
+
+fn storage_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let size = std.num.min<f32>(680.0, width)
+    let d = s.kept
+    v.col("storage", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.scroll("copies", ui.Box { h: .Fill, w: .Fixed { pt: size }, gap: 14.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            action(mut v, t, "Settings", .Settings { screen: .Appearance })
+            let rows = s.managed_downloads()
+            if rows.is_empty() {
+                let empty = if !s.download_settings_ready() { "Refresh the library to check your downloads." }
+                    else if s.browser.scope.is_empty() { "No books downloaded." } else { "No downloads in this library." }
+                account_text(mut v, t, "unavailable", empty)
+                return
+            }
+            if d.panel.prompt is .Some(pick) { removal_confirmation(mut v, s, t, pick); return }
+            let used: u64 = 0
+            for n in rows { used += d.index.books[n].bytes }
+            let all = s.browser.scope.is_empty()
+            let amount = if all { "${file_size_text(used)} of 4 GiB" } else { file_size_text(used) }
+            let line = ui.Box { gap: 8.0, justify: .SpaceBetween, align: .Center }
+            let group = if size >= 410.0 { v.open_row("title", line) } else { v.open_col("title", ui.Box { gap: 4.0 }) }
+            v.text("heading", "Downloads", v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+            v.describe_heading()
+            v.text("size", amount, v.style(type_style(t.tint(0.76), 16.0)))
+            v.end(move group)
+            if all {
+                v.row("usage", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>
+                    v.rect("used", ui.Box { w: .Fixed { pt: std.num.max<f32>(2.0, size * used.to_f32() / DOWNLOAD_CAP.to_f32()) },
+                        h: .Fill, style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.5 }) })
+                }
+                v.decorative()
+            }
+            if !d.panel.error.is_empty() {
+                account_text(mut v, t, "error", d.panel.error)
+                v.describe_live_polite()
+            }
+            let start = storage_start(d.panel.start, rows.len())
+            let end = std.num.min(rows.len(), start + DOWNLOAD_PAGE)
+            for i in start..end {
+                let b = d.index.books[rows[i]]
+                let format = medium_name(b)
+                let caption = "$format · ${file_size_text(b.bytes)}"
+                v.row("row-$i", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                    if size >= 400.0 {
+                        glyph(mut v, "format", if b.sound.is_some() { .Headphones } else { .Book }, 24.0, t.accent)
+                        v.decorative()
+                    }
+                    v.col("edition", ui.Box { gap: 4.0 }) { mut v =>
+                        v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+                        let info = if b.author.is_empty() { caption.clone() } else { "${b.author} · $caption" }
+                        v.text_box("info", info, .Fill, .Hug, v.style(type_style(t.tint(0.75), 15.0)))
+                    }
+                    if b.edition.visibility == "private" {
+                        glyph(mut v, "private", .Lock, 18.0, t.accent)
+                        v.describe_label("Private")
+                    }
+                    let hit = row_target(mut v, t)
+                    hit.w = .Hug
+                    hit.min_h = 44.0
+                    v.row("Remove", hit) { mut v =>
+                        activate(mut v, .Storage { event: .Ask { removal: s.removal(b.edition.item) } }, "Remove ${b.title}, $format")
+                        v.text("remove", "Remove", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
+                        v.decorative()
+                    }
+                }
+            }
+            if rows.len() > DOWNLOAD_PAGE {
+                let count = "${start+1}–$end of ${rows.len()}"
+                let compact = size < 350.0 && start > 0 && end < rows.len()
+                if compact { v.text("count", count, v.style(type_style(t.tint(0.75), 15.0))) }
+                v.row("pages", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    if start > 0 { action(mut v, t, "Previous", .Storage { event: .Page { start: start - DOWNLOAD_PAGE } }) }
+                    if !compact { v.text("count", count, v.style(type_style(t.tint(0.75), 15.0))) }
+                    if end < rows.len() { action(mut v, t, "Next", .Storage { event: .Page { start: end } }) }
+                }
+            }
+            if all && rows.len() > 1 { action(mut v, t, "Remove all", .Storage { event: .Ask { removal: s.removal("") } }) }
+        }
+    }
+}

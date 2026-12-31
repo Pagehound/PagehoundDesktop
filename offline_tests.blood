@@ -467,6 +467,7 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         assert s.kept.index.books[0].sound is .Some(followed) && followed.frame == to_frame(saved.seconds)
         assert s.books[i].editions[0].revision() == saved.revision && s.net.progress.pending.is_none()
         s.kept.index.books[0].changed = true
+        assert s.kept.store(s.kept.index.clone())
         s.change_book_page(.Options, mut c)
         s.original_event(.Open, mut c)
         s.original_event(.Keep { row: 0, remove: true }, mut c)

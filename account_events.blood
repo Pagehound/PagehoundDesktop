@@ -465,6 +465,13 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.kept.forgetting = true
         return
     }
+    if msg is .Storage { event } {
+        if s.online() && s.settings == .Storage { s.net.usage.input(wall_ms(), false) }
+        s.storage_event(event, mut cmds)
+        return
+    }
+    if msg is .Settings { screen: .Storage } && (s.settings != .Appearance || s.net.confirm_logout ||
+        s.kept.confirm_reset || !s.download_settings_ready()) { return }
     if msg is .OfflineBook { event } {
         if s.kept.unreadable && s.online() && s.settings == .Appearance && !s.net.confirm_logout {
             let root = ui.key("window").child("page").child("settings").child("appearance").child("downloads")
@@ -636,7 +643,12 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     }
     if before != s.settings {
         s.form = FormFocus {}
-        if s.settings == .Defaults || s.settings == .Profile {
+        if before == .Storage || s.settings == .Storage { s.kept.panel = DownloadPanel {} }
+        if s.settings == .Storage {
+            s.form_target(storage_root().child("Settings"), mut cmds)
+        } else if s.settings == .Appearance && before == .Storage && s.download_settings_ready() {
+            s.form_target(download_setting(), mut cmds)
+        } else if s.settings == .Defaults || s.settings == .Profile {
             let body = if s.settings == .Profile { "account" } else { "defaults" }
             s.form_target(ui.key("window").child("page").child("personal").child(body).child("back"), mut cmds)
         } else if s.settings == .Appearance && (before == .Defaults || before == .Profile) {

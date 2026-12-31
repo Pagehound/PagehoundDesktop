@@ -1,0 +1,181 @@
+namespace pagehound_desktop
+
+priv fn storage_fixture() -> State needs { std.sys.Clock } {
+    let s = album(2)
+    s.current = .None
+    s.panel = .None
+    s.book_page = .Summary
+    s.settings = .Appearance
+    s.net.request = 1
+    s.net.origin = "https://localhost:1"
+    let .Some(server) = s.net.server else { assert false; return move s }
+    s.login.marker = "scratch"
+    s.login.record = .Some(LoginRecord { user: "a", server: server.clone(), origin: s.net.origin.clone(),
+        tokens: s.net.tokens.clone(), private_scope: false, install: "scratch" })
+    let now = wall_ms()
+    s.kept = Downloads { checked: true, access: "fixture", index: DownloadIndex { scope: s.kept_scope(), issued: now, seen: now } }
+    for i in 0..12 {
+        let b = saved_edition(catalog_edition("item-$i", false, ""))
+        b.edition.visibility = if i == 1 { "private" } else { "shared" }
+        b.title = "The lighthouse at the end of the lane, volume $i"
+        b.edition.library = "north"
+        b.changed = i == 0
+        s.kept.index.books.push(move b)
+    }
+    let ed = s.books[0].editions[0]
+    let last = saved_edition(ed)
+    last.hash = ed.generation.clone()
+    last.bytes = 400
+    last.sound = .Some(KeptAudio { tracks: ed.tracks.clone(), chapters: [] })
+    last.edition.visibility = "shared"
+    last.edition.library = "south"
+    s.kept.index.books.push(move last)
+    s.kept.checksum = s.kept.index.digest()
+    assert s.kept.index.valid(s.kept_scope(), now)
+    assert !s.storage_busy() && s.managed_downloads().len() == 13
+    move s
+}
+
+test "download settings return focus to each trigger and page with the keyboard" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 1024.0] {
+            let s = storage_fixture()
+            let scene = ui.Scene.new<Msg>(width, 430.0)
+            let shell = ui.FakeShell {}
+            let root = storage_root()
+            s.form = FormFocus { target: download_setting() }
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.focused() == download_setting()
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("Settings"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("row-0").child("Remove"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("confirm").child("Cancel"))
+            assert scene.rect_of(root.child("loss")).is_some()
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("row-0").child("Remove"))
+            for _ in 0..12 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("pages").child("Next"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("row-12").child("Remove"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("Remove all"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("confirm").child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("Remove all"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert scene.focused() == download_setting()
+        }
+    }
+}
+
+
+test "download settings require the visible scope, the reviewed places and an idle session" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = storage_fixture()
+        let c = ui.Cmds.new<Msg>()
+        s.settings = .Storage
+        s.browser.scope = "id:empty"
+        assert s.download_settings_ready() && s.managed_downloads().is_empty()
+        s.browser.scope = "private"
+        assert s.managed_downloads() == [1]
+        s.storage_event(.Ask { removal: s.removal("") }, mut c)
+        s.storage_event(.Ask { removal: s.removal("item-0") }, mut c)
+        assert s.kept.panel.prompt.is_none() && !s.remove_downloads("").is_empty()
+        let pick = s.removal("item-1")
+        s.storage_event(.Ask { removal: pick.clone() }, mut c)
+        assert s.kept.panel.prompt == .Some(pick.clone())
+        s.browser.scope = "id:south"
+        assert s.managed_downloads() == [12]
+        s.storage_event(.Confirm { removal: pick.clone() }, mut c)
+        assert s.kept.panel.prompt.is_some()
+        s.browser.scope = "private"
+        s.net.reload = true
+        s.storage_event(.Confirm { removal: pick.clone() }, mut c)
+        assert s.kept.panel.prompt.is_some() && s.storage_busy()
+        s.net.reload = false
+        s.net.decisions.checking = "item-1"
+        assert s.storage_busy()
+        s.decisions_error()
+        assert !s.storage_busy()
+        s.net.decisions.checking = ""
+        s.login.forget = true
+        assert s.managed_downloads().is_empty()
+        s.storage_event(.Confirm { removal: pick.clone() }, mut c)
+        assert s.kept.panel.prompt.is_some()
+        s.login.forget = false
+        s.kept.index.books[1].changed = true
+        s.kept.checksum = s.kept.index.digest()
+        s.storage_event(.Confirm { removal: pick }, mut c)
+        assert s.kept.panel.prompt.is_some() && s.kept.index.books.len() == 13
+    }
+}
+
+test "download settings commit before deleting every track and leave exports alone" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = storage_fixture()
+        let home = ".blood/download-settings-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(home, 448)?
+        s.kept.root = home.clone()
+        let d = s.kept.index.clone()
+        assert s.kept.store(d.clone())
+        for b in d.books {
+            for part in 0..b.parts() {
+                std.sys.Fs.write_atomic("$home/${b.part_key(d.scope, part)}", [1u8])?
+            }
+        }
+        let first = "$home/${d.books[12].part_key(d.scope, 0)}"
+        let second = "$home/${d.books[12].part_key(d.scope, 1)}"
+        std.sys.Fs.write_atomic("$home/export.epub", std.bytes.of_str("copy"))?
+        std.sys.Fs.write_atomic("$home/index", [])?
+        assert !s.remove_downloads("voice").is_empty()
+        assert std.os.exists(first)? && std.os.exists(second)?
+        assert s.kept.store(d.clone())
+        s.net.decisions.checking = "voice"
+        assert !s.remove_downloads("voice").is_empty() && std.os.exists(first)?
+        s.decisions_error()
+        s.settings = .Storage
+        s.kept.panel.start = 12
+        let scene = ui.Scene.new<Msg>(320.0, 430.0)
+        let shell = ui.FakeShell {}
+        let root = storage_root()
+        s.form = FormFocus { target: root.child("row-12").child("Remove") }
+        settle_form(mut s, mut scene, mut shell)
+        for key in [ui.KeyIn.Enter, .Tab, .Enter] { form_key(mut s, mut scene, mut shell, key) }
+        assert s.kept.index.books.len() == 12 && s.kept.panel.start == 0
+        expect_in_view(scene, root, root.child("row-11").child("Remove"))
+        assert !(std.os.exists(first)?) && !(std.os.exists(second)?)
+        for key in [ui.KeyIn.Tab, .Enter, .Tab] { form_key(mut s, mut scene, mut shell, key) }
+        let activity = s.net.usage.latest
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.usage.latest == activity + 1
+        assert s.settings == .Appearance && s.kept.index.books.is_empty()
+        assert scene.focused() == download_setting()
+        let .Some(disk) = s.kept.read_index() else { assert false; return }
+        assert disk.books.is_empty() && std.sys.Fs.read_text("$home/export.epub")? == "copy"
+        std.os.unlink("$home/export.epub")?
+        std.os.unlink("$home/index")?
+        std.os.rmdir(home)?
+    }
+}
+
+test "download settings report an undeletable file after updating the saved list" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = storage_fixture()
+        let home = ".blood/download-settings-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(home, 448)?
+        s.kept.root = home.clone()
+        assert s.kept.store(s.kept.index.clone())
+        let file = "$home/${s.kept.index.books[0].part_key(s.kept.index.scope, 0)}"
+        std.os.mkdir(file, 448)?
+        assert s.remove_downloads("item-0").starts_with("Couldn’t delete")
+        let .Some(disk) = s.kept.read_index() else { assert false; return }
+        assert disk.find("item-0").is_none() && disk.books.len() == 12
+        std.os.rmdir(file)?
+        std.os.unlink("$home/index")?
+        std.os.rmdir(home)?
+    }
+}

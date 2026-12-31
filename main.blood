@@ -13,6 +13,7 @@ enum Msg {
     BookView { target: BookPage }
     Original { event: FileEvent }
     OfflineBook { event: OfflineAction }
+    Storage { event: StorageAction }
     ReviewDownload { choice: ReviewChoice, key: str }
     Upload
     PickFiles

@@ -1,7 +1,7 @@
 namespace pagehound_desktop
 
 @derive(Copy, Eq)
-enum Settings { Closed, Appearance, Privacy, Account, Jobs, Defaults, Profile }
+enum Settings { Closed, Appearance, Privacy, Account, Jobs, Defaults, Profile, Storage }
 
 fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let body = v.style(type_style(t.ink, 17.0))

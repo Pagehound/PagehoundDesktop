@@ -61,6 +61,7 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
             .Closed => .Some(.Library)
             .Appearance => .Some(.Settings)
             .Jobs => .Some(.Activity)
+            .Storage => .Some(.Download)
             .Defaults => .Some(.Narration)
             .Profile => .Some(.Author)
             .Privacy | .Account => .None
@@ -331,7 +332,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         else if s.player.speed_menu is .Some(trigger) { .SpeedMenu { trigger } }
         else if s.settings == .Profile && s.net.personal.confirming { .CancelRevoke }
         else if s.settings == .Defaults && s.net.personal.leaving.is_some() { .LeaveDefaults { discard: false } }
-        else if s.settings == .Jobs || s.settings == .Defaults || s.settings == .Profile { .Settings { screen: .Appearance } }
+        else if s.settings == .Storage && s.kept.panel.prompt.is_some() { .Storage { event: .Cancel } }
+        else if s.settings == .Storage || s.settings == .Jobs || s.settings == .Defaults || s.settings == .Profile { .Settings { screen: .Appearance } }
         else if s.settings == .Privacy { .Settings { screen: if s.from_login { .Account } else { .Appearance } } }
         else if s.kept.forgetting && s.settings == .Account { .OfflineBook { event: .Cancel } }
         else if s.kept.open && s.current.is_none() { .OfflineBook { event: .Back } }
@@ -387,6 +389,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
             else { book_panel(mut v, s, s.books[i], t, width) }
         } else if s.online() && (s.settings == .Profile || s.settings == .Defaults) {
             personal_screen(mut v, s, t, width)
+        } else if s.online() && s.settings == .Storage {
+            storage_page(mut v, s, t, width)
         } else if s.online() && s.settings == .Jobs {
             jobs_page(mut v, s, t, width)
         } else if s.settings == .Account {

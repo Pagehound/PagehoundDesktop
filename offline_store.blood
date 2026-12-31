@@ -34,6 +34,8 @@ struct DownloadIndex {
 struct DownloadRecord { index: DownloadIndex, checksum: str }
 
 struct Downloads {
+    panel: DownloadPanel = DownloadPanel {}
+    checksum: str = ""
     root: str = ""
     index: DownloadIndex = DownloadIndex {}
     checked: bool = false
@@ -126,9 +128,10 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
 
 fn Downloads.store(mut d: Downloads, move next: DownloadIndex) -> bool needs { std.sys.Fs } {
     if !d.ready() { return false }
-    let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(next))))
-    let bytes = std.bytes.of_str(std.json.encode(DownloadRecord { index: next.clone(), checksum }))
+    let checksum = next.digest()
+    let bytes = std.bytes.of_str(std.json.encode(DownloadRecord { index: next.clone(), checksum: checksum.clone() }))
     if bytes.len() > 4194304 || (try std.sys.Fs.write_atomic("${d.root}/index", bytes)) is .Err { return false }
+    d.checksum = move checksum
     d.index = move next
     true
 }
@@ -442,21 +445,23 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
     let found = next.find(pick.edition.item)
     if remove {
         let .Some(n) = found else { return }
+        let pending = s.removal(pick.edition.item)
+        if s.net.originals.removing == .Some(row) && s.net.originals.removal != .Some(pending.clone()) {
+            s.net.originals.removing = .None
+            s.net.originals.removal = .None
+            s.net.originals.message = "Downloads changed. Review the list again."
+            return
+        }
         if next.books[n].changed && s.net.originals.removing != .Some(row) {
             s.net.originals.removing = .Some(row)
+            s.net.originals.removal = .Some(move pending)
             s.net.originals.message = "Removing this copy also deletes your offline place."
             return
         }
         s.net.originals.removing = .None
-        let _ = next.books.try_remove(n)
-        if !s.kept.store(move next) { s.net.originals.message = "Couldn’t remove the download."; return }
-        s.close_comparison()
-        s.net.originals.message = ""
-        for i in 0..pick.parts() {
-            let path = "${s.kept.root}/${pick.part_key(s.kept.index.scope, i)}"
-            std.os.unlink_bytes_quiet(std.bytes.of_str(path))
-            if (try std.sys.Fs.lstat(path)) is .Ok { s.net.originals.message = "Couldn’t delete the file. Refresh the library to retry." }
-        }
+        s.net.originals.removal = .None
+        let message = s.remove_downloads(pick.edition.item)
+        s.net.originals.message = move message
         return
     }
     if found.is_some() { return }
