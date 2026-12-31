@@ -1,0 +1,115 @@
+namespace pagehound_desktop
+
+// A collection save can replace the list, reorder it, and reset paging.
+// Resolve the final row by identity only after the refresh has settled.
+struct ListReturn {
+    prior: ui.Id = ui.Id.none()
+    trigger: ui.Id = ui.Id.none()
+    book: str = ""
+    group: str = ""
+    member: str = ""
+    online: bool
+    cancel_delete: bool = false
+    deleting: bool = false
+}
+
+fn State.editing_list(s: State) -> bool {
+    s.edit is .Create || s.edit is .Rename || s.edit is .Delete
+}
+
+fn State.collection_root(s: State) -> ui.Id {
+    if s.settings != .Closed || s.net.transfer.stage != .Closed || s.preview.is_some() { return ui.Id.none() }
+    if s.current is .Some(i) {
+        if i >= s.books.len() { return ui.Id.none() }
+        if !s.online() && s.panel == .Details && s.book_page == .Summary {
+            if s.editing_list() { return s.reading_panel(i) }
+            return ui.key("window").child("page").child("details-${s.books[i].id()}").child("body").child("collections")
+        }
+        if !s.online() || s.panel != .Collections { return ui.Id.none() }
+        return ui.key("window").child("page").child("panel").child("collections-${s.books[i].id()}")
+    }
+    if s.browser.section != .Collections || s.browser.filters || s.kept.open { return ui.Id.none() }
+    s.browser.scroller()
+}
+
+fn State.focus_list_editor(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.editing_list() { return }
+    let root = s.collection_root()
+    if root.is_none() { return }
+    let editor = root.child("edit")
+    s.form_target(if s.edit is .Delete { editor.child("commands").child("Cancel") } else { editor.child("draft") }, mut cmds)
+}
+
+fn State.list_return(s: State, msg: Msg) -> Option<ListReturn> {
+    let prior = s.collection_root()
+    if prior.is_none() { return .None }
+    let q = s.net.collections
+    let back = ListReturn { prior, online: s.online(), group: s.browser.group.clone() }
+    if s.current is .Some(i) { back.book = s.books[i].id() }
+    if msg is .RetryCollection || msg is .DiscardCollection {
+        if !s.online() || q.problem.is_empty() || q.unavailable { return .None }
+        let label = if msg is .DiscardCollection { "Discard edit" } else { q.first_action() }
+        back.trigger = collection_actions().child(label)
+        if q.pending is .Some(p) {
+            if s.current is .Some(i) {
+                if s.books[i].is_member(p.op.member) || s.books[i].is_member(p.next_member) { back.member = p.op.item.clone() }
+            } else { back.deleting = p.op.action == "delete" && p.op.item == back.group }
+        } else if q.refresh {
+            if q.after_read is .Membership { id, book } && s.current is .Some(i) && s.books[i].is_member(book) {
+                back.member = id.clone()
+            } else if q.after_read is .Deleted { id } { back.deleting = id == back.group }
+        }
+    } else if s.online() && !q.free() { return .None }
+    else if msg is .Membership { id } {
+        if back.book.is_empty() || !(s.edit is .None) { return .None }
+        let .Some(j) = s.personal(id) else { return .None }
+        back.trigger = prior.index(j).child("member-$id")
+        back.member = id.clone()
+    } else if (msg is .Save || msg is .Cancel) && s.editing_list() {
+        back.cancel_delete = s.edit is .Delete && msg is .Cancel
+        back.deleting = s.edit is .Delete && msg is .Save
+    } else { return .None }
+    .Some(move back)
+}
+
+fn State.restore_list_focus(mut s: State, scene: ui.Scene<Msg>) {
+    let .Some(back) = std.mem.replace(mut s.list_focus, .None) else { return }
+    let root = s.collection_root()
+    if root.is_none() || !s.form.target.is_none() || s.form.steps != 0 || !(s.edit is .None) ||
+        s.online() != back.online || s.current.is_some() != !back.book.is_empty() { return }
+    if s.current is .Some(i) {
+        if s.books[i].id() != back.book { return }
+    } else if s.browser.group != back.group && !(back.deleting && s.browser.group.is_empty()) { return }
+    let q = s.net.collections
+    let old_editor = scene.rect_of(back.prior.child("edit")).is_some()
+    if !old_editor && !scene.focused().is_none() && scene.focused() != back.trigger { return }
+    if s.online() && !q.problem.is_empty() {
+        s.form.target = collection_actions().child(q.first_action())
+        return
+    }
+    if old_editor || (s.online() && (!q.free() || scene.rect_of(back.prior.child("status")).is_some() ||
+        scene.rect_of(back.prior.child("crumb").child("status")).is_some())) {
+        s.list_focus = .Some(move back)
+        return
+    }
+    if !back.book.is_empty() {
+        if s.personal(back.member) is .Some(j) { s.form.target = root.index(j).child("member-${back.member}") }
+        else { s.form.target = root.child("lists").child("New collection") }
+    } else if s.browser.group.is_empty() {
+        s.form.target = root.child("New collection")
+    } else if s.personal(s.browser.group).is_some() {
+        let parent = if scene.rect_of(root.child("crumb").child("edit-list")).is_some() { root.child("crumb") } else { root }
+        s.form.target = parent.child("edit-list").child(if back.cancel_delete { "Delete" } else { "Rename" })
+    }
+}
+
+priv fn collection_actions() -> ui.Id {
+    ui.key("window").child("page").child("collection-notice").child("actions")
+}
+
+fn ListSync.first_action(q: ListSync) -> str {
+    if q.unavailable { return "Reload" }
+    if q.pending is .Some(p) && p.op.action == "delete" { return "Retry delete" }
+    if q.refresh || q.pending.is_some() { return "Retry" }
+    "Discard edit"
+}

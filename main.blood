@@ -233,6 +233,7 @@ struct State {
     form: FormFocus = FormFocus {}
     form_keyboard: bool = false
     mark_focus: Option<MarkReturn> = .None
+    list_focus: Option<ListReturn> = .None
     form_cursor: ui.Id = ui.Id.none()
     form_size: ui.Size = ui.Size.new(0.0, 0.0)
     window_width: f32 = 1080.0
@@ -356,7 +357,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
         .OpenPolicy => {
             if s.settings == .Privacy { s.link_failed = Audio.open_policy() != 0 }
         }
-        .Edit { task } => s.begin_edit(task)
+        .Edit { task } => {
+            s.begin_edit(task)
+            s.focus_list_editor(mut cmds)
+        }
         .Draft { text } => s.draft = text.clone()
         .Save => s.save_edit()
         .Cancel => s.cancel_edit()

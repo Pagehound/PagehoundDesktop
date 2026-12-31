@@ -188,6 +188,8 @@ The [disposable HTTPS check](../tools/test-server) opens a 25 MiB book with a da
 
 [Sign-in and bookmark tests](../short_window_tests.blood) check short windows. Enter advances through the sign-in fields and brings errors into view. Tab stays inside the bookmark editor while it is open. Escape cancels the edit. When a server save reorders bookmarks, focus follows the same note. Deletion prompts start on Cancel.
 
+[Collections](../collection_focus_tests.blood) keep the name and actions together while editing. Tab and Shift+Tab cycle inside the editor. Escape returns to the shelf or book. After **Create and add**, focus moves to the new collection when the server has finished both changes and refreshed the list. A failed second step can be retried separately.
+
 [Keyboard navigation](../keyboard_tests.blood) scrolls to the focused filter, chapter, passage or text setting. Arrow keys move between choices. Enter or Space applies the focused filter, reading mode or playback speed. Ctrl+F or ⌘F opens Find in an EPUB, including when the controls are hidden. Pressing it again keeps the query and results page. Read Along keeps playing while Find is open. Selecting a passage takes you to that text.
 
 On Linux, a disposable HTTPS library at 430×550 opened a whole-book result at the fourth paragraph. Alt+Left returned to Home with that location. Device tests quit and reopen the stored book. Server tests check that the last paragraph or playback time enters the save queue. An interrupted connection can still leave a save pending.

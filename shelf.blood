@@ -279,6 +279,17 @@ fn book_grid(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette, width:
 fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     // Keep the tabs in place while scrolling through each section. The outer
     // scroll lets the header move out of the way in very short windows.
+    if s.editing_list() && !s.collection_root().is_none() {
+        // Keep the same field identity across layouts. No browsing controls
+        // compete for space or discard the draft while editing a collection.
+        v.col("shelf", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.scroll(s.browser.results_key(), ui.Box { w: .Fixed { pt: std.num.min(width, 480.0) },
+                h: .Fill, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+                editor(mut v, s, t)
+            }
+        }
+        return
+    }
     v.scroll("shelf", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
         if !s.online() && s.local.loaded {
             if !s.local.problem.is_empty() {

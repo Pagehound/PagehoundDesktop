@@ -539,7 +539,7 @@ priv fn masthead(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         let icons = 2.0 * (44.0 + gap)
         let labeled = 2.0 * gap + action_width(mut v, "Theme", theme) + action_width(mut v, "Style", style)
         // Keep both pickers available even at 320pt. A book has its own Library button.
-        let show_logo = !in_book || width >= 412.0
+        let show_logo = !in_book || width >= 412.0 || s.editing_list()
         let room = width - 16.0
         if show_logo {
             art(mut v, s.icon, 44.0, 44.0, 10.0)
@@ -548,6 +548,10 @@ priv fn masthead(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         let small = width < 460.0 || (in_book && width < 840.0)
         let brand = type_style(t.ink, if small { 23.0 } else { 29.0 }, ui.FACE_USER)
         let wordmark = gap + v.measure_text("Pagehound", brand.font)
+        if s.editing_list() && !s.collection_root().is_none() {
+            if room >= wordmark { v.text("brand", "Pagehound", v.style(brand)) }
+            return
+        }
         let refresh = s.online() && s.current.is_none() && quick
         let extra = if refresh { gap + 44.0 } else { 0.0 }
         let minimum = if s.net.transfer.stage != .Closed { 0.0 } else if quick { icons + 44.0 + gap + extra } else { 44.0 + gap }

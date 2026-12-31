@@ -128,6 +128,7 @@ fn State.refresh_collections(mut s: State, code: i32, data: str) {
     for c in lists { if !safe_item(c.id) || !seen.insert(c.id.clone()) { return } }
     s.net.account = .Some(move account)
     s.lists = move lists
+    s.net.collections.after_read = .None
     s.net.collections.refresh = false
     s.net.collections.problem = ""
     if s.browser.section == .Collections {
@@ -169,7 +170,5 @@ fn State.collection_result(mut s: State, job: Job, code: i32, data: str) {
     }
     // The server orders memberships and may return a historical receipt.
     // Read only collections from page one, preserving the open book and place.
-    s.net.collections.pending = .None
-    s.net.collections.dirty = true
-    s.net.collections.refresh = true
+    s.net.collections.begin_refresh()
 }

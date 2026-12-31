@@ -685,9 +685,19 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let filters = s.browser.filters
     let hide_sizes = filters && msg is .PerPage { count: PAGE_SIZE } && s.net.results is .Some(r) && r.matches.len() <= 12
     let check_place = s.kept.open && (msg is .ReadAt || msg is .Passage)
+    let list: Option<ListReturn> = if msg is .Membership || msg is .Save || msg is .Cancel ||
+        msg is .RetryCollection || msg is .DiscardCollection { s.list_return(msg) } else { .None }
+    let created = msg is .Save && s.edit is .Create && s.current.is_some()
     let editing_mark = s.panel == .Marks && !(s.edit is .None)
     let back: Option<MarkReturn> = if editing_mark && (msg is .Save || msg is .Cancel) { s.mark_return(msg is .Save) } else { .None }
     s.dispatch(move msg, mut cmds)
+    if list is .Some(back) && s.edit is .None {
+        if created && !s.online() && !s.lists.is_empty() { back.member = s.lists[s.lists.len() - 1].id.clone() }
+        else if created && s.net.collections.pending is .Some(p) && p.op.action == "create" {
+            back.member = p.op.item.clone()
+        }
+        s.list_focus = .Some(move back)
+    }
     if s.panel != .Marks { s.mark_focus = .None }
     else if !editing_mark && !(s.edit is .None) && s.current is .Some(i) {
         let editor = s.reading_panel(i).child("edit")

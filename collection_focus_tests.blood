@@ -1,0 +1,286 @@
+namespace pagehound_desktop
+
+test "collection keyboard follows shelf actions through resize, rename, cancel, delete and create" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = samples()?
+        s.browser.section = .Collections
+        s.lists = [Collection { id: "trip", name: "Summer trip", items: [s.books[0].id()] }]
+        s.browser.group = "trip"
+        let scene = ui.Scene.new<Msg>(940.0, 460.0)
+        let shell = ui.FakeShell {}
+        let shelf = s.browser.scroller()
+        let inline = shelf.child("crumb").child("edit-list")
+        let below = shelf.child("edit-list")
+        let edit = shelf.child("edit")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        scene.input_with(mut s, .Focus { id: inline.child("Rename") }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, shelf, inline.child("Rename"))
+        scene.input_with(mut s, .Resize { width: 340.0, height: 480.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, shelf, below.child("Rename"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, shelf, edit.child("draft"))
+        assert s.draft == "Summer trip"
+        s.draft = "Spring trip"
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, shelf, edit.child("commands").child("Rename"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.lists[0].name == "Spring trip"
+        expect_in_view(scene, shelf, below.child("Rename"))
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, shelf, edit.child("commands").child("Cancel"))
+        scene.input_with(mut s, .Resize { width: 940.0, height: 460.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, shelf, inline.child("Delete"))
+        assert s.lists.len() == 1
+        form_key(mut s, mut scene, mut shell, .Enter)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+        let _ = s.form_move(mut scene)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.lists.is_empty() && s.browser.group.is_empty()
+        let root = s.browser.scroller()
+        expect_in_view(scene, root, root.child("New collection"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, root, root.child("edit").child("draft"))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, root.child("edit").child("commands").child("Cancel"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, root, root.child("New collection"))
+        scene.close()
+    }
+}
+
+test "collection keyboard follows a server membership past reordered, shared and missing rows" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = edit_sample()
+        s.panel = .Collections
+        let uuid = std.Uuid.v4()?
+        let path = ".blood/list-focus-${uuid.text()}"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+        s.net.collections.path = path.clone()
+        s.net.request = 1
+        for j in 0..18 { s.lists.push(Collection { id: "trip-$j", name: "Trip $j", revision: 3 }) }
+        s.lists.push(Collection { id: "shared", name: "Shared", shared: true, items: ["a"] })
+        let scene = ui.Scene.new<Msg>(320.0, 384.0)
+        let shell = ui.FakeShell {}
+        let root = s.collection_root()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, root.index(17).child("member-trip-17"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.collections.pending is .Some(p) && p.op.action == "add" && p.op.item == "trip-17"
+        assert s.list_focus.is_some() && s.net.collections.problem.is_empty()
+        s.lists[1] = Collection { id: "trip-17", name: "Trip 17", items: ["a"], revision: 4 }
+        s.lists[17] = Collection { id: "trip-1", name: "Trip 1", revision: 3 }
+        s.net.collections = ListSync {}
+        scene.input_with(mut s, .Resize { width: 840.0, height: 400.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, root.index(1).child("member-trip-17"))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        let button = root.child("lists").child("New collection")
+        expect_in_view(scene, root, button)
+        // A pending edit from another book may still show in the shared notice.
+        s.net.collections.problem = "Try again."
+        let other = s.books[0].clone()
+        other.audio = "another-book"
+        s.books.push(move other)
+        s.net.collections.path = "$path-next"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path-next"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path-next.lock"))
+        let op = ListChange { action: "create", name: "Train", item: uuid.text(), generation: "9007199254740993" }
+        s.net.collections.pending = .Some(ListPlan { op, label: "Train", next_member: "another-book" })
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        scene.input_with(mut s, .Focus { id: collection_actions().child("Retry") }, draw_book_window, test_reader_event)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.list_focus is .Some(r) && r.member.is_empty()
+        s.net.collections.begin_refresh()
+        s.net.collections.problem = "Try again."
+        assert s.list_return(.RetryCollection) is .Some(r) && r.member.is_empty()
+        s.net.collections = ListSync {}
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, button)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, root, root.child("edit").child("draft"))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, root, button)
+        s.list_focus = .Some(ListReturn { book: s.books[0].id(), member: "missing", online: true })
+        scene.input_with(mut s, .Focus { id: ui.Id.none() }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, button)
+        scene.close()
+    }
+}
+
+test "collection keyboard waits for both Create and add receipts and offers Retry on failure" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for outcome in ["saved", "retry", "discard", "tab", "refresh"] {
+            let success = outcome == "saved" || outcome == "refresh"
+            let s = edit_sample()
+            s.panel = .Collections
+            let uuid = std.Uuid.v4()?
+            let path = ".blood/list-create-${uuid.text()}"
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+            s.net.collections.path = path.clone()
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(360.0, 400.0)
+            let shell = ui.FakeShell {}
+            let root = s.collection_root()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("edit").child("draft"))
+            s.draft = "For the train"
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("edit").child("commands").child("Create and add"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            let .Some(create) = s.net.collections.pending.clone() else { assert false; return }
+            assert create.op.action == "create" && !create.op.item.is_empty()
+            assert s.list_focus is .Some(back) && back.member == create.op.item
+            s.collection_result(.SaveCollection, 200, "{\"revision\":3}")
+            assert s.net.collections.pending is .Some(add) && add.op.action == "add" && add.op.member == "a"
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            assert s.list_focus.is_some()
+            if success {
+                s.collection_result(.SaveCollection, 200, "{\"revision\":4}")
+                assert s.net.collections.refresh
+                scene.invalidate()
+                settle_form(mut s, mut scene, mut shell)
+                assert s.list_focus.is_some()
+                if outcome == "refresh" {
+                    s.collection_result(.RefreshLists, 503, "")
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                    let actions = collection_actions()
+                    expect_in_view(scene, actions, actions.child("Retry"))
+                    form_key(mut s, mut scene, mut shell, .Enter)
+                    assert s.list_focus is .Some(r) && r.member == create.op.item
+                    assert s.net.collections.refresh && s.net.collections.pending.is_none()
+                }
+                s.net.collections = ListSync {}
+                s.lists.push(Collection { name: "For the train", id: create.op.item.clone(), revision: 4, items: ["a"] })
+            } else { s.collection_result(.SaveCollection, 503, "") }
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            assert s.list_focus.is_none()
+            if success { expect_in_view(scene, root, root.index(0).child("member-${create.op.item}")) }
+            else {
+                let notice = ui.key("window").child("page").child("collection-notice")
+                expect_in_view(scene, notice, notice.child("actions").child("Retry"))
+                assert s.net.collections.pending is .Some(retry) && retry.op.action == "add"
+                // Retry just the second operation even after a stale frame.
+                scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+                let _ = s.form_move(mut scene)
+                settle_form(mut s, mut scene, mut shell)
+                assert s.list_focus is .Some(r) && r.member == create.op.item
+                assert s.net.collections.pending is .Some(again) && again.op.action == "add"
+                if outcome == "retry" || outcome == "tab" {
+                    if outcome == "tab" { form_key(mut s, mut scene, mut shell, .Tab) }
+                    let chosen = scene.focused()
+                    s.collection_result(.SaveCollection, 200, "{\"revision\":4}")
+                    assert s.net.collections.refresh
+                    s.net.collections = ListSync {}
+                    s.lists.push(Collection { name: "For the train", id: create.op.item.clone(), revision: 4, items: ["a"] })
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                    if outcome == "tab" { assert !chosen.is_none() && scene.focused() == chosen }
+                    else { expect_in_view(scene, root, root.index(0).child("member-${create.op.item}")) }
+                    scene.close()
+                    continue
+                }
+                s.collection_result(.SaveCollection, 503, "")
+                scene.invalidate()
+                settle_form(mut s, mut scene, mut shell)
+                expect_in_view(scene, notice, notice.child("actions").child("Retry"))
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, notice, notice.child("actions").child("Discard edit"))
+                form_key(mut s, mut scene, mut shell, .Enter)
+                assert s.list_focus.is_some() && s.net.collections.refresh
+                s.net.collections = ListSync {}
+                s.lists.push(Collection { name: "For the train", id: create.op.item.clone(), revision: 3 })
+                scene.invalidate()
+                settle_form(mut s, mut scene, mut shell)
+                expect_in_view(scene, root, root.index(0).child("member-${create.op.item}"))
+            }
+            scene.close()
+        }
+    }
+}
+
+test "collection keyboard returns to the device book from the separate editor" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = samples()?
+        s.inspect_book(0, ui.Id.none())
+        s.lists.clear()
+        let scene = ui.Scene.new<Msg>(340.0, 390.0)
+        let shell = ui.FakeShell {}
+        let scroll = ui.key("window").child("page").child("details-${s.books[0].id()}")
+        let root = scroll.child("body").child("collections")
+        let button = root.child("lists").child("New collection")
+        s.form.target = button
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, scroll, button)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        let panel = s.reading_panel(0)
+        expect_in_view(scene, panel, panel.child("edit").child("draft"))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, scroll, button)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        s.draft = "Railways"
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, panel, panel.child("edit").child("commands").child("Create and add"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.lists.len() == 1 && s.lists[0].items == [s.books[0].id()]
+        let member = root.index(0).child("member-${s.lists[0].id}")
+        expect_in_view(scene, scroll, member)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, scroll, member)
+        assert s.lists[0].items.is_empty()
+        scene.close()
+    }
+}
+
+test "collection keyboard returns to the shelf after a deleted list needs another refresh" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page)
+        s.net.request = 1
+        s.browser.section = .Collections
+        s.browser.group = "trip"
+        s.lists = [Collection { name: "Trip", id: "trip", revision: 3, items: ["a"] }]
+        let op = ListChange { action: "delete", item: "trip", base: 3, generation: "9007199254740993" }
+        s.net.collections.pending = .Some(ListPlan { op, label: "Trip" })
+        s.collection_result(.SaveCollection, 200, "{\"revision\":4}")
+        s.net.collections.dirty = false
+        s.collection_result(.RefreshLists, 503, "")
+        let scene = ui.Scene.new<Msg>(350.0, 440.0)
+        let shell = ui.FakeShell {}
+        s.form.target = collection_actions().child("Retry")
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.list_focus is .Some(back) && back.deleting && s.net.collections.pending.is_none()
+        s.collection_result(.RefreshLists, 200, page)
+        assert s.browser.group.is_empty() && s.net.collections.free() && s.net.collections.after_read is .None
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        let shelf = s.browser.scroller()
+        expect_in_view(scene, shelf, shelf.child("New collection"))
+        scene.close()
+    }
+}

@@ -1,7 +1,7 @@
 namespace pagehound_desktop
 
 fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
-    let is_list = s.edit is .Create || s.edit is .Rename || s.edit is .Delete
+    let is_list = s.editing_list()
     let deleting = s.edit is .Delete || s.edit is .RemoveMark
     let label = match s.edit {
         .Delete { .. } => "Delete this collection? The books will stay in your library."
@@ -11,11 +11,19 @@ fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
     }
     v.col("edit", ui.Box { gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         if s.form_root() == v.scope_id() { form_tabs(mut v) }
-        v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+        if is_list && s.current.is_none() {
+            let title = if s.edit is .Delete { s.draft.clone() } else if s.edit is .Rename { "Rename collection" } else { "New collection" }
+            v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+            v.describe_heading()
+        }
+        if !is_list || s.current.is_some() || deleting {
+            v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+        }
         if s.edit is .RemoveMark {
             v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
         } else if !deleting {
-            v.field("draft", "", s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
+            let hint = if is_list && s.current.is_none() { "Collection name" } else { "" }
+            v.field("draft", hint, s.draft, field_style(mut v, t), |move x| { .Draft { text: move x } })
             v.describe_label(label)
         }
         if s.online() && !deleting && s.draft.trim().len() > 300 {
@@ -233,9 +241,7 @@ fn collection_notice(mut v: ui.View<Msg>, q: ListSync, t: Palette) {
         v.describe_live_polite()
         v.row("actions", ui.Box { gap: 4.0 }) { mut v =>
             if q.unavailable || q.refresh || q.pending.is_some() {
-                let label = if q.pending is .Some(p) && p.op.action == "delete" && !q.unavailable { "Retry delete" }
-                    else if q.unavailable { "Reload" } else { "Retry" }
-                action(mut v, t, label, .RetryCollection)
+                action(mut v, t, q.first_action(), .RetryCollection)
             }
             if !q.unavailable && !q.refresh { action(mut v, t, "Discard edit", .DiscardCollection) }
         }
