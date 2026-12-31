@@ -51,7 +51,7 @@ struct Downloads {
     access: str = ""
     grant_error: bool = false
     unreadable: bool = false
-    confirm_reset: bool = false
+    reset_scope: str = ""
     reconcile: bool = false
     allow: bool = false
     forgetting: bool = false
@@ -338,7 +338,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
     s.kept.queue = AutoQueue {}
     s.kept.access = access
     s.kept.unreadable = false
-    s.kept.confirm_reset = false
+    s.kept.reset_scope = ""
     s.kept.grant_error = false
     s.kept.sweep()
     s.kept.checked = true

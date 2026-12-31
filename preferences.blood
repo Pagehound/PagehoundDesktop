@@ -41,30 +41,26 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 if !s.online() || !s.net.look_supported {
                     account_text(mut v, t, "scope", "Appearance changes last until you quit Pagehound.")
                 } else if s.net.save.is_some() && !s.net.conflict { account_text(mut v, t, "scope", "Saving appearance…") }
-                if s.net.confirm_logout { logout_confirmation(mut v, s, t) }
-                else {
-                    if s.online() && s.kept.unreadable {
-                        let warning = if s.kept.confirm_reset { "Remove all downloads and their offline places from this device?" }
-                            else { "Can’t read the downloads list." }
-                        account_text(mut v, t, "download-warning", warning)
-                        v.row("downloads", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                            if s.kept.confirm_reset {
-                                action(mut v, t, "Cancel", .OfflineBook { event: .Cancel }, true)
-                                action(mut v, t, "Remove all", .OfflineBook { event: .Reset })
-                            } else { action(mut v, t, "Remove all downloads", .OfflineBook { event: .AskReset }) }
+                if s.online() && s.kept.unreadable {
+                    if s.reset_scope().is_empty() {
+                        account_text(mut v, t, "download-warning", s.reset_unavailable())
+                    } else {
+                        account_text(mut v, t, "download-warning", "Can’t read the downloads list.")
+                        v.row("downloads", ui.Box { align: .Center }) { mut v =>
+                            action(mut v, t, "Remove all downloads", .OfflineBook { event: .AskReset })
                         }
                     }
-                    v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                        action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
-                        if s.online() { action(mut v, t, "Sign out", .AskSignOut) }
-                    }
+                }
+                v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
+                    if s.online() { action(mut v, t, "Sign out", .AskSignOut) }
                 }
             }
         }
     }
 }
 
-fn logout_confirmation(mut v: ui.View<Msg>, s: State, t: Palette) {
+priv fn signout_warning(s: State) -> str {
     let warning = if s.net.transfer_logout() { "This request will still need review when you sign in again." }
         else if !s.net.saved_draft.is_empty() && s.player.playing {
             "Signing out will stop playback and discard the unfinished upload. Your latest position may not have synced."
@@ -73,18 +69,78 @@ fn logout_confirmation(mut v: ui.View<Msg>, s: State, t: Palette) {
             "Signing out will discard the unfinished upload. Other changes may not have synced."
         }
         else if !s.net.saved_draft.is_empty() { "Signing out will discard the unfinished upload." }
-        else if !s.net.catalog_ready { "Couldn’t check for unsynced changes. Sign out anyway?" }
+        else if !s.net.catalog_ready { "Couldn’t check for unsynced changes." }
         else if s.player.playing { "Playback will stop. Your latest position may not have synced." }
         else if !s.unsynced() { "" }
-        else { "Some changes haven’t synced. Sign out anyway?" }
+        else { "Some changes haven’t synced." }
     if s.net.warn_downloads {
         if !warning.is_empty() { warning.push(" ") }
         warning.push("Signing out removes downloads and their offline places.")
     }
-    account_text(mut v, t, "warning", warning)
-    v.describe_live_polite()
-    v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        action(mut v, t, "Cancel", .CancelSignOut, true)
-        action(mut v, t, "Sign out", .SignOut)
+    move warning
+}
+
+// Use distinct identities for the initial action and its confirmation.
+// The same decision can come from Settings or from an unresolved upload.
+fn State.account_prompt(s: State) -> ui.Id {
+    if !s.online() { return ui.Id.none() }
+    let scroll = ui.key("window").child("page").child("decision")
+    if s.net.confirm_logout && (s.settings == .Appearance || s.net.transfer_logout()) { return scroll.child("sign-out") }
+    if !s.kept.reset_scope.is_empty() && s.kept.unreadable && s.settings == .Appearance { return scroll.child("reset") }
+    ui.Id.none()
+}
+
+fn settings_privacy() -> ui.Id {
+    ui.key("window").child("page").child("settings").child("appearance").child("footer").child("Privacy policy")
+}
+
+fn State.reset_scope(s: State) -> str {
+    if s.net.grants_stale || s.net.update_pairs { return "" }
+    s.kept_scope()
+}
+
+fn State.reset_unavailable(s: State) -> str {
+    if s.net.loading() || s.net.reload || s.net.job == .Renew || s.login.worker != 0 || s.download.handle != 0 {
+        return "Checking downloads…"
+    }
+    "Couldn’t verify downloads. Refresh the library and try again."
+}
+
+fn State.can_reset_downloads(s: State) -> bool {
+    let d = s.kept
+    !d.reset_scope.is_empty() && !d.open && !d.reconcile && !d.suspend && !d.purge && !d.grant_error &&
+        d.renewal.is_none() && s.login.worker == 0 && s.download.handle == 0 && !s.net.loading() &&
+        !s.net.reload && s.net.job != .Renew && d.reset_scope == s.reset_scope()
+}
+
+fn account_confirmation(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let logout = s.net.confirm_logout
+    let title = if logout { "Sign out of Pagehound?" } else { "Remove all downloads?" }
+    let warning = if logout { signout_warning(s) }
+        else if !s.can_reset_downloads() { s.reset_unavailable() }
+        else { "This also removes their offline places from this device." }
+    let cancel: Msg = if logout { .CancelSignOut } else { .OfflineBook { event: .Cancel } }
+    let top = std.num.max<f32>(16.0, (v.height() - 240.0) * 0.4)
+    v.col("page", ui.Box { align: .Center, h: .Fill, style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, cancel.clone())
+        form_tabs(mut v)
+        v.scroll("decision", ui.Box { w: .Fixed { pt: std.num.min(width, 456.0) }, h: .Fill,
+            pad: ui.Insets { top, bottom: 16.0 } }) { mut v =>
+            v.col(if logout { "sign-out" } else { "reset" }, ui.Box { gap: 16.0 }) { mut v =>
+                v.describe_dialog()
+                v.describe_label(title)
+                v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, if width < 380.0 { 24.0 } else { 30.0 }, ui.FACE_USER)))
+                v.describe_heading()
+                if !warning.is_empty() {
+                    account_text(mut v, t, "warning", warning)
+                    v.describe_live_polite()
+                }
+                v.row("buttons", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                    action(mut v, t, "Cancel", cancel, true)
+                    if logout { action(mut v, t, "Sign out", .SignOut) }
+                    else if s.can_reset_downloads() { action(mut v, t, "Remove all", .OfflineBook { event: .Reset }) }
+                }
+            }
+        }
     }
 }

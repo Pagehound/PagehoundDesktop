@@ -1,0 +1,217 @@
+namespace pagehound_desktop
+
+test "account prompts keep warning and safe focus together and restore the original action" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for kind in ["logout", "reset", "transfer"] {
+            let s = transfer_sample()
+            let settings = ui.key("window").child("page").child("settings").child("appearance")
+            let reset = kind == "reset"
+            let transfer = kind == "transfer"
+            if transfer {
+                s.net.transfer = Transfer { stage: .Uncertain }
+                s.net.confirm_clear = true
+                s.net.confirm_stored = "receipt"
+            } else {
+                s.settings = .Appearance
+                if reset {
+                    let .Some(a) = s.net.account else { assert false; return }
+                    let .Some(server) = s.net.server else { assert false; return }
+                    s.login.record = .Some(LoginRecord { user: a.userId.clone(), server: server.clone(), origin: s.net.origin.clone(),
+                        tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1, install: "install" })
+                    s.login.marker = "install"
+                    s.kept.reconcile = false
+                    s.kept.unreadable = true
+                }
+                s.net.saved_draft = "untouched"
+            }
+            let scene = ui.Scene.new<Msg>(320.0, 390.0)
+            let shell = ui.FakeShell {}
+            let trigger = if reset { settings.child("downloads").child("Remove all downloads") }
+                else { s.net.logout_trigger() }
+            let scroll = if transfer { transfer_root().child(transfer_scroll(.Uncertain)) } else { settings }
+            s.form.target = trigger
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, scroll, trigger)
+            for escape in [true, false] {
+                form_key(mut s, mut scene, mut shell, .Enter)
+                let prompt = s.form_root()
+                let cancel = prompt.child("buttons").child("Cancel")
+                let accept = prompt.child("buttons").child(if reset { "Remove all" } else { "Sign out" })
+                assert s.online() && !s.kept.reset_scope.is_empty() == reset && s.net.confirm_logout == !reset
+                assert scene.focused() == cancel && scene.control(trigger).is_none()
+                let .Some(question) = scene.rect_of(prompt.child("warning")) else { assert false; return }
+                assert question.y >= 0.0 && question.y + question.h <= 390.0
+                if reset {
+                    assert s.net.catalog_ready && s.can_reset_downloads()
+                    let cmds = ui.Cmds.new<Msg>()
+                    s.net.job = .Catalog
+                    s.update_client(.OfflineBook { event: .Reset }, mut cmds)
+                    assert !s.kept.reset_scope.is_empty() && !s.can_reset_downloads()
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                    assert scene.control(accept).is_none()
+                    form_key(mut s, mut scene, mut shell, .Tab)
+                    assert scene.focused() == cancel
+                    s.net.job = .Idle
+                    s.net.reload = true
+                    assert !s.can_reset_downloads()
+                    s.net.reload = false
+                    s.login.worker = 1
+                    assert !s.can_reset_downloads()
+                    s.login.worker = 0
+                    s.kept.reconcile = true
+                    assert !s.can_reset_downloads()
+                    s.kept.reconcile = false
+                    s.kept.reset_scope = "different"
+                    assert !s.can_reset_downloads()
+                    s.kept.reset_scope = s.kept_scope()
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                }
+                for reverse in [true, false, false] {
+                    form_key(mut s, mut scene, mut shell, .Tab, reverse)
+                    assert scene.focused() == accept
+                    form_key(mut s, mut scene, mut shell, .Tab, reverse)
+                    assert scene.focused() == cancel
+                }
+                form_key(mut s, mut scene, mut shell, .Tab)
+                assert scene.focused() == accept
+                let width: f32 = if escape { 1010.0 } else { 320.0 }
+                scene.input_with(mut s, .Resize { width, height: 360.0 }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.focused() == accept
+                scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+                scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.focused() == cancel && s.online() && !s.login.forget
+                form_key(mut s, mut scene, mut shell, if escape { .Escape } else { .Enter })
+                assert !s.net.confirm_logout && s.kept.reset_scope.is_empty() && s.online() && !s.login.forget
+                if transfer { assert s.net.transfer_logout() && s.net.confirm_stored == "receipt" }
+                else { assert s.kept.unreadable == reset && s.net.saved_draft == "untouched" }
+                expect_in_view(scene, scroll, trigger)
+            }
+            scene.close()
+        }
+    }
+}
+
+test "sign out keeps the server and focuses the first empty sign-in field" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = transfer_sample()
+        s.net.origin = "https://books.example"
+        s.leave_account()
+        assert s.net.job == .Logout
+        reply(mut s, 200)
+        assert s.login_finished(true) && s.net.origin == "https://books.example"
+        assert s.net.username.is_empty() && s.net.password.is_empty()
+        let scene = ui.Scene.new<Msg>(320.0, 340.0)
+        let shell = ui.FakeShell {}
+        s.form.target = s.net.login_return()
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, login_form(), login_target(.User))
+        s.net.username = "reader"
+        assert s.net.login_return() == login_target(.Password)
+        scene.close()
+    }
+}
+
+test "late sign-out confirmation cannot act after cancel or losing an upload prompt" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = transfer_sample()
+        let cmds = ui.Cmds.new<Msg>()
+        s.settings = .Appearance
+        s.net.saved_draft = "pending"
+        s.update_client(.AskSignOut, mut cmds)
+        assert s.net.confirm_logout
+        s.update_client(.CancelSignOut, mut cmds)
+        s.update_client(.SignOut, mut cmds)
+        assert s.online() && s.net.saved_draft == "pending" && !s.login.forget
+        s.settings = .Closed
+        s.net.transfer = Transfer { stage: .Uncertain }
+        s.net.confirm_clear = true
+        s.update_client(.AskSignOut, mut cmds)
+        assert s.net.confirm_logout
+        s.net.confirm_clear = false
+        s.update_client(.SignOut, mut cmds)
+        assert s.online() && !s.login.forget
+        s.net.transfer = Transfer {}
+        s.net.confirm_logout = false
+        s.net.request = 0
+        s.settings = .Appearance
+        s.net.tokens.accessToken = ""
+        s.update_client(.AskSignOut, mut cmds)
+        s.update_client(.SignOut, mut cmds)
+        assert !s.online() && !s.net.loading() && s.form.target == login_target(.User)
+    }
+}
+
+test "failed download removal restores its trigger and success cannot queue sign-out" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = storage_fixture()
+        let dir = ".blood/unreadable-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(dir, 448)?
+        std.os.mkdir("$dir/index", 448)?
+        s.kept = Downloads { root: dir.clone(), unreadable: true }
+        let scene = ui.Scene.new<Msg>(320.0, 390.0)
+        let shell = ui.FakeShell {}
+        let scroll = ui.key("window").child("page").child("settings").child("appearance")
+        let trigger = scroll.child("downloads").child("Remove all downloads")
+        s.form.target = trigger
+        settle_form(mut s, mut scene, mut shell)
+        for blocked in [true, false] {
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            assert scene.focused() == s.account_prompt().child("buttons").child("Remove all")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.kept.reset_scope.is_empty() && s.online()
+            if blocked {
+                assert s.kept.unreadable
+                expect_in_view(scene, scroll, trigger)
+                std.os.rmdir("$dir/index")?
+                std.sys.Fs.write_atomic("$dir/index", [])?
+            } else {
+                assert !s.kept.unreadable
+                expect_in_view(scene, scroll, settings_privacy())
+                form_key(mut s, mut scene, mut shell, .Enter)
+                assert s.online() && s.settings == .Privacy && !s.login.forget
+            }
+        }
+        scene.close()
+        std.os.rmdir(dir)?
+    }
+}
+
+test "deferred and failed library refreshes disarm download removal" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = storage_fixture()
+        s.kept = Downloads { unreadable: true }
+        let cmds = ui.Cmds.new<Msg>()
+        let scene = ui.Scene.new<Msg>(320.0, 390.0)
+        let shell = ui.FakeShell {}
+        let scroll = ui.key("window").child("page").child("settings").child("appearance")
+        let trigger = scroll.child("downloads").child("Remove all downloads")
+        s.form.target = trigger
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        let scope = s.kept.reset_scope.clone()
+        assert !scope.is_empty() && s.can_reset_downloads()
+        for deferred in [true, false] {
+            s.net.grants_stale = deferred
+            s.net.update_pairs = !deferred
+            s.update_client(.OfflineBook { event: .Reset }, mut cmds)
+            assert s.kept.unreadable && s.kept.reset_scope == scope && !s.can_reset_downloads()
+        }
+        s.net.update_pairs = false
+        s.net.catalog_ready = false
+        assert s.reset_unavailable().contains("Refresh")
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        assert scene.control(s.account_prompt().child("buttons").child("Remove all")).is_none()
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, scroll, settings_privacy())
+        assert scene.control(trigger).is_none()
+        s.update_client(.OfflineBook { event: .AskReset }, mut cmds)
+        assert s.kept.reset_scope.is_empty() && s.kept.unreadable
+        scene.close()
+    }
+}

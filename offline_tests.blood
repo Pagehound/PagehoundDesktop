@@ -300,7 +300,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         fresh.login.marker = "install"
         fresh.login.record = .Some(r.clone())
         fresh.kept.root = dir.clone()
-        fresh.keep_catalog(now)
+        assert fresh.sync_downloads(now)
         assert fresh.kept.unreadable && fresh.kept.index.books.is_empty()
         fresh.update_client(.AskSignOut, mut cmds)
         assert fresh.net.confirm_logout && fresh.net.warn_downloads
@@ -308,11 +308,12 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         fresh.update_client(.OfflineBook { event: .Reset }, mut cmds)
         assert (try std.sys.Fs.lstat(file)) is .Ok
         fresh.update_client(.OfflineBook { event: .AskReset }, mut cmds)
-        assert fresh.kept.confirm_reset
+        assert !fresh.kept.reset_scope.is_empty()
         fresh.update_client(.OfflineBook { event: .Cancel }, mut cmds)
-        assert !fresh.kept.confirm_reset && (try std.sys.Fs.lstat(file)) is .Ok
+        assert fresh.kept.reset_scope.is_empty() && (try std.sys.Fs.lstat(file)) is .Ok
         fresh.update_client(.OfflineBook { event: .AskReset }, mut cmds)
         fresh.update_client(.OfflineBook { event: .Reset }, mut cmds)
+        assert fresh.form.target == settings_privacy() && fresh.online()
         assert !fresh.kept.exists() && (try std.sys.Fs.lstat(file)) is .Err
         std.sys.Fs.write_atomic(file, raw)?
         std.sys.Fs.write_atomic("$dir/index", prior_index)?

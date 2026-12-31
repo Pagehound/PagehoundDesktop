@@ -60,7 +60,7 @@ fn State.theme_event(mut s: State, event: ThemeEvent, mut cmds: ui.Cmds<Msg>) {
     let stage = q.page
     if stage == .Closed {
         if event is .Open && s.may_install() && s.settings == .Appearance && s.preview.is_none() &&
-            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
+            !s.net.confirm_logout && s.kept.reset_scope.is_empty() && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
             s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
             s.net.themes = ThemeDesk { page: .Loading, origin: s.net.origin.clone(), server: s.net.server.clone(), actor: a.userId.clone() }
             s.theme_focus(mut cmds)

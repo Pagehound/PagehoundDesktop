@@ -469,6 +469,9 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, system_key: bool = false) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // A confirmation queued before Cancel or a screen change is obsolete.
+    // Login cancellation and clean sign-out via AskSignOut stay independent.
+    if msg is .SignOut && s.online() && (!s.net.confirm_logout || s.account_prompt().is_none()) { return }
     if s.current is .Some(i) && i < s.books.len() &&
         !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
         if s.stop_turn() {
@@ -539,27 +542,33 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         return
     }
     if msg is .Settings { screen: .Storage } && (s.settings != .Appearance || s.net.confirm_logout ||
-        s.kept.confirm_reset || !s.download_settings_ready()) { return }
+        !s.kept.reset_scope.is_empty() || !s.download_settings_ready()) { return }
     if msg is .OfflineBook { event } {
         if s.kept.unreadable && s.online() && s.settings == .Appearance && !s.net.confirm_logout {
             let root = ui.key("window").child("page").child("settings").child("appearance").child("downloads")
             if event is .AskReset {
-                s.kept.confirm_reset = true
-                s.form_target(root.child("Cancel"), mut cmds)
+                let scope = s.reset_scope()
+                if scope.is_empty() || !s.kept.reset_scope.is_empty() { return }
+                s.kept.reset_scope = move scope
+                s.form_target(s.account_prompt().child("buttons").child("Cancel"), mut cmds)
             } else if event is .Cancel {
-                s.kept.confirm_reset = false
-                s.form_target(root.child("Remove all downloads"), mut cmds)
-            } else if event is .Reset && s.kept.confirm_reset && s.net.catalog_ready && !s.kept.open && s.download.handle == 0 {
-                s.kept.confirm_reset = false
+                s.kept.reset_scope = ""
+                s.form_target(if s.reset_scope().is_empty() { settings_privacy() } else { root.child("Remove all downloads") }, mut cmds)
+            } else if event is .Reset && s.can_reset_downloads() {
+                s.kept.reset_scope = ""
                 if s.kept.read_index() is .Some(index) && index.valid(index.scope, index.seen) {
                     s.kept.reconcile = true
                 } else {
                     s.kept.clear()
-                    if s.kept.exists() { s.unreadable_downloads(); return }
+                    if s.kept.exists() {
+                        s.unreadable_downloads()
+                        s.form_target(root.child("Remove all downloads"), mut cmds)
+                        return
+                    }
                     s.net.notice = ""
                     s.kept.reconcile = true
                 }
-                s.form_target(s.net.logout_action("Sign out"), mut cmds)
+                s.form_target(settings_privacy(), mut cmds)
             }
             return
         }
@@ -627,22 +636,22 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     if s.net.curation.page != .Closed && !(msg is .Curate || msg is .Poll || msg is .Quit || msg is .Tick) { return }
     // Confirm before dispatch can stop playback, clear drafts or close a session.
     if msg is .AskSignOut {
-        if !s.online() || (s.settings != .Appearance && !s.net.transfer_logout()) { return }
-        s.kept.confirm_reset = false
+        if !s.online() || !s.account_prompt().is_none() || (s.settings != .Appearance && !s.net.transfer_logout()) { return }
+        s.kept.reset_scope = ""
         s.net.warn_downloads = s.kept.index.storage_count() > 0 || (!s.kept.checked && s.kept.exists())
         if s.unsynced() || s.net.warn_downloads {
             s.net.confirm_logout = true
-            s.form_target(s.net.logout_action("Cancel"), mut cmds)
+            s.form_target(s.account_prompt().child("buttons").child("Cancel"), mut cmds)
             return
         }
         msg = .SignOut
     }
     if msg is .CancelSignOut {
         s.net.confirm_logout = false
-        s.form_target(s.net.logout_action("Sign out"), mut cmds)
+        s.form_target(s.net.logout_trigger(), mut cmds)
         return
     }
-    if msg is .Settings { .. } { s.net.confirm_logout = false; s.kept.confirm_reset = false }
+    if msg is .Settings { .. } { s.net.confirm_logout = false; s.kept.reset_scope = "" }
     if msg is .BookView { target } {
         let previous = s.book_page
         s.change_book_page(target, mut cmds)
@@ -724,7 +733,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     let starting = msg is .Play && s.reader_controls && s.along_index().is_some() && !s.player.playing &&
         s.player.drag.is_none() && s.player.speed_menu.is_none()
     let prior = s.options
-    let loading_login = !s.online() && s.net.loading()
+    let loading_login = s.online() || s.net.loading()
     let before = s.settings
     let filters = s.browser.filters
     let hide_sizes = filters && msg is .PerPage { count: PAGE_SIZE } && s.net.results is .Some(r) && r.matches.len() <= 12

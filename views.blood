@@ -369,6 +369,10 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     if s.preview.is_none() && s.book_page != .Options {
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Quit)
     }
+    if !s.account_prompt().is_none() {
+        account_confirmation(mut v, s, t, width)
+        return
+    }
     if s.settings == .Closed && s.preview.is_none() && s.net.transfer.stage == .Closed && s.current.is_none() && s.edit is .None {
         if s.online() && !s.net.loading() && !s.net.reload && s.can_refresh_library() {
             v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Reload)
@@ -383,8 +387,6 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         }
     }
     let back: Msg = if s.preview.is_some() { .FinishLook { apply: false } }
-        else if s.net.confirm_logout { .CancelSignOut }
-        else if s.kept.confirm_reset && s.settings == .Appearance { .OfflineBook { event: .Cancel } }
         else if s.net.transfer.stage != .Closed { .BackTransfer }
         else if s.player.speed_menu is .Some(trigger) { .SpeedMenu { trigger } }
         else if s.settings == .Profile && s.net.personal.confirming { .CancelRevoke }

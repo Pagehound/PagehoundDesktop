@@ -312,12 +312,9 @@ fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         action(mut v, t.for_action(p.operation.action), p.retry_label(), .RetryTransfer, true)
                     }
                 }
-                if s.net.confirm_logout && s.net.confirm_clear { logout_confirmation(mut v, s, t) }
-                else {
-                    v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                        action(mut v, t, "Discard and refresh", .CancelTransfer)
-                        if s.net.confirm_clear { action(mut v, t, "Sign out", .AskSignOut) }
-                    }
+                v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    action(mut v, t, "Discard and refresh", .CancelTransfer)
+                    if s.net.confirm_clear { action(mut v, t, "Sign out", .AskSignOut) }
                 }
                 return
             } else if stage == .Failed && u.blocked_move && u.actions.contains("withdraw") && !u.origin_name.is_empty() {

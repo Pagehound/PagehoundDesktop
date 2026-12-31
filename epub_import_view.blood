@@ -24,7 +24,7 @@ fn State.import_event(mut s: State, event: ImportEvent, mut cmds: ui.Cmds<Msg>) 
     let q = s.net.importer
     if q.page == .Closed {
         if event is .Open && s.may_import() && s.settings == .Appearance && s.preview.is_none() &&
-            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload &&
+            !s.net.confirm_logout && s.kept.reset_scope.is_empty() && !s.net.loading() && !s.net.reload &&
             s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
             s.net.importer = ImportDesk { page: .Listing, origin: s.net.origin.clone(), server: s.net.server.clone(), actor: a.userId.clone() }
             s.import_focus(mut cmds)

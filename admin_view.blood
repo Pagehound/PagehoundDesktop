@@ -27,7 +27,7 @@ fn State.admin_event(mut s: State, event: AdminEvent, mut cmds: ui.Cmds<Msg>) {
     if page == .Saving { return }
     if page == .Closed {
         if event is .Open && s.may_administer() && s.settings == .Appearance && s.preview.is_none() &&
-            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
+            !s.net.confirm_logout && s.kept.reset_scope.is_empty() && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
             s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
             s.net.admin = Administration { page: .Loading, actor: a.userId.clone(), origin: s.net.origin.clone(), server: s.net.server.clone() }
             s.admin_focus(mut cmds)

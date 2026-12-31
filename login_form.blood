@@ -24,8 +24,18 @@ fn Connection.login_return(c: Connection) -> ui.Id {
     if c.walk.paused { return login_target(.None) }
     if c.delete_failed { return form.child("Retry removal") }
     if c.saved { return form.child("recovery").child("Reconnect") }
-    if c.invalid != .None { return login_target(c.invalid) }
-    form.child("buttons").child("Sign in")
+    let field = c.login_field()
+    if field == .None { return form.child("buttons").child("Sign in") }
+    login_target(field)
+}
+
+// Keep a general notice with the first field needed for another attempt.
+fn Connection.login_field(c: Connection) -> LoginField {
+    if c.invalid != .None { return c.invalid }
+    if c.origin.trim().is_empty() { return .Server }
+    if c.username.trim().is_empty() { return .User }
+    if c.password.is_empty() { return .Password }
+    .None
 }
 
 fn login_group(field: LoginField) -> ui.Id {
@@ -85,10 +95,10 @@ fn Connection.transfer_logout(c: Connection) -> bool {
     c.transfer.stage == .Uncertain && c.confirm_clear
 }
 
-fn Connection.logout_action(c: Connection, label: str) -> ui.Id {
+fn Connection.logout_trigger(c: Connection) -> ui.Id {
     let page = ui.key("window").child("page")
     if c.transfer_logout() {
-        return page.child("transfer").child("stage-Uncertain").child("footer").child(label)
+        return transfer_root().child(transfer_scroll(.Uncertain)).child("footer").child("Sign out")
     }
-    page.child("settings").child("appearance").child("footer").child(label)
+    page.child("settings").child("appearance").child("footer").child("Sign out")
 }

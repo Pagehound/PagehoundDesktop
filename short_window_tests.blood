@@ -213,13 +213,22 @@ test "short sign in recovers focus after cancel, rejected login and paused libra
         expect_in_view(scene, login_form(), login_form().child("Cancel"))
         form_key(mut s, mut scene, mut shell, .Enter)
         assert !s.net.loading()
-        expect_in_view(scene, login_form(), login_form().child("buttons").child("Sign in"))
+        expect_in_view(scene, login_form(), login_target(.Server))
+        s.net.origin = "https://books.example"
+        s.net.username = "reader"
         for code in [401i32, 503] {
+            s.net.password = "test-only"
             s.net.job = .Login
             reply(mut s, code)
             assert !s.net.loading() && !s.net.notice.is_empty()
-            let expected = if code == 401 { login_target(.Password) } else { login_form().child("buttons").child("Sign in") }
-            assert s.net.login_return() == expected
+            assert s.net.password.is_empty() && s.net.login_return() == login_target(.Password)
+            s.form.target = s.net.login_return()
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, login_form(), login_target(.Password))
+            let .Some(view) = scene.rect_of(login_form()) else { assert false; return }
+            let .Some(issue) = scene.rect_of(login_group(.Password).child("error")) else { assert false; return }
+            assert issue.y >= view.y && issue.y + issue.h <= view.y + view.h + 0.1
             s.net.invalid = .None
         }
         fake_login(mut s)

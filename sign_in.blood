@@ -6,7 +6,7 @@ fn account_text(mut v: ui.View<Msg>, t: Palette, key: str, value: str) {
 }
 
 priv fn login_error(mut v: ui.View<Msg>, c: Connection, t: Palette, field: LoginField) {
-    if c.invalid == field && !c.notice.is_empty() {
+    if !c.notice.is_empty() && c.login_field() == field {
         account_text(mut v, t, "error", c.notice)
         v.describe_live_polite()
     }
