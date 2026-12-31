@@ -44,7 +44,7 @@ struct ReadingFlow {
 
 fn State.reading_index(s: State) -> Option<u64> {
     let .Some(i) = s.current else { return .None }
-    if (!s.online() && !s.local.loaded) || s.mode != .Read || s.panel != .None || i >= s.books.len() { return .None }
+    if (!s.online() && !s.local.loaded && !s.kept.open) || s.mode != .Read || s.panel != .None || i >= s.books.len() { return .None }
     let b = s.books[i]
     if b.blocked_section.is_some() || b.unmapped_paragraph >= b.positions.len() || b.positions.len() != b.text.len() { return .None }
     .Some(i)
@@ -165,6 +165,7 @@ fn ReadingFlow.at_end(f: ReadingFlow) -> bool {
 }
 
 fn State.can_queue_text(s: State, b: Book) -> bool {
+    if s.kept.open { return false }
     let p = s.net.progress
     if p.changed || p.conflict || s.net.busy_book(b) || s.net.opening() { return false }
     if p.pending is .Some(op) {

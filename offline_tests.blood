@@ -1,0 +1,287 @@
+namespace pagehound_desktop
+
+priv fn saved_edition(ed: Edition) -> KeptBook {
+    KeptBook { edition: ed.stamp(true), title: ed.title.clone(), author: ed.author.clone(),
+        hash: ed.tracks[0].sha256.clone(), bytes: ed.tracks[0].bytes }
+}
+
+test "download access expires at seven days and locks after a minute of clock rollback" {
+    let first = 1800000000000i64
+    let scope = test_digest("account")
+    let b = saved_edition(catalog_edition("mail", false, "voice"))
+    let d = Downloads { index: DownloadIndex { scope: scope.clone(), issued: first, seen: first + 120000, books: [b.clone()] } }
+    assert d.current(first + 60000) && d.index.valid(scope, first + 60000)
+    assert !d.current(first + 59999) && !d.index.valid(scope, first + 59999)
+    assert d.current(first + LOAN_MS - 1) && d.index.valid(scope, first + LOAN_MS - 1)
+    assert !d.current(first + LOAN_MS) && !d.index.valid(scope, first + LOAN_MS)
+    assert !d.index.valid(test_digest("another"), first + 120000)
+    d.index.books.push(b.clone())
+    assert !d.index.valid(scope, first + 120001)
+}
+
+test "download identity requires the matching vault record and a transient server outage" {
+    for code in [401i32, 403, 426, 301, 200, 503, -1] {
+        let s = State { books: [] }
+        restoring_fixture(mut s)
+        assert s.kept_scope().is_empty()
+        s.login.marker = "fixture"
+        let scope = s.kept_scope()
+        let .Some(r) = s.login.record.clone() else { assert false; return }
+        assert edition_tag(scope) && scope == r.download_scope()
+        r.server.generation += 1
+        assert scope != r.download_scope()
+        r.server.generation -= 1
+        r.private_scope = !r.private_scope
+        assert scope != r.download_scope()
+        r.private_scope = !r.private_scope
+        r.user = "other"
+        assert scope != r.download_scope()
+        reply(mut s, code, "")
+        assert s.kept.allow == (code == 503 || code == -1)
+    }
+}
+
+test "renewal rejects revoked downloads before an interrupted catalog and permits a genuine outage" {
+    for status in [200i32, 503, 403] {
+        let s = State { books: [] }
+        restoring_fixture(mut s)
+        reply(mut s, 200, empty_page())
+        reply(mut s, 401)
+        assert s.net.job == .Renew
+        let data = empty_page().replace("\"download\":true", "\"download\":false,\"accessToken\":\"changed\",\"refreshToken\":\"again\"")
+        reply(mut s, status, data)
+        if status == 200 { assert !s.kept.allow && s.kept.purge }
+        if status == 503 { assert s.kept.allow && !s.kept.purge }
+        if status == 403 { assert !s.kept.allow && s.kept.suspend && !s.kept.purge }
+    }
+    let denied = State { books: [] }
+    restoring_fixture(mut denied)
+    reply(mut denied, 200, empty_page())
+    reply(mut denied, 200, empty_page().replace("\"download\":true", "\"download\":false").replace("\"cursor\":null", "\"cursor\":\"next\""))
+    assert denied.kept.purge && !denied.online()
+}
+
+test "downloaded editions do not cross audience, content or storage limits" {
+    let ed = catalog_edition("mail", false, "voice")
+    ed.visibility = "private"
+    ed.audienceRevision = .Some(5)
+    let b = saved_edition(ed)
+    assert b.matches(ed, true)
+    ed.audienceRevision = .Some(6)
+    assert !b.matches(ed, true)
+    ed.audienceRevision = .Some(5)
+    ed.tracks[0].sha256 = test_digest("changed")
+    assert !b.matches(ed, true)
+    let idx = DownloadIndex { scope: test_digest("a"), issued: 1, seen: 1 }
+    for i in 0..33 {
+        let entry = b.clone()
+        entry.edition.item = "book-$i"
+        entry.bytes = EPUB_MAX
+        idx.books.push(move entry)
+        assert idx.valid(idx.scope, 1) == (i < 32)
+    }
+}
+
+priv fn cold_shelf(r: LoginRecord, dir: str, now: i64) -> State needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    let s = State { books: [Book { title: "Local", author: "", ebook: "local", audio: "" }],
+        settings: .Account, local: DeviceShelf { loaded: true }, kept: Downloads { root: dir.clone() } }
+    s.login.marker = r.install.clone()
+    s.login.record = .Some(r.clone())
+    s.login.home = "$dir/"
+    s.restore_login()
+    s.receive(-1, [])
+    let _ = s.sync_downloads(now)
+    move s
+}
+
+priv fn renewing_shelf(mut s: State, r: LoginRecord, allowed: bool) {
+    s.login.marker = r.install.clone()
+    s.login.record = .Some(r.clone())
+    s.net = Connection { job: .Discover, origin: r.origin.clone(), restoring: true, saved: true }
+    let server = std.json.encode(r.server)
+    reply(mut s, 200, server)
+    reply(mut s, 401)
+    let a = Account { userId: r.user.clone(), username: "reader", libraries: [], download: true }
+    if allowed { a.libraries.push(Person { id: "shelf", name: "Library" }) }
+    let grant = std.json.encode(a)
+    reply(mut s, 200, "${server[0..server.len()-1]},\"accessToken\":\"changed\",\"refreshToken\":\"again\",${grant[1..grant.len()]}")
+}
+
+priv fn read_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs, std.os.Libc, std.sys.Clock, Media, Desktop, Audio, std.sys.Random } {
+    s.update_client(.OfflineBook { event: .Library }, mut cmds)
+    assert s.kept.open && s.books.is_empty() && !s.local.loaded
+    s.update_client(.OfflineBook { event: .Read { row: 0 } }, mut cmds)
+    for _ in 0..200 {
+        s.update_client(.Poll, mut cmds)
+        if s.kept.opening == 0 { break }
+        std.time.sleep(std.time.millis(8))
+    }
+}
+
+priv fn await_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..300 {
+        s.poll_export(mut cmds)
+        if s.download.handle == 0 { break }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
+test "disposable HTTPS native copy saves, opens, isolates and removes offline EPUBs" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        assert HTTPS.read_kept([], [], 0) == 0 && HTTPS.keep([], [], [], [], EPUB_MAX + 1) == 0
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let raw = std.sys.Fs.read_regular_bounded_nofollow("fixtures/mail.epub", EPUB_WHOLE)?
+        let ed = catalog_edition("kept", false, "")
+        ed.pair = .None
+        ed.tracks[0].bytes = raw.len()
+        ed.tracks[0].sha256 = track_digest(raw)
+        ed.generation = test_digest(ed.tracks[0].sha256)
+        let s = album(1)
+        s.books = works(Catalog { items: [ed.clone()] })
+        s.net.origin = "https://localhost:$n"
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        let r = LoginRecord { user: a.userId.clone(), server: server.clone(), origin: s.net.origin.clone(),
+            tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1, install: "install" }
+        s.login.record = .Some(r.clone())
+        s.login.marker = "install"
+        let dir = "$root/downloads"
+        s.kept.root = dir.clone()
+        let now = wall_ms()
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.sync_downloads(now) && s.kept.checked
+        s.original_event(.Open, mut cmds)
+        s.original_event(.Keep { row: 0, remove: false }, mut cmds)
+        assert s.download.keeping
+        await_download(mut s, mut cmds)
+        assert s.kept.index.books.len() == 1
+        let key = s.kept.index.books[0].key(r.download_scope())
+        let file = "$dir/$key"
+        let f = std.sys.Fs.read_regular_bounded_nofollow(file, EPUB_WHOLE)?
+        assert track_digest(f) == ed.tracks[0].sha256
+        let prior = s.kept.index.clone()
+        prior.issued = now - 130000
+        prior.seen = now - 10000
+        assert s.kept.store(move prior)
+        s.keep_catalog(now)
+        assert s.kept.index.books.len() == 1 && s.kept.index.issued == now
+        let other = r.clone()
+        other.user = "b"
+        assert !cold_shelf(other, dir, now).kept.available
+        let install = r.clone()
+        install.install = "different"
+        assert !cold_shelf(install, dir, now).kept.available
+        for upgrade in [true, false] {
+            let interrupted = State { books: [], kept: Downloads { root: dir.clone() } }
+            restoring_fixture(mut interrupted)
+            if upgrade {
+                reply(mut interrupted, 200, empty_page().replace("\"product\":", "\"privateLibrariesV1\":true,\"product\":"))
+                assert interrupted.net.job == .Capabilities
+            } else {
+                reply(mut interrupted, 200, empty_page())
+                reply(mut interrupted, 200, empty_page().replace("\"cursor\":null", "\"cursor\":\"more\""))
+            }
+            assert interrupted.kept.suspend && !interrupted.kept.purge
+            let _ = interrupted.sync_downloads(now)
+            reply(mut interrupted, 503)
+            let _ = interrupted.sync_downloads(now)
+            assert !cold_shelf(r, dir, now).kept.available && (try std.sys.Fs.lstat(file)) is .Ok
+            s.keep_catalog(now)
+            assert cold_shelf(r, dir, now).kept.available
+        }
+        // A confirmed renewal may preserve an existing lease only when
+        // every download still has an explicit library grant.
+        let granted = s.kept.index.clone()
+        granted.books[0].edition.library = "shelf"
+        assert s.kept.store(move granted)
+        for allowed in [true, false] {
+            let renewed = State { books: [], kept: Downloads { root: dir.clone() } }
+            renewing_shelf(mut renewed, r, allowed)
+            assert renewed.net.job == .Catalog && renewed.kept.renewal.is_some()
+            let _ = renewed.sync_downloads(now)
+            reply(mut renewed, 503)
+            let _ = renewed.sync_downloads(now)
+            assert renewed.kept.available == allowed && cold_shelf(r, dir, now).kept.available == allowed
+        }
+        s.keep_catalog(now)
+        let saved = Place { revision: 1, spine: .Some(0), paragraph: 1 }
+        s.books[0].editions[0].place = .Some(saved)
+        s.kept.sync_place = true
+        let _ = s.sync_downloads(now)
+        assert s.kept.index.books[0].revision == 1 && !s.kept.index.books[0].changed
+        let q = cold_shelf(r, dir, now)
+        assert q.kept.available
+        read_download(mut q, mut cmds)
+        assert q.reading_page() && q.flow.owns(q.books[0]) && q.books[0].unmapped_paragraph == 1
+        q.update_client(.ReadAt { paragraph: 2 }, mut cmds)
+        assert q.kept.index.books[0].changed && q.kept.index.books[0].position == .Some(q.books[0].positions[2])
+        q.update_client(.Shelf, mut cmds)
+        q.update_client(.OfflineBook { event: .Back }, mut cmds)
+        assert q.local.loaded && q.books[0].title == "Local" && !q.online() && !q.net.progress.dirty &&
+            q.net.progress.pending.is_none() && q.net.job == .Idle && q.net.request == 0
+        let resumed = cold_shelf(r, dir, now)
+        read_download(mut resumed, mut cmds)
+        assert resumed.reading_index() == .Some(0) && resumed.books[0].unmapped_paragraph == 2
+        assert resumed.sync_downloads(now + LOAN_MS) && !resumed.kept.open && resumed.books[0].title == "Local"
+        assert !cold_shelf(r, dir, now).kept.available
+        s.keep_catalog(now)
+        assert s.kept.index.books[0].changed
+        s.kept.suspend = true
+        s.artwork.purge = true
+        let _ = s.sync_downloads(now)
+        assert !cold_shelf(r, dir, now).kept.available && (try std.sys.Fs.lstat(file)) is .Ok
+        s.keep_catalog(now)
+        assert s.kept.index.books[0].changed
+        let prior_index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index", 4194304)?
+        std.sys.Fs.write_atomic("$dir/index", [])?
+        s.keep_catalog(now)
+        assert !s.kept.checked && (try std.sys.Fs.lstat(file)) is .Ok
+        let fresh = album(1)
+        fresh.current = .None
+        fresh.panel = .None
+        fresh.settings = .Appearance
+        fresh.net.origin = s.net.origin.clone()
+        fresh.login.marker = "install"
+        fresh.login.record = .Some(r.clone())
+        fresh.kept.root = dir.clone()
+        fresh.keep_catalog(now)
+        assert fresh.kept.unreadable && fresh.kept.index.books.is_empty()
+        fresh.update_client(.AskSignOut, mut cmds)
+        assert fresh.net.confirm_logout && fresh.net.warn_downloads
+        fresh.update_client(.CancelSignOut, mut cmds)
+        fresh.update_client(.OfflineBook { event: .Reset }, mut cmds)
+        assert (try std.sys.Fs.lstat(file)) is .Ok
+        fresh.update_client(.OfflineBook { event: .AskReset }, mut cmds)
+        assert fresh.kept.confirm_reset
+        fresh.update_client(.OfflineBook { event: .Cancel }, mut cmds)
+        assert !fresh.kept.confirm_reset && (try std.sys.Fs.lstat(file)) is .Ok
+        fresh.update_client(.OfflineBook { event: .AskReset }, mut cmds)
+        fresh.update_client(.OfflineBook { event: .Reset }, mut cmds)
+        assert !fresh.kept.exists() && (try std.sys.Fs.lstat(file)) is .Err
+        std.sys.Fs.write_atomic(file, raw)?
+        std.sys.Fs.write_atomic("$dir/index", prior_index)?
+        s.keep_catalog(now)
+        assert s.kept.index.books[0].changed
+        f.set(0, 0)
+        std.sys.Fs.write_atomic(file, f)?
+        let broken = cold_shelf(r, dir, now)
+        read_download(mut broken, mut cmds)
+        assert broken.current.is_none() && !broken.kept.message.is_empty()
+        s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        assert s.net.originals.removing == .Some(0) && s.kept.index.books.len() == 1
+        s.original_event(.CancelRemoval, mut cmds)
+        assert s.kept.index.books.len() == 1
+        s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        s.original_event(.Keep { row: 0, remove: true }, mut cmds)
+        assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(file)) is .Err
+        std.sys.Fs.write_atomic(file, raw)?
+        std.sys.Fs.write_atomic("$dir/unrelated", raw)?
+        s.leave_account()
+        let _ = s.sync_downloads(now)
+        assert (try std.sys.Fs.lstat(file)) is .Err && (try std.sys.Fs.lstat("$dir/index")) is .Err &&
+            (try std.sys.Fs.lstat("$dir/unrelated")) is .Ok
+    }
+}

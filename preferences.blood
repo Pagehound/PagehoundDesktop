@@ -43,6 +43,17 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 } else if s.net.save.is_some() && !s.net.conflict { account_text(mut v, t, "scope", "Saving appearance…") }
                 if s.net.confirm_logout { logout_confirmation(mut v, s, t) }
                 else {
+                    if s.online() && s.kept.unreadable {
+                        let warning = if s.kept.confirm_reset { "Remove all downloads and their offline places from this device?" }
+                            else { "Can’t read the downloads list." }
+                        account_text(mut v, t, "download-warning", warning)
+                        v.row("downloads", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                            if s.kept.confirm_reset {
+                                action(mut v, t, "Cancel", .OfflineBook { event: .Cancel }, true)
+                                action(mut v, t, "Remove all", .OfflineBook { event: .Reset })
+                            } else { action(mut v, t, "Remove all downloads", .OfflineBook { event: .AskReset }) }
+                        }
+                    }
                     v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                         action(mut v, t, "Privacy policy", .Settings { screen: .Privacy })
                         if s.online() { action(mut v, t, "Sign out", .AskSignOut) }
@@ -64,7 +75,12 @@ fn logout_confirmation(mut v: ui.View<Msg>, s: State, t: Palette) {
         else if !s.net.saved_draft.is_empty() { "Signing out will discard the unfinished upload." }
         else if !s.net.catalog_ready { "Couldn’t check for unsynced changes. Sign out anyway?" }
         else if s.player.playing { "Playback will stop. Your latest position may not have synced." }
+        else if !s.unsynced() { "" }
         else { "Some changes haven’t synced. Sign out anyway?" }
+    if s.net.warn_downloads {
+        if !warning.is_empty() { warning.push(" ") }
+        warning.push("Signing out removes downloads and their offline places.")
+    }
     account_text(mut v, t, "warning", warning)
     v.describe_live_polite()
     v.row("footer", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>

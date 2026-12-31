@@ -40,6 +40,8 @@ class Server(BaseHTTPRequestHandler):
             self.end_headers()
             return
         data = b"x" * (524288 if name == "boundary" else 1048579)
+        if name == "kept":
+            data = Path("fixtures/mail.epub").read_bytes()
         hashes = "".join(sha256(data[i:i+524288]).hexdigest() for i in range(0, len(data), 524288))
         tag = sha256(f"{len(data)}:{hashes}".encode()).hexdigest()
         if name == "corrupt":
@@ -122,13 +124,31 @@ with TemporaryDirectory(dir=".blood") as folder:
 #define renameat2(...) (errno=ENOTSUP, -1)
 static int links;
 #define linkat(...) (links ? linkat(__VA_ARGS__) : (errno=ENOTSUP,-1))
+#include <sys/statvfs.h>
+static uint64_t space;
+static int simulated(int fd, struct statvfs *disk) {
+    disk->f_frsize = 4096;
+    disk->f_bavail = space;
+    return 0;
+}
+#define fstatvfs simulated
 #include "save_file.h"
 int main(int argc, char **argv) {
     for (links=0; links<2; ++links) {
         SaveFile *s = calloc(1,sizeof *s);
         s->file = s->parent = -1;
         assert(save_open(s, argv[1], strlen(argv[1])) == (links ? 1 : -2));
-        if (links) assert(save_publish(s) == 1);
+        if (links) {
+            s->offline = 1;
+            space = 262144;
+            assert(!save_room(s,1));
+            ++space;
+            assert(save_room(s,4096));
+            space = 0;
+            assert(!save_publish(s));
+            s->offline = 0;
+            assert(save_publish(s) == 1);
+        }
         save_release(s);
     }
 }
@@ -151,7 +171,7 @@ int main(int argc, char **argv) {
         finally:
             done.set()
             server.shutdown()
-    assert len(hits) == 31 and set(hits.values()) == {1}, hits
+    assert len(hits) == 32 and set(hits.values()) == {1}, hits
     assert not list(root.glob("*.part"))
     assert sorted(x.name for x in root.glob("*.epub")) == ["boundary.epub", "intact.epub"]
     assert (root / "boundary.epub").read_bytes() == b"x" * 524288

@@ -30,6 +30,8 @@ Searches and filters run on your computer. Desktop sends your reading and listen
 
 Before sending a position, Desktop writes the pending change to your user account’s Pagehound data folder. This record includes edition identifiers, revisions, the position, a request ID and any choice to move the other edition. If you resolve a listening conflict, return to a previous place, mark a book finished, reset or undo a change, this record can also include the action, the other session’s identifier and the places you confirmed. It contains no password, token, book text or recording. A confirmed save clears the record. An unconfirmed save can survive quitting or signing out so Desktop can retry it when you sign back in to the same account. Desktop asks before retrying a position or progress change from an earlier session.
 
+Keep offline stores the EPUB, title, author, edition and library identifiers, file checksum, reading place and access dates in the downloads folder. These files are readable by anyone who can access your computer account. Desktop requires the matching saved login to open them and checks server access at least every seven days. Access can change while you’re offline. Desktop removes copies when it learns you’ve lost access. Your offline reading place stays on this computer. Remove offline copy deletes that download and its place.
+
 When you download an original ebook or audio track, Desktop sends the edition ID and file number to your server. Desktop saves originals and converted audiobooks in the folder you select. It writes a temporary file there while saving. A crash may leave a partial file. Saved files stay on your computer when you sign out or remove the copy from the server. Anyone with access to those files can open them.
 
 Desktop sends your switching, highlighting and completion preferences to your server when you save them. Account settings can show library totals, private storage usage and the number of other sessions. Confirming sign-out of other sessions sends the server a reference to the group of sessions you reviewed.
@@ -64,7 +66,7 @@ If you build it from source, the build tools may download software from GitHub a
 
 ## Deleting data
 
-Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login, cached server artwork and waveforms. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
+Choose Sign out in Settings to remove your account from the app and ask the server to revoke this session. If the server cannot confirm sign-out, you can revoke the login on your server. Sign-out also requests removal of the saved login, offline copies and their places, cached server artwork and waveforms. Quitting keeps your saved sign-in. Neither action deletes server records, account preferences or books you added on this device.
 
 To discard pending positions and edits for all accounts, quit Desktop and delete the files named `place-*.json`, `place-*.json.book`, `place-*.json.analysis`, `place-*.json.collection`, `place-*.json.edition` and `place-*.json.transfer` in the Pagehound/Desktop application data folder. An unsent change removed this way cannot be recovered.
 

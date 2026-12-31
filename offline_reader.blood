@@ -1,0 +1,189 @@
+namespace pagehound_desktop
+
+@derive(Copy)
+enum OfflineAction { Library, Read { row: u64 }, Back, Forget, Cancel, AskReset, Reset }
+
+fn State.close_download(mut s: State) needs { HTTPS } {
+    if s.kept.opening != 0 { HTTPS.drop(s.kept.opening); s.kept.opening = 0 }
+    s.preview = .None
+    s.preview_size = .None
+    s.reader_controls = false
+    s.flow = ReadingFlow {}
+    s.form = FormFocus {}
+    s.current = .None
+    s.panel = .None
+    s.books.clear()
+    s.find_passages("")
+    s.kept.last_place = .None
+}
+
+fn State.leave_downloads(mut s: State) needs { HTTPS } {
+    if !s.kept.open { return }
+    s.close_download()
+    if std.mem.replace(mut s.kept.stored, .None) is .Some(prior) {
+        s.books = move prior.books
+        s.lists = move prior.lists
+        s.appearance = move prior.appearance
+        s.options.marker = prior.marker
+        s.clock = prior.clock
+    }
+    s.local = std.mem.replace(mut s.kept.device, DeviceShelf {})
+    s.kept.open = false
+    s.kept.message = ""
+    s.settings = .Account
+}
+
+fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs } {
+    if s.current.is_some() || !s.net.saved || s.net.loading() || s.online() { return }
+    let root = ui.key("window").child("page").child("downloads")
+    if !s.kept.open {
+        if event is .Cancel { s.kept.forgetting = false; return }
+        if event is .Forget && s.kept.forgetting { s.kept.purge = true; s.disconnect(""); return }
+        if !s.kept.available || !(event is .Library) || s.settings != .Account || !s.local.pending.is_empty() || s.preview.is_some() { return }
+        s.kept.stored = .Some(Offline { marker: s.options.marker, clock: s.clock, books: std.mem.take(mut s.books),
+            lists: std.mem.take(mut s.lists), appearance: s.appearance.clone() })
+        s.kept.device = std.mem.replace(mut s.local, DeviceShelf {})
+        s.kept.open = true
+        s.settings = .Closed
+        s.form_target(root.child("book-0"), mut cmds)
+        return
+    }
+    s.kept.message = ""
+    if event is .Back {
+        if s.kept.opening == 0 { s.leave_downloads(); return }
+        s.close_download()
+        s.form_target(root.child("book-${s.kept.selection}"), mut cmds)
+        return
+    }
+    let .Read { row } = event else { return }
+    if s.kept.opening != 0 || row >= s.kept.index.books.len() { return }
+    let b = s.kept.index.books[row]
+    let key = b.key(s.kept.index.scope)
+    let path = "${s.kept.root}/$key"
+    s.kept.selection = row
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind == .File && st.len == b.bytes {
+        s.kept.opening = HTTPS.read_kept(std.bytes.of_str(path), std.bytes.of_str(b.hash), b.bytes)
+    }
+    if s.kept.opening == 0 { s.kept.message = "This copy is missing. Reconnect to download it again." }
+    else { s.form_target(root.child("Cancel"), mut cmds) }
+}
+
+fn Book.load_kept(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
+    if raw.len() <= EPUB_WHOLE { return b.load_epub(raw)? }
+    if raw.len() > EPUB_MAX { return false }
+    let r = RangeBook.new(raw.len(), "", "")
+    loop {
+        let end = std.num.min(r.next + EPUB_WINDOW, raw.len())
+        if r.accept(raw[r.next..end].to_vec())? is .Some(archive) { return b.load_archive(archive)? }
+    }
+}
+
+fn State.open_verified(mut s: State, raw: [u8]) -> bool {
+    let item = s.kept.index.books[s.kept.selection]
+    let ed = Edition { id: item.edition.item.clone(), kind: "epub", generation: item.edition.generation.clone(),
+        title: item.title.clone(), author: item.author.clone(), pair: .None }
+    let b = Book { title: item.title.clone(), author: item.author.clone(), ebook: ed.id.clone(), audio: "", editions: [move ed] }
+    if !(b.load_kept(raw) ?? false) || b.positions.is_empty() { return false }
+    if item.position is .Some(p) {
+        let place = Place { spine: .Some(p.spine), paragraph: p.paragraph }
+        if !b.unreadable.contains(p.spine) && find_position(b.positions, place, b.sections) is .Some(row) { b.select_row(row) }
+        else { b.blocked_section = .Some(if b.unreadable.contains(p.spine) { p.spine } else { b.sections }); b.unlocated = true }
+    }
+    s.kept.last_place = b.device_position()
+    s.books = [move b]
+    s.current = .Some(0)
+    s.panel = .None
+    s.mode = .Read
+    s.inspecting = false
+    s.align_reader()
+    true
+}
+
+fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
+    let handle = s.kept.opening
+    if handle == 0 { return }
+    let code = HTTPS.status(handle)
+    if code == 0 { return }
+    s.kept.opening = 0
+    let n = HTTPS.length(handle)
+    if code == 200 && n == s.kept.index.books[s.kept.selection].bytes {
+        let raw = Vec.filled<u8>(n, 0)
+        HTTPS.copy(handle, mut raw)
+        HTTPS.drop(handle)
+        if s.open_verified(raw) { cmds.focus(reading_body().child("sections").child("controls")); return }
+    } else { HTTPS.drop(handle) }
+    s.kept.message = "Can’t read this copy. Reconnect to remove it and download it again."
+    s.form_target(ui.key("window").child("page").child("downloads").child("book-${s.kept.selection}"), mut cmds)
+}
+
+// A downloaded place never enters the live account's write queue.
+fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs } {
+    if !s.kept.open || s.current.is_none() || s.books.is_empty() || !s.kept.current(now) { return }
+    s.flow.dirty = false
+    s.books[0].text_waiting = false
+    let .Some(p) = s.books[0].device_position() else { return }
+    if s.kept.last_place == .Some(p) { return }
+    let next = s.kept.index.clone()
+    next.seen = std.num.max(next.seen, now)
+    next.books[s.kept.selection].position = .Some(p)
+    next.books[s.kept.selection].changed = true
+    if s.kept.store(move next) {
+        s.kept.last_place = .Some(p)
+        s.kept.message = ""
+    } else { s.kept.message = "Couldn’t save your offline place. Check free space." }
+}
+
+fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, std.sys.Fs, std.sys.Clock } {
+    if !s.kept.open { return false }
+    if msg is .Quit { s.save_kept(wall_ms()); cmds.quit(); return true }
+    if msg is .Poll {
+        s.poll_download(mut cmds)
+        if s.flow.dirty && std.sys.Clock.now() / 1000000 >= s.flow.moved + 450 { s.save_kept(wall_ms()) }
+        return true
+    }
+    if s.current.is_none() { return true }
+    if msg is .ScrollText { points } {
+        s.scroll_text(points, std.sys.Clock.now() / 1000000)
+        return true
+    }
+    if msg is .Shelf {
+        s.save_kept(wall_ms())
+        s.close_download()
+        s.form_target(ui.key("window").child("page").child("downloads").child("book-${s.kept.selection}"), mut cmds)
+        return true
+    }
+    if msg is .Show || msg is .SectionGap { s.save_kept(wall_ms()) }
+    false
+}
+
+fn download_shelf(mut v: ui.View<Msg>, d: Downloads, t: Palette, width: f32) {
+    v.scroll("downloads", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+        if d.opening != 0 {
+            action(mut v, t, "Cancel", .OfflineBook { event: .Back })
+            account_text(mut v, t, "opening", "Opening ${d.index.books[d.selection].title}…")
+            v.describe_live_polite()
+            return
+        }
+        action(mut v, t, "Back", .OfflineBook { event: .Back })
+        v.text("title", "Downloads", v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
+        v.describe_heading()
+        if !d.message.is_empty() {
+            account_text(mut v, t, "issue", d.message)
+            v.describe_live_polite()
+        }
+        for row in 0..d.index.books.len() {
+            let b = d.index.books[row]
+            v.row("book-$row", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 14.0),
+                style: detail_target(mut v, t) }) { mut v =>
+                activate(mut v, .OfflineBook { event: .Read { row } }, "Read ${b.title} by ${b.author}")
+                glyph(mut v, "read", .Book, 24.0, t.accent)
+                v.decorative()
+                v.col("book", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
+                    if !b.author.is_empty() { account_text(mut v, t, "author", b.author) }
+                }
+                if width > 540.0 { v.text("size", file_size_text(b.bytes), v.style(type_style(t.tint(0.7), 15.0))) }
+            }
+        }
+    }
+}

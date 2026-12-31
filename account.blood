@@ -130,6 +130,7 @@ struct Connection {
     walk: CatalogWalk = CatalogWalk {}
     invalid: LoginField = .None
     confirm_logout: bool = false
+    warn_downloads: bool = false
     catalog_ready: bool = false
     refresh_view: Option<RefreshView> = .None
     pages: Vec<Catalog> = []
@@ -240,6 +241,7 @@ fn cover_path(b: Book) -> str {
 }
 
 fn State.clear_remote(mut s: State, purge: bool = true) {
+    if purge { s.kept.suspend = true }
     s.net.baseline = CatalogBase {}
     s.net.walk.changes = false
     s.net.ranged = .None
@@ -389,6 +391,9 @@ fn State.publish(mut s: State, catalog: Catalog) {
     if first { s.browser.section = .Home }
     else if prior is .Some(view) { s.restore_view(view) }
     s.artwork.reconcile = true
+    s.kept.reconcile = true
+    s.kept.suspend = false
+    s.kept.allow = false
     s.net.waves.scan = true
     s.artwork.purge = false
     s.settings = back

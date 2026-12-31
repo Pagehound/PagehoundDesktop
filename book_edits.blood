@@ -224,6 +224,7 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         s.books[i].editions[j].merge_fields(first, op.kind)
     }
     s.books[i].editions[k].merge_fields(ed, op.kind)
+    if op.kind == "follow" { s.kept.sync_place = true }
     if op.kind == "rating" {
         s.books[i].rating = ed.rating
         if ed.rating > 0 { s.books[i].dismiss_rating() }

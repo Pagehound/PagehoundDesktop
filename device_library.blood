@@ -140,7 +140,11 @@ fn State.open_device(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
         s.disconnect("")
         s.login.forget = false
         s.artwork.purge = false
+        s.kept.suspend = false
     }
+    s.kept.allow = false
+    s.kept.forgetting = false
+    s.kept.available = false
     s.from_login = false
     s.net.clear_password()
     s.net.invalid = .None

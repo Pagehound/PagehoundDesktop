@@ -17,7 +17,7 @@ typedef struct {
     uint64_t length, available, expected;
     void *digest;
     char mime[80], tag[132];
-    int type_ok, length_ok, tag_ok;
+    int type_ok, length_ok, tag_ok, offline;
     SDL_atomic_t percent, last_write, finished;
 #ifdef _WIN32
     HANDLE file;
@@ -91,6 +91,9 @@ static int save_open(SaveFile *s, const char *path, size_t n) {
     s->path = calloc(n+1, sizeof(WCHAR));
     s->stage = calloc(n+64, sizeof(WCHAR));
     if (!s->path || !s->stage || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)n, s->path, (int)n)) return 0;
+    if (s->offline) {
+        for (WCHAR *c=s->path; *c; ++c) if (*c == L'/') *c = L'\\';
+    }
     if (wcslen(s->path) < 4 || !iswalpha(s->path[0]) || s->path[1] != L':' ||
         s->path[2] != L'\\' || wcschr(s->path + 2,L':') || wcschr(s->path,L'/')) return 0;
     if (GetFileAttributesW(s->path) != INVALID_FILE_ATTRIBUTES) return -1;
@@ -164,9 +167,24 @@ static int save_headers(SaveFile *s) {
     return s->length_ok == 1 && s->tag_ok == 1 && s->type_ok == 1;
 }
 
+// Preserve the same free-space floor as the mobile download manager.
+static int save_room(SaveFile *s, uint64_t remaining) {
+    if (!s->offline) return 1;
+    uint64_t required = remaining + (1ULL << 30);
+#ifdef _WIN32
+    ULARGE_INTEGER space;
+    return GetDiskFreeSpaceExW(s->stage, &space, NULL, NULL) && space.QuadPart >= required;
+#else
+    struct statvfs disk;
+    return !fstatvfs(s->file, &disk) && disk.f_frsize &&
+        disk.f_bavail >= (required + disk.f_frsize - 1) / disk.f_frsize;
+#endif
+}
+
 static int save_bytes(SaveFile *s, const unsigned char *bytes, size_t n, uint64_t before) {
     if (!save_headers(s) || before > s->length || n > s->length-before) return 0;
     if (!n) return 1;
+    if ((!before || (before >> 20) != ((before+n) >> 20)) && !save_room(s,s->length-before)) return 0;
 #ifdef _WIN32
     DWORD wrote;
     if (n > MAXDWORD || !WriteFile(s->file, bytes, (DWORD)n, &wrote, NULL) || wrote != n) return 0;
@@ -200,7 +218,7 @@ static int save_flush(SaveFile *s) {
 }
 
 static int save_publish(SaveFile *s) {
-    if (SDL_AtomicGet(&s->finished)) return 0;
+    if (SDL_AtomicGet(&s->finished) || !save_room(s,0)) return 0;
 #ifdef _WIN32
     // The open handle disallows replacement of the staging file.
     size_t n = wcslen(s->path) * sizeof(WCHAR);

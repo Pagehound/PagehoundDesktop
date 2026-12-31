@@ -3,7 +3,7 @@ namespace pagehound_desktop
 // Only catalogued download routes are eligible. A playback grant never
 // permits a file export, even for a recording already open in Listen.
 @derive(Copy)
-enum FileEvent { Open, Save { row: u64 }, Page { start: u64 }, Back }
+enum FileEvent { Open, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
 
 struct OriginalFile {
     edition: EditionStamp
@@ -21,6 +21,7 @@ struct Originals {
     files: Vec<OriginalFile> = []
     start: u64 = 0
     selected: u64 = 0
+    removing: Option<u64> = .None
     message: str = ""
 }
 
@@ -147,7 +148,7 @@ fn original_button(row: u64) -> ui.Id { original_root().child("file-$row") }
 
 const FILE_PAGE: u64 = 20
 
-fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs } {
+fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     if s.net.conversion.page != .Closed || s.net.curation.page != .Closed || s.net.transfer.stage != .Closed ||
         s.preview.is_some() || !(s.edit is .None) { return }
     let q = s.net.originals
@@ -163,6 +164,20 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
             s.cancel_download()
             s.form_target(original_button(q.selected), mut cmds)
         }
+        return
+    }
+    if q.removing is .Some(selected) {
+        if event is .Keep { row, remove: true } && row == selected { s.keep_event(row, true, wall_ms()) }
+        else if event is .Back || event is .CancelRemoval { s.net.originals.message = ""; s.net.originals.removing = .None }
+        s.form_target(original_button(selected), mut cmds)
+        return
+    }
+    if event is .Keep { row, remove } && row >= q.start && row < q.start + FILE_PAGE {
+        s.keep_event(row, remove, wall_ms())
+        let target = if s.download.handle != 0 { original_root().child("Cancel") }
+            else if s.net.originals.removing.is_some() { original_root().child("confirm").child("Cancel") }
+            else { original_button(row) }
+        s.form_target(target, mut cmds)
         return
     }
     if event is .Back {
@@ -186,6 +201,16 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     if i >= s.books.len() { return }
     v.scroll("originals", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 12.0, pad: ui.Insets.xy(0.0, 22.0) }) { mut v =>
         if s.download.original { saving_copy(mut v, s, t, width); return }
+        if q.removing is .Some(row) {
+            v.text_box("title", "Remove offline copy?", .Fill, .Hug, v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
+            v.describe_heading()
+            account_text(mut v, t, "warning", q.message)
+            v.row("confirm", ui.Box { justify: .SpaceBetween }) { mut v =>
+                action(mut v, t, "Cancel", .Original { event: .CancelRemoval })
+                action(mut v, t, "Remove", .Original { event: .Keep { row, remove: true } }, true)
+            }
+            return
+        }
         action(mut v, t, "Back", .Original { event: .Back })
         v.text_box("title", s.books[i].title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
         v.describe_heading()
@@ -205,8 +230,13 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         v.describe_live_polite()
                     }
                 }
+                if pick.ext == "epub" && width >= 390.0 { v.text("save-as", "Save as…", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
                 glyph(mut v, "save", .Download, 22.0, t.accent)
                 v.decorative()
+            }
+            if pick.ext == "epub" && s.keep_pick(row).is_some() {
+                let remove = s.kept.index.find(pick.edition.item).is_some()
+                action(mut v, t, if remove { "Remove offline copy" } else { "Keep offline" }, .Original { event: .Keep { row, remove } })
             }
         }
         if q.files.len() > FILE_PAGE {

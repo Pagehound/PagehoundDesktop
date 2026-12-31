@@ -262,6 +262,7 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
         }
         s.clock = std.num.max(s.clock, p.updated)
         s.books[i].editions[j].place = .Some(move p)
+        s.kept.sync_place = true
         s.books[i].editions[j].previous = receipt.previous
         for edition in mut s.books[i].editions {
             edition.tied = receipt.tied

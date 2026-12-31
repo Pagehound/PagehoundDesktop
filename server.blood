@@ -4,6 +4,8 @@ extern service HTTPS {
     fn vault_start(operation: i32, data: [u8]) -> i32 = "ph_vault_start"
     fn vault_finish(mut out: [u8]) -> i32 = "ph_vault_finish"
     fn save_as(name: [u8], mut out: [u8]) -> i32 = "ph_save_as"
+    fn keep(url: [u8], token: [u8], hash: [u8], path: [u8], length: u64) -> u64 = "ph_keep"
+    fn read_kept(path: [u8], hash: [u8], length: u64) -> u64 = "ph_read_kept"
     fn original(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64) -> u64 = "ph_original"
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
     fn export_progress(handle: u64) -> i32 = "ph_export_progress"
@@ -327,9 +329,20 @@ fn State.authenticated(mut s: State, data: str) {
         return
     }
     if !s.net.grants(account, data) { s.disconnect("Unable to verify library access. Sign in again."); return }
+    if s.net.account is .Some(previous_account) && previous_account.userId != account.userId { s.disconnect(invalid); return }
+    if !account.download { s.kept.purge = true }
     let next = s.net.retry
+    if s.net.restoring && next == .Catalog && s.net.pages.is_empty() && !s.net.restarted && s.net.walk.attempts == 0 {
+        // Discovery seeds a placeholder account. Compare the first real
+        // grant to the persisted shelf, not to that empty placeholder.
+        s.kept.renewal = .Some(account.clone())
+        s.net.account = .Some(move account)
+        s.net.tokens = move tokens
+        s.net.job = .Catalog
+        return
+    }
+    if s.net.restoring { s.kept.suspend = true }
     if s.net.account is .Some(old) {
-        if old.userId != account.userId { s.disconnect(invalid); return }
         let targets_changed = s.net.transfer.stage != .Closed && previous != s.net.targets()
         if !old.same_access(account) || targets_changed {
             // Cancellation is still bound to this login. Finish it before
@@ -388,7 +401,13 @@ fn State.accept_page(mut s: State, data: str) {
         return
     }
     if !s.net.grants(grants, data) { s.disconnect("Library access changed. Sign in again."); return }
-    if s.net.restoring && s.net.pages.is_empty() { s.net.account = .Some(grants.clone()) }
+    if !grants.download { s.kept.purge = true }
+    if s.net.restoring && s.net.pages.is_empty() {
+        // These grants supersede the last launch, even if pagination fails.
+        // Only a complete catalog can reauthorize the saved editions.
+        s.kept.suspend = true
+        s.net.account = .Some(grants.clone())
+    }
     else if !account.same_access(grants) {
         let changes = s.net.walk.changes
         s.await_catalog(true)
@@ -514,7 +533,12 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     }
     if job == .Renew {
         if code != 200 {
-            if s.net.restoring && (code < 1 || code >= 500 || code == 429 || code == 403) { s.restore_error("Couldn’t renew your session."); return }
+            if s.net.restoring && code == 403 { s.disconnect("Access changed. Sign in again."); return }
+            if s.net.restoring && temporary_outage(code) {
+                s.kept.allow = s.same_restore_scope()
+                s.restore_error("Couldn’t renew your session.")
+                return
+            }
             if s.net.retry == .Catalog && !s.online() && temporary_outage(code) {
                 s.catalog_unavailable("Couldn’t reconnect to the server.")
                 return
@@ -674,6 +698,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     }
     if job == .Catalog && code == 410 { s.catalog_expired(now_ms); return }
     if job == .Catalog && temporary_outage(code) && !s.online() {
+        if s.net.restoring { s.kept.allow = s.same_restore_scope() }
         s.catalog_unavailable("Couldn’t load your library. Check your connection.")
         return
     }
@@ -689,7 +714,14 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             else if code == 403 { "This account can’t access the library." }
             else { "The server returned HTTP $code. Try again." }
         if job == .Login && (code == 401 || code == 403) { s.net.invalid = .Password }
-        if job == .Discover { s.net.invalid = .Server }
+        if job == .Capabilities && s.net.restoring && temporary_outage(code) { s.kept.allow = s.same_restore_scope() }
+        if job == .Discover {
+            s.net.invalid = .Server
+            if s.net.restoring {
+                s.kept.allow = temporary_outage(code)
+                if code == 401 || code == 403 || code == 426 { s.kept.suspend = true }
+            }
+        }
         s.network_error(message)
         return
     }

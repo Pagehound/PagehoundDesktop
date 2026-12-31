@@ -167,6 +167,7 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
         }
         s.books[i].editions[k] = move ed
         s.books[i].check_places = false
+        s.kept.sync_place = true
         s.books[i].forget_position()
         s.books[i].index_metadata()
         s.books[i].rating = s.books[i].editions[0].rating

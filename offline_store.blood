@@ -1,0 +1,423 @@
+namespace pagehound_desktop
+
+// Only the active installation may open this shelf. The OS vault supplies
+// the login identity. A disk index alone never unlocks a saved book.
+const LOAN_MS: i64 = 604800000
+const DOWNLOAD_CAP: u64 = 4294967296
+
+@derive(std.Json)
+struct KeptBook {
+    edition: EditionStamp
+    title: str
+    author: str
+    hash: str
+    bytes: u64
+    position: Option<Position> = .None
+    changed: bool = false
+    revision: u64 = 0
+}
+
+@derive(std.Json)
+struct DownloadIndex {
+    scope: str = ""
+    issued: i64 = 0
+    seen: i64 = 0
+    books: Vec<KeptBook> = []
+}
+
+@derive(std.Json)
+struct DownloadRecord { index: DownloadIndex, checksum: str }
+
+struct Downloads {
+    root: str = ""
+    index: DownloadIndex = DownloadIndex {}
+    checked: bool = false
+    purge: bool = false
+    suspend: bool = false
+    renewal: Option<Account> = .None
+    sync_place: bool = false
+    access: str = ""
+    grant_error: bool = false
+    unreadable: bool = false
+    confirm_reset: bool = false
+    reconcile: bool = false
+    allow: bool = false
+    forgetting: bool = false
+    available: bool = false
+    open: bool = false
+    selection: u64 = 0
+    opening: u64 = 0
+    message: str = ""
+    stored: Option<Offline> = .None
+    device: DeviceShelf = DeviceShelf {}
+    last_place: Option<Position> = .None
+}
+
+fn LoginRecord.download_scope(r: LoginRecord) -> str {
+    let keys: Vec<str> = [r.origin.clone(), r.server.instance.clone(), "${r.server.generation}", r.user.clone(), "${r.private_scope}"]
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(keys))))
+}
+
+fn KeptBook.key(b: KeptBook, scope: str) -> str {
+    let parts: Vec<str> = [scope.clone(), b.edition.item.clone(), b.edition.generation.clone(), b.hash.clone()]
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
+}
+
+fn KeptBook.matches(b: KeptBook, ed: Edition, negotiated: bool) -> bool {
+    let stamp = ed.stamp(negotiated)
+    ed.kind == "epub" && b.edition.item == stamp.item && b.edition.generation == stamp.generation &&
+        b.edition.visibility == stamp.visibility && b.edition.library == stamp.library && b.edition.audience == stamp.audience &&
+        ed.tracks.len() == 1 && ed.tracks[0].sha256 == b.hash && ed.tracks[0].bytes == b.bytes
+}
+
+fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
+    if index.scope != scope || !edition_tag(scope) || index.issued <= 0 || index.seen < index.issued ||
+        now <= 0 || now < index.seen - 60000 || now - index.issued >= LOAN_MS || index.seen - index.issued >= LOAN_MS ||
+        index.books.len() > 1024 { return false }
+    let ids = std.Set.new<str>()
+    let total: u64 = 0
+    for b in index.books {
+        if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
+            b.edition.generation != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(b.hash))) ||
+            b.bytes == 0 || b.bytes > EPUB_MAX || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
+        total += b.bytes
+    }
+    total <= DOWNLOAD_CAP
+}
+
+fn DownloadIndex.find(index: DownloadIndex, item: str) -> Option<u64> {
+    for i in 0..index.books.len() { if index.books[i].edition.item == item { return .Some(i) } }
+    .None
+}
+
+fn Downloads.ready(d: Downloads) -> bool needs { std.sys.Fs } {
+    if d.root.is_empty() { return false }
+    let .Ok(st) = try std.sys.Fs.lstat(d.root) else { return false }
+    st.kind == .Dir
+}
+
+fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.Fs } {
+    if !d.ready() { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("${d.root}/index", 4194304) else { return .None }
+    let .Ok(data) = try bytes.to_str() else { return .None }
+    let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
+    if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(r.index)))) { return .None }
+    .Some(move r.index)
+}
+
+fn Downloads.store(mut d: Downloads, move next: DownloadIndex) -> bool needs { std.sys.Fs } {
+    if !d.ready() { return false }
+    let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(next))))
+    let bytes = std.bytes.of_str(std.json.encode(DownloadRecord { index: next.clone(), checksum }))
+    if bytes.len() > 4194304 || (try std.sys.Fs.write_atomic("${d.root}/index", bytes)) is .Err { return false }
+    d.index = move next
+    true
+}
+
+// This app holds its data-folder lock until exit. Sweep only files with
+// app-generated names, including staging files left after a forced exit.
+fn Downloads.sweep(d: Downloads) needs { std.sys.Fs, std.os.Libc } {
+    if !d.ready() { return }
+    let live = std.Set.new<str>()
+    for b in d.index.books { let _ = live.insert(b.key(d.index.scope)) }
+    let .Ok(entries) = try std.sys.Fs.list(d.root) else { return }
+    for file in entries {
+        let entry = file.name
+        if (edition_tag(entry) && !live.contains(entry)) || (entry.starts_with(".pagehound-") && entry.ends_with(".part")) {
+            std.os.unlink_bytes_quiet(std.bytes.of_str("${d.root}/$entry"))
+        }
+    }
+}
+
+fn Downloads.clear(mut d: Downloads) needs { std.sys.Fs, std.os.Libc } {
+    let root = d.root.clone()
+    d = Downloads { root }
+    if !d.ready() { return }
+    std.os.unlink_bytes_quiet(std.bytes.of_str("${d.root}/access"))
+    std.os.unlink_bytes_quiet(std.bytes.of_str("${d.root}/index"))
+    d.sweep()
+}
+
+fn State.kept_scope(s: State) -> str {
+    let .Some(r) = s.login.record else { return "" }
+    if !r.valid(s.login.marker) || s.login.forget || s.login.failed || s.net.delete_failed { return "" }
+    if s.online() {
+        let .Some(a) = s.net.account else { return "" }
+        if !s.net.catalog_ready || !a.download || s.net.origin != r.origin || s.net.server != .Some(r.server.clone()) ||
+            a.userId != r.user || a.privateLibrariesV1 != r.private_scope || s.net.advertised != r.private_scope { return "" }
+    }
+    r.download_scope()
+}
+
+// Access binds a verified catalog to this installation. Locking removes
+// only this small file, so an expired token or full disk keeps all places.
+fn State.access_key(s: State, scope: str, issued: i64) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${s.login.marker}:$scope:$issued")))
+}
+
+fn Downloads.exists(d: Downloads) -> bool needs { std.os.Libc } {
+    !d.root.is_empty() && (std.os.exists("${d.root}/index") ?? true)
+}
+
+fn State.storage_error(mut s: State) needs { std.sys.Fs, std.os.Libc } {
+    s.kept.invalidate()
+    s.net.notice = "Couldn’t update downloads. Check free space and refresh the library."
+}
+
+const DOWNLOAD_ERROR: str = "Can’t read the downloads list. Review downloads in Settings."
+
+// A token renewal may arrive before any catalog data. It may preserve
+// the previous lease, never extend it or unlock a suspended download.
+fn State.renewal_covers_downloads(s: State, account: Account) -> bool needs { std.sys.Fs } {
+    let .Some(r) = s.login.record else { return false }
+    let .Some(index) = s.kept.read_index() else { return false }
+    if !account.download || account.userId != r.user || r.private_scope != account.privateLibrariesV1 ||
+        !index.valid(s.kept_scope(), index.seen) { return false }
+    for book in index.books {
+        let stamp = book.edition
+        if !safe_item(stamp.library) { return false }
+        let granted = for lib in account.libraries {
+            if lib.id == stamp.library && !lib.name.trim().is_empty() &&
+                (if r.private_scope { lib.visibility == stamp.visibility } else { stamp.visibility != "private" }) { break true }
+        } else { false }
+        if !granted { return false }
+    }
+    true
+}
+
+fn State.unreadable_downloads(mut s: State) needs { std.sys.Fs, std.os.Libc } {
+    s.kept.invalidate()
+    s.kept.unreadable = true
+    s.net.notice = DOWNLOAD_ERROR
+}
+
+fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } {
+    let scope = s.kept_scope()
+    if scope.is_empty() || !s.online() || now <= 0 { return }
+    if !s.kept.ready() && (try std.os.mkdir(s.kept.root, 448)) is .Err { return }
+    let next = DownloadIndex { scope, issued: now, seen: now }
+    let old = s.kept.read_index()
+    if old.is_none() && s.kept.exists() { s.unreadable_downloads(); return }
+    if old is .Some(prior) && prior.scope == next.scope {
+        if !prior.valid(next.scope, prior.seen) { s.unreadable_downloads(); return }
+        let ids = Map.new<str, u64>()
+        for i in 0..s.books.len() {
+            let b = s.books[i]
+            if !b.ebook.is_empty() { ids.insert(b.ebook.clone(), i) }
+        }
+        for item in prior.books {
+            let .Some(i) = ids.lookup(item.edition.item) else { continue }
+            let b = s.books[i]
+            let .Some(j) = b.edition_index(b.ebook) else { continue }
+            let ed = b.editions[j]
+            let .Some(a) = s.net.account else { continue }
+            if !s.net.permitted(a, ed) || b.epub_file().is_none() { continue }
+            let refreshed = ed.stamp(s.net.advertised)
+            let updated = item.clone()
+            // The grant was rechecked for the entire catalog. A change of
+            // audience alone doesn't replace the file or erase progress.
+            updated.edition.audience = refreshed.audience
+            updated.edition.visibility = refreshed.visibility.clone()
+            updated.edition.library = refreshed.library.clone()
+            if !updated.matches(ed, s.net.advertised) {
+                if item.changed { s.net.notice = "An edition changed. Its offline place no longer applies." }
+                continue
+            }
+            let key = item.key(next.scope)
+            if (try std.sys.Fs.lstat("${s.kept.root}/$key")) is .Ok(st) {
+                if st.kind != .File || st.len != item.bytes {
+                    if !item.changed { continue }
+                }
+            } else if !item.changed { continue }
+            updated.title = ed.title.clone()
+            updated.author = ed.author.clone()
+            if !item.changed { updated.follow(ed) }
+            next.books.push(move updated)
+        }
+    }
+    let access = s.access_key(next.scope, now)
+    if !next.valid(next.scope, now) || !s.kept.store(move next) ||
+        (try std.sys.Fs.write_atomic("${s.kept.root}/access", std.bytes.of_str(access))) is .Err { s.storage_error(); return }
+    s.kept.access = access
+    s.kept.unreadable = false
+    s.kept.confirm_reset = false
+    s.kept.grant_error = false
+    s.kept.sweep()
+    s.kept.checked = true
+}
+
+fn KeptBook.follow(mut b: KeptBook, ed: Edition) {
+    b.position = .None
+    b.revision = 0
+    if ed.place is .Some(p) {
+        b.revision = p.revision
+        if p.spine is .Some(n) { b.position = .Some(Position { spine: n, paragraph: p.paragraph }) }
+    }
+}
+
+// A rejected or expired lease stays locked even after the clock is reset.
+// Only a successful catalog refresh can issue the next one.
+fn Downloads.invalidate(mut d: Downloads) needs { std.sys.Fs, std.os.Libc } {
+    d.available = false
+    d.allow = false
+    d.checked = false
+    d.access = ""
+    if !d.ready() { return }
+    let path = "${d.root}/access"
+    d.grant_error = false
+    if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) {
+        d.grant_error = (try std.sys.Fs.write_atomic(path, [])) is .Err
+    }
+}
+
+fn Downloads.current(d: Downloads, now: i64) -> bool {
+    let a = d.index
+    a.issued > 0 && now >= a.seen - 60000 && now - a.issued < LOAN_MS && a.seen - a.issued < LOAN_MS
+}
+
+fn State.check_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    if !s.kept.available { return false }
+    if s.kept.allow && s.net.saved && !s.net.loading() && !s.online() && s.login.worker == 0 &&
+        s.kept.current(now) && s.kept_scope() == s.kept.index.scope && !s.kept.access.is_empty() && s.kept.ready() {
+        if now - s.kept.index.seen < 60000 { return true }
+        let next = s.kept.index.clone()
+        next.seen = now
+        if s.kept.store(move next) { return true }
+    }
+    s.leave_downloads()
+    s.kept.invalidate()
+    s.net.notice = "Reconnect to check access to your downloads."
+    false
+}
+
+fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    if s.kept.root.is_empty() { return false }
+    let before = s.kept.available
+    if s.kept.purge || (s.kept.reconcile && s.net.account is .Some(a) && !a.download) {
+        s.leave_downloads()
+        if s.download.keeping { s.cancel_download() }
+        s.kept.clear()
+        return before
+    }
+    if std.mem.replace(mut s.kept.renewal, .None) is .Some(grant) && !s.renewal_covers_downloads(grant) {
+        s.kept.suspend = true
+    }
+    if s.kept.suspend || s.login.forget || s.kept.grant_error {
+        s.kept.suspend = false
+        s.leave_downloads()
+        if s.download.keeping { s.cancel_download() }
+        s.kept.invalidate()
+        if s.kept.grant_error { s.net.notice = "Couldn’t lock downloads. Check folder permissions." }
+    }
+    if s.kept.reconcile && s.login.worker == 0 && s.online() && s.net.catalog_ready {
+        s.kept.reconcile = false
+        s.kept.checked = false
+        s.keep_catalog(now)
+        return true
+    }
+    if s.kept.sync_place && s.kept.checked && s.online() && s.net.catalog_ready && s.login.worker == 0 {
+        s.kept.sync_place = false
+        if !s.kept.index.books.is_empty() && s.kept.index.scope == s.kept_scope() {
+            let next = s.kept.index.clone()
+            let changed = false
+            let ids = Map.new<str, u64>()
+            for i in 0..next.books.len() { ids.insert(next.books[i].edition.item.clone(), i) }
+            for b in s.books {
+                let .Some(n) = ids.lookup(b.ebook) else { continue }
+                let .Some(j) = b.edition_index(b.ebook) else { continue }
+                let ed = b.editions[j]
+                if !next.books[n].matches(ed, s.net.advertised) { s.kept.invalidate(); return true }
+                if !next.books[n].changed && ed.revision() != next.books[n].revision {
+                    next.books[n].follow(ed)
+                    changed = true
+                }
+            }
+            if changed && !s.kept.store(move next) { s.storage_error(); return true }
+        }
+    }
+    if s.kept.allow && !s.kept.available && s.net.saved && !s.online() && s.login.worker == 0 && !s.net.loading() {
+        s.kept.allow = false
+        let .Some(index) = s.kept.read_index() else { return false }
+        if index.books.is_empty() || index.scope != s.kept_scope() { return false }
+        s.kept.forgetting = false
+        let access = s.access_key(index.scope, index.issued)
+        if s.kept.grant_error || read_journal("${s.kept.root}/access") != .Some(access.clone()) {
+            s.net.notice = "Reconnect to check access to your downloads."
+            return true
+        }
+        s.kept.index = move index
+        if !s.kept.index.valid(s.kept.index.scope, now) {
+            s.kept.invalidate()
+            s.net.notice = "Reconnect to check access to your downloads."
+            return true
+        }
+        let next = s.kept.index.clone()
+        next.seen = std.num.max(next.seen, now)
+        if !s.kept.store(move next) { s.storage_error(); return true }
+        s.kept.sweep()
+        s.kept.access = access
+        s.kept.allow = true
+        s.kept.available = true
+    }
+    if s.kept.available { let _ = s.check_downloads(now) }
+    before != s.kept.available
+}
+
+fn State.keep_pick(s: State, row: u64) -> Option<KeptBook> {
+    if !s.kept.checked || s.kept.reconcile || s.kept.access.is_empty() || !s.original_bound(row) ||
+        s.kept.index.scope != s.kept_scope() || s.login.worker != 0 { return .None }
+    let .Some(i) = s.current else { return .None }
+    let b = s.books[i]
+    let pick = s.net.originals.files[row]
+    if pick.ext != "epub" || b.ebook != pick.edition.item || b.epub_file().is_none() { return .None }
+    let .Some(j) = b.edition_index(b.ebook) else { return .None }
+    let ed = b.editions[j]
+    let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: pick.track.sha256.clone(),
+        bytes: pick.track.bytes, edition: ed.stamp(s.net.advertised) }
+    next.follow(ed)
+    .Some(move next)
+}
+
+fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    if !s.original_ready(row) || !s.kept.ready() { return }
+    let .Some(pick) = s.keep_pick(row) else { return }
+    let next = s.kept.index.clone()
+    let found = next.find(pick.edition.item)
+    let key = pick.key(next.scope)
+    let path = "${s.kept.root}/$key"
+    if remove {
+        let .Some(n) = found else { return }
+        if next.books[n].changed && s.net.originals.removing != .Some(row) {
+            s.net.originals.removing = .Some(row)
+            s.net.originals.message = "Removing this copy also deletes your offline place."
+            return
+        }
+        s.net.originals.removing = .None
+        let _ = next.books.try_remove(n)
+        if !s.kept.store(move next) { s.net.originals.message = "Couldn’t remove the download."; return }
+        std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        s.net.originals.message = if (try std.sys.Fs.lstat(path)) is .Ok { "Couldn’t delete the file. Refresh the library to retry." } else { "" }
+        return
+    }
+    if found.is_some() { return }
+    next.books.push(pick.clone())
+    if !s.kept.current(now) { s.net.originals.message = "Refresh the library to check access."; return }
+    if !next.valid(next.scope, now) { s.net.originals.message = "Remove a download to make room."; return }
+    let f = s.net.originals.files[row].track
+    let handle = HTTPS.keep(std.bytes.of_str("${s.net.origin}${f.path}"), std.bytes.of_str(s.net.tokens.accessToken),
+        std.bytes.of_str(f.sha256), std.bytes.of_str(path), f.bytes)
+    if handle == 0 { s.net.originals.message = "Can’t save the download. Keep at least 1 GB free."; return }
+    s.net.originals.message = ""
+    s.download = Download { handle, original: true, keeping: true, token: s.net.tokens.accessToken.clone() }
+}
+
+fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    let .Some(pick) = s.keep_pick(s.net.originals.selected) else { return 0 }
+    let next = s.kept.index.clone()
+    if next.find(pick.edition.item).is_some() || !s.kept.ready() { return 0 }
+    next.books.push(move pick)
+    if !next.valid(next.scope, now) || HTTPS.publish(handle) != 1 { return 0 }
+    next.seen = std.num.max(next.seen, now)
+    if !s.kept.store(move next) { return 0 }
+    1
+}

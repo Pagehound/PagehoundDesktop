@@ -139,7 +139,7 @@ fn State.page_turns(s: State, b: Book) -> PageTurns {
     let section = f.section
     let current = b.positions[section.start].spine
     let can_finish = s.can_queue_text(b) && s.net.progress.problem.is_empty()
-    let can_leave = b.source.is_some() || !b.text_waiting || can_finish
+    let can_leave = s.kept.open || b.source.is_some() || !b.text_waiting || can_finish
     let prior = if section.start > 0 { b.section_at(section.start - 1).start } else { 0 }
     let prev = b.gap_between(if section.start > 0 { b.positions[prior].spine + 1 } else { 0 }, current)
     if prev is .Some(spine) {
@@ -160,12 +160,12 @@ fn State.page_turns(s: State, b: Book) -> PageTurns {
 // The rule and both 6pt gaps move with the 44pt toolbar.
 const READER_BAR: f32 = 57.0
 
-priv fn reading_toolbar(mut v: ui.View<Msg>, t: Palette, width: f32) {
+priv fn reading_toolbar(mut v: ui.View<Msg>, t: Palette, width: f32, offline: bool) {
     v.row("tools", ui.Box { w: .Fixed { pt: width }, align: .Center, h: .Fixed { pt: 44.0 } }) { mut v =>
         let theme = Msg.Pick { kind: .Theme, trigger: v.scope_id().child("Theme") }
         let style = Msg.Pick { kind: .Style, trigger: v.scope_id().child("Style") }
         let labels = action_width(mut v, "Library", .Shelf) + action_width(mut v, "Text", .OpenText) +
-            action_width(mut v, "Bookmarks", .Show { panel: .Marks })
+            (if offline { 0.0 } else { action_width(mut v, "Bookmarks", .Show { panel: .Marks }) })
         let words = width >= labels + 108.0
         let full = width >= labels + action_width(mut v, "Theme", theme) + action_width(mut v, "Style", style) + 20.0
         action(mut v, t, "Library", .Shelf, false, .None, words)
@@ -173,7 +173,7 @@ priv fn reading_toolbar(mut v: ui.View<Msg>, t: Palette, width: f32) {
         action(mut v, t, "Theme", theme, false, .None, full)
         action(mut v, t, "Style", style, false, .None, full)
         action(mut v, t, "Text", .OpenText, false, .None, words)
-        action(mut v, t, "Bookmarks", .Show { panel: .Marks }, false, .None, words)
+        if !offline { action(mut v, t, "Bookmarks", .Show { panel: .Marks }, false, .None, words) }
     }
 }
 
@@ -324,7 +324,7 @@ fn reading_page(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
         }
         v.col("body", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
             if open {
-                reading_toolbar(mut v, t, tools)
+                reading_toolbar(mut v, t, tools, s.kept.open)
                 v.rect("top-rule", ui.Box { w: .Fixed { pt: tools }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
             }
             if along {

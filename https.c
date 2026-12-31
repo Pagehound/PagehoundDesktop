@@ -525,7 +525,7 @@ void ph_drop(uint64_t id) {
 
 static uint64_t export_file(const char *url, size_t nu, const char *token, size_t nt,
                    const char *job, size_t nj, const char *path, size_t np,
-                   const char *mime, size_t nm, uint64_t expected) {
+                   const char *mime, size_t nm, uint64_t expected, int offline) {
     if (!nt || !nj || nj>128 || !np || memchr(path,0,np) || memchr(job,0,nj)) return 0;
     SaveFile *s = calloc(1,sizeof *s);
     if (!s) return 0;
@@ -540,7 +540,9 @@ static uint64_t export_file(const char *url, size_t nu, const char *token, size_
         return 0;
     }
     s->expected = expected;
+    s->offline = offline;
     int opened = save_open(s,path,np);
+    if (opened == 1 && !save_room(s,expected)) opened = 0;
     if (opened != 1) {
         save_release(s);
         if (opened == 0) return 0;
@@ -561,14 +563,63 @@ static uint64_t export_file(const char *url, size_t nu, const char *token, size_
 uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
                    const char *job, size_t nj, const char *path, size_t np, int32_t zip) {
     const char *mime = zip ? "application/zip" : "audio/mp4";
-    return export_file(url,nu,token,nt,job,nj,path,np,mime,strlen(mime),0);
+    return export_file(url,nu,token,nt,job,nj,path,np,mime,strlen(mime),0,0);
 }
 
 uint64_t ph_original(const char *url, size_t nu, const char *token, size_t nt,
                      const char *hash, size_t nh, const char *path, size_t np,
                      const char *mime, size_t nm, uint64_t length) {
     if (!length || length > SAVE_MAX || nh != 64) return 0;
-    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length);
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,0);
+}
+
+#define KEPT_MAX (128ULL << 20)
+
+uint64_t ph_keep(const char *url, size_t nu, const char *token, size_t nt,
+                 const char *hash, size_t nh, const char *path, size_t np, uint64_t length) {
+    const char *mime = "application/epub+zip";
+    if (!length || length > KEPT_MAX || nh != 64) return 0;
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,strlen(mime),length,1);
+}
+
+// Return only the bytes that were actually verified. A rename between
+// checking a file and parsing it must not change the contents of the book.
+static int SDLCALL kept_worker(void *arg) {
+    Transfer *r = arg;
+    void *digest = ph_digest_start(r->limit);
+    r->data = malloc(r->limit);
+    while (digest && r->data && r->length < r->limit && !expired(r)) {
+        size_t n = r->limit - r->length;
+        if (n > 524288) n = 524288;
+        if (!read_piece(r->file,r->length,(char *)r->data+r->length,n)) break;
+        ph_digest_update(digest,r->data+r->length,n);
+        r->length += n;
+    }
+    int ok = r->length == r->limit && ph_digest_finish(digest,r->tag);
+    ph_digest_free(digest);
+    ph_close_file(r->file);
+    r->file = 0;
+    SDL_AtomicSet(&r->status,ok ? 200 : -1);
+    release(r);
+    return 0;
+}
+
+uint64_t ph_read_kept(const char *path, size_t np, const char *hash, size_t nh, uint64_t length) {
+    if (!length || length > KEPT_MAX || nh != 64) return 0;
+    Transfer *r = calloc(1,sizeof *r);
+    if (!r) return 0;
+    SDL_AtomicSet(&r->refs,2);
+    r->timeout_ms = 45000;
+    r->start = SDL_GetTicks64();
+    r->limit = (size_t)length;
+    memcpy(r->tag,hash,nh);
+    r->file = ph_open_file(path,np);
+    SDL_Thread *worker = NULL;
+    if (ph_file_size(r->file) == length)
+        worker = SDL_CreateThread(kept_worker,"Pagehound EPUB",r);
+    if (!worker) { release(r); release(r); return 0; }
+    SDL_DetachThread(worker);
+    return (uintptr_t)r;
 }
 
 int32_t ph_export_progress(uint64_t id) {

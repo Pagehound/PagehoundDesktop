@@ -17,6 +17,12 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
 | Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads and audio conversion | Artwork edits and administration |
 
+## Offline reading
+
+**Keep offline** in an EPUB’s Download menu saves a verified copy when the signed-in account has download permission. If Desktop can open the matching saved login but cannot reach the server at launch, **Open downloads** opens a separate shelf. The quiet reader supports Contents, Find and Text. Positions stay on this computer. Signing out removes downloads. **Save as…** exports a separate file that you manage yourself.
+
+The [download index](../offline_store.blood) allows up to 1,024 EPUBs, 128 MiB each and 4 GiB total, with 1 GiB left free. A verified catalog renews access for seven days. Expiry or a clock rollback over a minute locks the shelf until reconnect. The index checksum detects accidental damage. It does not protect against someone with access to the files. [The transfer test](../tools/test-export) checks verified reads, reopening, expiry during reading, corrupted files and cleanup on a disposable server.
+
 ## Home and book details
 
 **Manage editions** offers [matching and quick edits](../edition_views.blood) on the server. Shared matches require management permission. A match involving a private edition is personal. Both editions must be in the selected library scope. The picker excludes existing matches and shows the affected audience before confirmation.
@@ -170,7 +176,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Make server books available offline and add controls for managing downloads.
+1. Extend offline support to audio and Read Along, reconcile saved places and add automatic download and storage controls.
 2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

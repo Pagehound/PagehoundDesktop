@@ -12,6 +12,7 @@ enum Msg {
     OpenFind
     BookView { target: BookPage }
     Original { event: FileEvent }
+    OfflineBook { event: OfflineAction }
     Upload
     PickFiles
     ChangeDestination
@@ -167,6 +168,7 @@ enum Msg {
 }
 
 struct State {
+    kept: Downloads = Downloads {}
     reader_controls: bool = false
     local: DeviceShelf = DeviceShelf {}
     local_files: Vec<u64> = []
@@ -261,6 +263,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
         else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
+    if s.kept.available { sh.every("offline", std.time.millis(if s.kept.opening != 0 { 35 } else if s.flow.dirty { 120 } else { 1000 }), .Poll) }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
     if s.net.waves.pending() || s.download.handle != 0 || s.net.renew_download || !s.net.check_media.is_empty() ||
         s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
@@ -542,6 +545,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         defer lock.release()
         state.artwork.root = "${home}artwork"
         state.shapes.root = "${home}waveforms"
+        state.kept.root = "${home}downloads"
         state.login.home = home.clone()
         state.options.restore(home)
         state.login.marker = read_journal("${home}signed-in") ?? ""
@@ -581,6 +585,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
             state.reveal_form(mut app)
             state.measure_reader(mut app)
             state.sync_login()
+            if state.sync_downloads(wall_ms()) { app.invalidate(1) }
             state.sync_art()
             if state.online() && state.local.active {
                 if (try std.sys.Fs.write_atomic("${home}source", [])) is .Ok { state.local.active = false }
@@ -600,6 +605,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
         state.cancel_download()
         state.close_login()
         if !state.online() && state.local.loaded {
@@ -641,6 +647,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
             if state.login.worker == 0 && !state.login.forget && state.net.job != .Renew { break }
             std.time.sleep(std.time.millis(10))
         }
+        let _ = state.sync_downloads(wall_ms())
         state.sync_art()
         0
     }

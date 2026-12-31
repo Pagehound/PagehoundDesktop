@@ -12,13 +12,14 @@ priv fn login_error(mut v: ui.View<Msg>, c: Connection, t: Palette, field: Login
     }
 }
 
-fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
+priv fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32, downloads: bool = false, forgetting: bool = false) {
     let column = std.num.min(width, 420.0)
     let top = std.num.clamp<f32>((v.height() - 560.0) / 2.0, 20.0, 112.0)
     v.col("connection", ui.Box { h: .Fill, align: .Center }) { mut v =>
         v.scroll("form", ui.Box { h: .Fill, w: .Fixed { pt: column }, gap: 18.0,
             pad: ui.Insets { top, bottom: 20.0 } }) { mut v =>
-            v.text("heading", "Sign in", v.style(type_style(t.ink, 36.0, ui.FACE_USER)))
+            let heading = if forgetting { "Forget sign-in?" } else if downloads { "Server unavailable" } else { "Sign in" }
+            v.text_box("heading", heading, .Fill, .Hug, v.style(type_style(t.ink, 36.0, ui.FACE_USER)))
             v.describe_heading()
             if c.loading() {
                 let text = if c.retry == .Logout { "Signing out…" } else { match c.job {
@@ -30,9 +31,9 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
                 } }
                 account_text(mut v, t, "progress", text)
                 v.describe_live_polite()
-                if c.restoring && c.job == .Catalog { action(mut v, t, "Stop loading", .StopRestore) }
-                else if c.job != .Logout && c.retry != .Logout {
-                    action(mut v, t, if c.restoring || c.opening_store { "Forget sign-in" } else { "Cancel" }, .SignOut)
+                if c.restoring && (c.job == .Catalog || c.job == .Discover) { action(mut v, t, "Stop loading", .StopRestore) }
+                else if !c.restoring && !c.opening_store && c.job != .Logout && c.retry != .Logout {
+                    action(mut v, t, "Cancel", .SignOut)
                 }
                 return
             }
@@ -53,10 +54,19 @@ fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
             }
             if c.saved {
                 account_text(mut v, t, "server", c.origin)
-                account_text(mut v, t, "error", c.notice)
+                if forgetting {
+                    account_text(mut v, t, "warning", "This removes downloaded books and their offline places from this computer.")
+                    v.row("forget", ui.Box { justify: .SpaceBetween }) { mut v =>
+                        action(mut v, t, "Cancel", .OfflineBook { event: .Cancel })
+                        action(mut v, t, "Forget sign-in", .OfflineBook { event: .Forget })
+                    }
+                    return
+                }
+                if downloads { action(mut v, t, "Open downloads", .OfflineBook { event: .Library }, true) }
+                else { account_text(mut v, t, "error", c.notice) }
                 v.row("recovery", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
                     action(mut v, t, "Forget sign-in", .ForgetLogin)
-                    action(mut v, t, "Reconnect", .RestoreLogin, true)
+                    action(mut v, t, "Reconnect", .RestoreLogin, !downloads)
                 }
                 return
             }

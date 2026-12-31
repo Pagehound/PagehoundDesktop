@@ -30,6 +30,9 @@ fn LoginRecord.valid(r: LoginRecord, marker: str) -> bool {
 fn State.restore_login(mut s: State) needs { HTTPS } {
     if s.login.home.is_empty() || s.login.worker != 0 || s.login.forget { return }
     if s.net.walk.paused { return }
+    s.kept.allow = false
+    s.kept.forgetting = false
+    s.kept.available = false
     s.net.walk = CatalogWalk {}
     s.settings = .Account
     s.net.notice = ""
@@ -44,6 +47,10 @@ fn State.restore_login(mut s: State) needs { HTTPS } {
     if HTTPS.vault_start(1, []) == 0 { s.net.saved = true; s.net.notice = "Unlock the saved sign-in and try again."; return }
     s.login.worker = 1
     s.net.opening_store = true
+}
+
+fn State.same_restore_scope(s: State) -> bool {
+    s.net.pages.is_empty() && !s.net.restarted && s.login.record is .Some(r) && s.net.advertised == r.private_scope
 }
 
 fn State.restore_error(mut s: State, reason: str) {
@@ -63,13 +70,17 @@ fn State.verified_server(mut s: State, id: ServerId) {
     s.net.account = .Some(Account { userId: r.user.clone(), username: "", libraries: [], download: false,
         privateLibrariesV1: r.private_scope })
     s.net.tokens = r.tokens.clone()
-    s.net.job = if s.net.advertised && !r.private_scope { .Capabilities } else { .Catalog }
+    if s.net.advertised && !r.private_scope {
+        s.kept.suspend = true
+        s.net.job = .Capabilities
+    } else { s.net.job = .Catalog }
 }
 
 fn State.negotiated(mut s: State, data: str) {
     let .Some(r) = s.login.record else { s.disconnect("Sign in again."); return }
     if (try std.json.decode<ServerId>(data)) is .Ok(id) && id == r.server &&
         (try std.json.decode<Account>(data)) is .Ok(a) && a.userId == r.user && a.privateLibrariesV1 && s.net.grants(a, data) {
+        if !a.download { s.kept.purge = true }
         s.net.account = .Some(move a)
         s.net.job = .Catalog
         return
