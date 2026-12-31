@@ -75,6 +75,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .OpenText => .Some(.TypeSize)
         .Show { panel: .Reading } => .Some(if label == "Contents" { .Contents } else { .TypeSize })
         .Pick { kind, trigger: _ } => .Some(if kind == .Theme { .Appearance } else { .Style })
+        .OpenPolicy => .Some(.External)
+        .Settings { screen: .Account } if label == "Sign in" => .Some(.BackArrow)
         .Settings { screen } => match screen {
             .Closed => .Some(.Library)
             .Appearance => .Some(.Settings)
@@ -431,6 +433,11 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
         if s.form_root() == v.scope_id() { form_tabs(mut v) }
         if s.kept.open && s.current.is_none() { download_shelf(mut v, s.kept, t, width); return }
+        if s.settings == .Privacy && s.current.is_none() && s.net.transfer.stage == .Closed {
+            policy_page(mut v, s, t, width)
+            if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+            return
+        }
         if !s.reading_page() { masthead(mut v, s, t, width) }
         if (s.current.is_none() || (s.panel == .Details && s.book_page == .Summary)) &&
             !s.net.curation.stored.is_empty() && s.can_curate() { pending_edition(mut v, s, t) }

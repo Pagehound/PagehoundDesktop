@@ -382,7 +382,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     let first = !s.online()
     if !first { s.remember_view() }
     let prior = std.mem.replace(mut s.net.refresh_view, .None)
-    let back = if !first && s.net.keep_settings { s.settings } else { Settings.Closed }
+    let back = if !first && (s.net.keep_settings || s.settings == .Privacy) { s.settings } else { Settings.Closed }
     s.net.keep_settings = false
     s.net.update_pairs = false
     if first {
@@ -446,7 +446,9 @@ fn State.publish(mut s: State, catalog: Catalog) {
     let item = std.mem.take(mut s.net.reopen)
     let edition = std.mem.replace(mut s.net.reopen_edition, false)
     if edition && s.net.notice == UNKNOWN_EDITION { s.net.notice = "" }
-    if !item.is_empty() {
+    // A book saved for reopening before a retry must not displace
+    // a settings page that the reader deliberately returned to.
+    if !item.is_empty() && back == .Closed {
         for i in 0..s.books.len() {
             if !s.books[i].is_member(item) { continue }
             // A conflicted edition can have moved since review. Even if its

@@ -3,7 +3,7 @@ namespace pagehound_desktop
 // PagehoundMobile's template icons, drawn on their original SVG grids.
 // Keep volume (Books), books (Library) and read_book (Read) distinct.
 @derive(Copy, Eq)
-enum Glyph { Home, Plus, Image, Search, Folder, Filter, Refresh, Activity, Upload, Download, Lock, TypeSize, Contents, Details, Book, Headphones, Narration, Library, Collections, Volume, Author, Convert, AddReader, Series, Genre, Bookmark, Appearance, Style, Settings, Tick, Close }
+enum Glyph { BackArrow, External, Home, Plus, Image, Search, Folder, Filter, Refresh, Activity, Upload, Download, Lock, TypeSize, Contents, Details, Book, Headphones, Narration, Library, Collections, Volume, Author, Convert, AddReader, Series, Genre, Bookmark, Appearance, Style, Settings, Tick, Close }
 
 fn mode_glyph(mode: Mode) -> Glyph {
     match mode {
@@ -23,6 +23,16 @@ fn glyph(mut v: ui.View<Msg>, key: str, icon: Glyph, side: f32, ink: ui.Color) {
     let st = ui.canvas.StrokeStyle { width: weight * s, ink, caps: ui.CAP_ROUND }
     v.canvas_static(key, ui.Size.new(side, side)) { mut c =>
         match icon {
+            .BackArrow => {
+                c.line(pt(s, 4.0, 12.0), pt(s, 20.0, 12.0), st)
+                c.line(pt(s, 4.0, 12.0), pt(s, 11.0, 5.0), st)
+                c.line(pt(s, 4.0, 12.0), pt(s, 11.0, 19.0), st)
+            }
+            .External => {
+                c.line(pt(s, 5.0, 19.0), pt(s, 19.0, 5.0), st)
+                c.line(pt(s, 7.0, 5.0), pt(s, 19.0, 5.0), st)
+                c.line(pt(s, 19.0, 5.0), pt(s, 19.0, 17.0), st)
+            }
             .Plus => {
                 c.line(pt(s, 4.0, 12.0), pt(s, 20.0, 12.0), st)
                 c.line(pt(s, 12.0, 4.0), pt(s, 12.0, 20.0), st)

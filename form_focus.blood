@@ -47,7 +47,7 @@ fn State.form_root(s: State) -> ui.Id {
         return ui.key("window").child("page")
     }
     if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.panel == .Marks || s.panel == .Collections || s.current.is_none())) ||
-        (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {
+        (s.current.is_none() && (s.settings == .Appearance || s.settings == .Privacy || s.settings == .Defaults || s.settings == .Profile)) {
         return ui.key("window").child("page")
     }
     ui.Id.none()
@@ -201,6 +201,7 @@ priv fn State.removal_controls(s: State, i: u64) -> ui.Id {
 }
 
 fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
+    if !s.policy_steps.is_empty() { s.scroll_policy(mut scene) }
     if s.mark_focus.is_some() { s.restore_mark_focus(scene) }
     if s.list_focus.is_some() { s.restore_list_focus(scene) }
     if !s.net.work.focus.is_none() { s.restore_analysis_focus(scene) }
@@ -345,7 +346,9 @@ fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.W
     if s.form_root().is_none() { s.mark_focus = .None; s.list_focus = .None; s.net.work.focus = ui.Id.none(); s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
     let .Some(ix) = app.find_slot(1) else { return }
     let .Some(slot) = app.take_slot(ix) else { return }
+    let policy = !s.policy_steps.is_empty()
     let id = s.form_move(mut slot.session.scene)
+    if policy { slot.session.invalidate() }
     let pending = !s.form.target.is_none() || s.form.steps != 0 ||
         (s.mark_focus.is_some() && (!s.online() || s.net.edits.free())) ||
         (s.list_focus.is_some() && (!s.online() || s.net.collections.free()))
@@ -354,10 +357,8 @@ fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.W
     app.restore_slot(ix, move slot)
     // Move focus off the old button before the next key is routed. Blood
     // holds an offscreen focus request until the scroll is presented.
-    if pending {
-        app.wake_now()
-        id = s.form.target
-    }
+    if pending || policy { app.wake_now() }
+    if pending { id = s.form.target }
     if !id.is_none() && before != id {
         let _ = app.send(mut s, 1, .FocusControl { id }, |mut _state, move msg, mut cmds| {
             if msg is .FocusControl { id } { cmds.focus(id) }

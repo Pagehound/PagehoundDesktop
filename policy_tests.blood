@@ -1,0 +1,103 @@
+namespace pagehound_desktop
+
+test "policy navigation stays pinned while reading and returns to either source during refresh" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for login in [true, false] {
+            let s = if login { State { books: [], settings: .Account } } else { transfer_sample() }
+            let origin: Settings = if login { .Account } else { .Appearance }
+            s.settings = origin
+            s.policy = std.sys.Fs.read_text("PRIVACY.md")?
+            let scene = ui.Scene.new<Msg>(320.0, 340.0)
+            let shell = ui.FakeShell {}
+            let source = if login { login_form() } else { ui.key("window").child("page").child("settings").child("appearance") }
+            let trigger = if login { source.child("buttons").child("Privacy policy") } else { settings_privacy() }
+            let scroll = policy_root().child("document")
+            let nav = policy_root().child("navigation")
+            let back = nav.child(if login { "Sign in" } else { "Settings" })
+            let link = nav.child("GitHub")
+            s.form.target = trigger
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, source, trigger)
+            for key in [ui.KeyIn.Escape, .Enter] {
+                if !login { s.net.job = .Catalog }
+                form_key(mut s, mut scene, mut shell, .Enter)
+                assert s.settings == .Privacy && s.from_login == login
+                assert scene.scroll_of(scroll) == 0.0 && scene.focused() == back
+                assert scene.rect_of(ui.key("window").child("page").child("masthead")).is_none()
+                form_key(mut s, mut scene, mut shell, .Tab)
+                assert scene.focused() == link
+                let .Some(link_rect) = scene.rect_of(link) else { assert false; return }
+                assert link_rect.x >= 0.0 && link_rect.x + link_rect.w <= 320.0
+                form_key(mut s, mut scene, mut shell, .PageDown)
+                let first = scene.scroll_of(scroll)
+                assert first > 0.0
+                for k in [ui.KeyIn.PageDown, .PageDown] {
+                    scene.input_with(mut s, .Key { key: k, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+                }
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.scroll_of(scroll) == 3.0 * first
+                for k in [ui.KeyIn.Home, .Down] {
+                    scene.input_with(mut s, .Key { key: k, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+                }
+                settle_form(mut s, mut scene, mut shell)
+                assert scene.scroll_of(scroll) == 36.0
+                form_key(mut s, mut scene, mut shell, .PageDown)
+                assert scene.scroll_of(scroll) > first
+                form_key(mut s, mut scene, mut shell, .Up)
+                form_key(mut s, mut scene, mut shell, .PageUp)
+                assert scene.scroll_of(scroll) == 0.0
+                form_key(mut s, mut scene, mut shell, .End)
+                let .Some(last) = scene.scroll_range_of(scroll) else { assert false; return }
+                assert last.most > first && scene.scroll_of(scroll) == last.most
+                assert scene.focused() == link && scene.rect_of(link) == .Some(link_rect)
+                form_key(mut s, mut scene, mut shell, .Home)
+                assert scene.scroll_of(scroll) == 0.0
+                form_key(mut s, mut scene, mut shell, .End)
+                if !login && key == .Enter {
+                    s.net.keep_settings = false
+                    s.net.reopen = s.books[0].id()
+                    s.publish(Catalog { items: s.books[0].editions.clone() })
+                    assert s.current.is_none() && !s.books.is_empty() && s.net.reopen.is_empty()
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                    assert s.settings == .Privacy && scene.focused() == link && scene.scroll_of(scroll) == last.most
+                }
+                scene.input_with(mut s, .Resize { width: 190.0, height: 340.0 }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                let .Some(icon) = scene.rect_of(link) else { assert false; return }
+                let .Some(left) = scene.rect_of(back) else { assert false; return }
+                assert scene.focused() == link && icon.x >= left.x + left.w && icon.x + icon.w <= 190.0
+                scene.input_with(mut s, .Resize { width: 960.0, height: 420.0 }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+                form_key(mut s, mut scene, mut shell, .Tab, true)
+                assert scene.focused() == back
+                form_key(mut s, mut scene, mut shell, key)
+                assert s.settings == origin && !s.link_failed && s.last_policy_link.is_none()
+                expect_in_view(scene, source, trigger)
+                if !login && key == .Escape {
+                    s.net.reopen = s.books[0].id()
+                    s.publish(Catalog { items: s.books[0].editions.clone() })
+                    scene.invalidate()
+                    settle_form(mut s, mut scene, mut shell)
+                    assert s.settings == .Appearance && s.current.is_none() && !s.books.is_empty()
+                    expect_in_view(scene, source, trigger)
+                }
+                s.net.job = .Idle
+                scene.input_with(mut s, .Resize { width: 320.0, height: 340.0 }, draw_book_window, test_reader_event)
+                settle_form(mut s, mut scene, mut shell)
+            }
+            scene.close()
+        }
+    }
+}
+
+test "a held policy link key opens only once until released" {
+    let s = State { books: [] }
+    assert !s.accept_policy_link(0)
+    s.settings = .Privacy
+    let calls = 0u64
+    for time in [0u64, 580, 650, 910, 1160, 1520, 2120, 2710] {
+        if s.accept_policy_link(time) { calls += 1 }
+    }
+    assert calls == 1 && s.accept_policy_link(4000)
+}

@@ -149,6 +149,16 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if s.online() && msg is .OpenSection { spine } { s.server_section(spine); return true }
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
     if msg is .Quit { return false }
+    // Reading the bundled policy and returning to its source require no
+    // network access, including during an in-flight library refresh.
+    if msg is .Settings { screen: .Privacy } && s.settings == .Appearance && s.current.is_none() &&
+        s.net.transfer.stage == .Closed && s.net.job == .Catalog && s.net.parked_upload.is_none() { return false }
+    if s.settings == .Privacy {
+        if msg is .OpenPolicy { return false }
+        if msg is .Settings { screen } {
+            return screen != (if s.from_login { Settings.Account } else { Settings.Appearance })
+        }
+    }
     if msg is .ReviewDownload { choice, key } {
         s.review_download(choice, key)
         return true
@@ -507,6 +517,14 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         s.form_target(listen_scroll().child("spread").child("chapters").index(index), mut cmds)
         msg = .Seek { frame }
     }
+    if msg is .OpenPolicy && !s.accept_policy_link(std.sys.Clock.now() / 1000000) { return }
+    if msg is .ScrollPolicy { step } {
+        if s.settings == .Privacy && s.current.is_none() {
+            if step == .Start || step == .End { s.policy_steps.clear() }
+            s.policy_steps.push(step)
+        }
+        return
+    }
     if msg is .FormTab || msg is .RadioKey {
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
@@ -764,7 +782,17 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     if before != s.settings {
         s.form = FormFocus {}
         if before == .Storage || s.settings == .Storage { s.kept.panel = DownloadPanel {} }
-        if s.settings == .Storage {
+        if s.settings == .Privacy {
+            s.form_target(policy_root().child("navigation").child(if s.from_login { "Sign in" } else { "Settings" }), mut cmds)
+        } else if before == .Privacy && s.settings == .Appearance {
+            // A refresh finishing after Escape must keep the restored form too.
+            if s.online() && (s.net.job == .Catalog || s.net.retry == .Catalog) { s.net.keep_settings = true }
+            s.form_target(settings_privacy(), mut cmds)
+        } else if before == .Privacy && s.settings == .Account && !s.net.loading() {
+            let target = if s.net.walk.paused || s.net.saved || s.net.delete_failed { s.net.login_return() }
+                else { login_form().child("buttons").child("Privacy policy") }
+            s.form_target(target, mut cmds)
+        } else if s.settings == .Storage {
             s.form_target(storage_root().child("Settings"), mut cmds)
         } else if s.settings == .Appearance && before == .Storage && s.download_settings_ready() {
             s.form_target(download_setting(), mut cmds)

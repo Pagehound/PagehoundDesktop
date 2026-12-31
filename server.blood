@@ -323,7 +323,7 @@ fn State.network_error(mut s: State, reason: str) {
         s.net.clear_password()
         s.settings = .Account
         if !s.net.tokens.accessToken.is_empty() { s.net.job = .Logout }
-    } else if !s.net.catalog_ready {
+    } else if !s.net.catalog_ready && s.settings != .Privacy {
         s.settings = .Appearance
     }
 }
