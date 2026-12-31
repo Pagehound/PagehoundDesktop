@@ -42,7 +42,7 @@ jobs:
         include:
           - { package: Linux-x86_64, os: ubuntu-24.04 }
           - { package: Linux-aarch64, os: ubuntu-24.04-arm }
-          - { package: macOS, os: macos-26 }
+          - { package: macOS, os: macos-15 }
           - { package: Windows-arm64, os: ubuntu-24.04 }
           - { package: Windows-x64, os: windows-2025 }
     steps:
@@ -161,7 +161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025]
+        os: [macos-15, windows-2025]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
