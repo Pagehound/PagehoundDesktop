@@ -21,6 +21,7 @@ test "Find reaches the field from a quiet book, preserves the search and scrolls
             scene.input_with(mut s, .Commit { text: "last train" }, draw_book_window, test_reader_event)
             settle_form(mut s, mut scene, mut shell)
             assert s.query == "last train" && s.hits.len() == 24
+            expect_field_name(scene, root.child("find"), "Find in this section")
             scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } }, draw_book_window, test_reader_event)
             assert s.panel == .Reading && scene.focused() == root.child("find")
             for _ in 0..3 { form_key(mut s, mut scene, mut shell, .Tab) }
@@ -267,6 +268,7 @@ test "typeface resize reveals the same choice and a matching heading appears onc
         settle_form(mut s, mut scene, mut shell)
         let root = s.reading_panel(0)
         assert scene.rect_of(root.index(0).child("hit").child("section")).is_none()
+        expect_field_name(scene, root.child("find"), "Find in this book")
         scene.input_with(mut s, .Focus { id: root.child("tools").child("Text") }, draw_book_window, test_reader_event)
         form_key(mut s, mut scene, mut shell, .Enter)
         let faces = root.child("face").child("choices")
@@ -279,6 +281,31 @@ test "typeface resize reveals the same choice and a matching heading appears onc
         expect_in_view(scene, root, last)
         form_key(mut s, mut scene, mut shell, .Enter)
         assert s.options.face == .Publisher
+        scene.close()
+    }
+}
+
+test "switching Find scope updates the field name and results without losing the query" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = reader_sample(4, 0)
+        offline_input(mut s)
+        s.books[0].positions[0] = Position { spine: 0, paragraph: 0 }
+        for i in 1..4 { s.books[0].positions[i].paragraph = i - 1 }
+        let scene = ui.Scene.new<Msg>(440.0, 620.0)
+        let shell = ui.FakeShell {}
+        layout_text(mut s, mut scene)
+        shortcut(mut s, mut scene, mut shell, .Char { ch: 'f' })
+        let root = s.reading_panel(0)
+        scene.input_with(mut s, .Commit { text: "train" }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.hits == [0u64]
+        expect_field_name(scene, root.child("find"), "Find in this section")
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Right)
+        expect_in_view(scene, root, root.child("scope").child("Whole book"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.whole_book && s.query == "train" && s.hits == [0u64, 1, 2, 3]
+        expect_field_name(scene, root.child("find"), "Find in this book")
         scene.close()
     }
 }

@@ -146,6 +146,7 @@ priv fn review_files(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32)
                 let title = if author { "Author" } else { "Title" }
                 v.col(title, ui.Box { gap: 6.0 }) { mut v =>
                     v.text("label", title, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                    v.decorative()
                     if author { v.field("author", "", u.author, spec, |move x| { .UploadAuthor { text: move x } }) }
                     else { v.field("title", "", u.title, spec, |move x| { .UploadTitle { text: move x } }) }
                     v.describe_label(title)

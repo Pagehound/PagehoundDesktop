@@ -82,11 +82,13 @@ test "transfer keyboard starts private, groups the audience with the choice and 
         s.net.transfer.title = ""
         form_key(mut s, mut scene, mut shell, .Enter)
         expect_in_view(scene, edit, edit.child("Title").child("title"))
+        expect_field_name(scene, edit.child("Title").child("title"), "Title")
         let .Some(warning) = scene.rect_of(edit.child("Title").child("message")) else { assert false; return }
         let .Some(area) = scene.rect_of(edit) else { assert false; return }
         assert warning.y >= area.y && warning.y + warning.h <= area.y + area.h + 0.1
         form_key(mut s, mut scene, mut shell, .Tab)
         expect_in_view(scene, edit, edit.child("Author").child("author"))
+        expect_field_name(scene, edit.child("Author").child("author"), "Author")
         scene.close()
     }
 }

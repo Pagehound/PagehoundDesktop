@@ -21,12 +21,23 @@ EOF
 export XDG_CACHE_HOME="$dir/cache" GSETTINGS_BACKEND=memory GIO_MODULE_DIR="$dir/nogio"
 unset NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
 timeout 60 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a /usr/bin/python3 - "$app" <<'PY'
+import json
+import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
 
 from gi.repository import Gio, GLib
+
+# Leave the source unset for sign-in, then open a populated device shelf.
+folder = Path(os.environ["XDG_DATA_HOME"]) / "Pagehound/Desktop"
+track = Path("fixtures/audio/test.mp3").resolve()
+source = dict(path=str(track), bytes=track.stat().st_size, modified=track.stat().st_mtime_ns,
+              seconds=1., title="Lighthouse", author="Ellis North")
+book = dict(source=source, rating=0, frame=0, paragraph=0, recent=0, added=1, started=False, marks=[])
+(folder / "device-books.json").write_text(json.dumps(dict(version=1, entries=[book], lists=[])))
 
 session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 launcher = subprocess.Popen(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately",
@@ -126,6 +137,15 @@ try:
         assert marker not in str([x.name, x.description, x.getAttributes()])
     assert marker not in str(events)
     clicked('On this device')
+    clicked('Search library')
+    wait_for('library search focus', lambda: (focused, 'Search library') in events)
+    subprocess.run(['xdotool', 'type', 'light'], check=True)
+    wait_for('populated search', lambda: find('Clear'))
+    entries = [x for x in walk(app) if x.getRole() == pyatspi.ROLE_ENTRY]
+    assert len(entries) == 1 and entries[0].name == 'Search library'
+    assert entries[0].getState().contains(pyatspi.STATE_FOCUSED)
+    clicked('Clear')
+    wait_for('cleared search', lambda: find('Search library') and not find('Clear'))
     clicked('Style')
     wait_for('style dialog', lambda: any(x.getRole() == pyatspi.ROLE_DIALOG for x in walk(app)))
     def light():
@@ -144,7 +164,7 @@ try:
     assert find('Add books') and not find('Password')
     key('ctrl+q')
     assert program.wait(timeout=8) == 0
-    print('AT-SPI registration, field roles, focus, coordinates, dialog, selection and reconnect passed')
+    print('AT-SPI registration, field roles, library search, focus, coordinates, dialog, selection and reconnect passed')
 finally:
     launcher.send_signal(signal.SIGCONT)
     for child in (program, launcher):

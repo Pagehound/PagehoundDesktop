@@ -121,7 +121,12 @@ test "narrow edition editor scrolls all fields into view and enters review on Ba
         assert scene.control(root.child("$page").child("field-0").child("value")).is_some()
         for i in 0..6 {
             if i != 0 { form_key(mut s, mut scene, mut shell, .Tab) }
-            expect_in_view(scene, root.child("$page"), root.child("$page").child("field-$i").child(if i == 5 { "line-0" } else { "value" }))
+            let group = root.child("$page").child("field-$i")
+            let target = group.child(if i == 5 { "line-0" } else { "value" })
+            expect_in_view(scene, root.child("$page"), target)
+            expect_field_name(scene, target, if i == 5 { "Description, paragraph 1" } else { metadata_label(i) })
+            if i == 1 { expect_access_name(scene, group.child("line").child("split"), "Separate names with ;", ui.engine.Role.Label) }
+            if i == 5 { expect_access_name(scene, group.child("line").child("rows"), "One paragraph per field", ui.engine.Role.Label) }
         }
         s.curate(.Set { field: 2, text: "Rail" })
         for _ in 0..3 { form_key(mut s, mut scene, mut shell, .Tab) }

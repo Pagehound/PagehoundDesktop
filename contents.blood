@@ -117,10 +117,14 @@ fn State.reading_panel(s: State, i: u64) -> ui.Id {
     ui.key("window").child("page").child("panel").child("book-${s.books[i].id()}-${s.panel}")
 }
 
+fn Book.needs_search_section(b: Book) -> bool {
+    !b.deferred.is_empty() && b.blocked_section.is_some()
+}
+
 fn State.can_find(s: State) -> bool {
     let .Some(i) = s.current else { return false }
-    i < s.books.len() && !s.books[i].positions.is_empty() && s.settings == .Closed &&
-        s.net.transfer.stage == .Closed && s.preview.is_none() && s.edit is .None &&
+    i < s.books.len() && !s.books[i].positions.is_empty() && !s.books[i].needs_search_section() &&
+        s.settings == .Closed && s.net.transfer.stage == .Closed && s.preview.is_none() && s.edit is .None &&
         s.player.speed_menu.is_none() && s.player.drag.is_none() && !s.net.opening() &&
         (s.panel == .Reading || s.reading_page())
 }

@@ -40,3 +40,43 @@ test "screen reader only exports labels from sign-in, never typed values or pass
         assert labels.to_str()? == initial.to_str()?
     }
 }
+
+priv fn expect_field_name(scene: ui.Scene<Msg>, id: ui.Id, name: str) {
+    expect_access_name(scene, id, name, ui.engine.Role.TextField)
+}
+
+priv fn expect_access_name(scene: ui.Scene<Msg>, id: ui.Id, name: str, role: ui.engine.Role) {
+    let (nodes, packed) = controls(scene)
+    let names = access_labels(mut nodes, packed)
+    let matches = 0u64
+    for n in nodes {
+        let start = n.label_at.to_u64()
+        let text = names[start..start + n.label_len.to_u64()].to_str() ?? ""
+        if text == name {
+            assert n.id == id.bits && n.role == role.raw()
+            matches += 1
+        }
+    }
+    assert matches == 1
+}
+
+test "screen reader identifies populated library search and administration fields once" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for width in [340.0f32, 960.0] {
+            let s = search_shelf(3)
+            let scene = ui.Scene.new<Msg>(width, 820.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+            assert !s.browser.query.is_empty()
+            expect_field_name(scene, search_field(width), "Search library")
+            scene.close()
+        }
+        let s = admin_sample()
+        admin_start(mut s, "general")
+        let scene = ui.Scene.new<Msg>(600.0, 500.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        expect_field_name(scene, admin_root().child("name"), "Server name")
+        scene.close()
+    }
+}

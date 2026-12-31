@@ -35,7 +35,12 @@ test "chapter window loads the saved spine, turns both ways and follows local bo
         s.dispatch(.ReaderTab { tab: .Find }, mut c)
         s.dispatch(.SearchBook { whole: true }, mut c)
         s.dispatch(.Find { query: "First" }, mut c)
-        assert !s.whole_book && s.hits.is_empty()
+        assert !s.whole_book && s.hits.is_empty() && s.can_find()
+        let scene = ui.Scene.new<Msg>(380.0, 600.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        expect_field_name(scene, s.reading_panel(0).child("find"), "Find in this section")
+        scene.close()
         s.dispatch(.Find { query: "Second" }, mut c)
         assert s.hits == [1u64]
         s.dispatch(.ReaderTab { tab: .Contents }, mut c)

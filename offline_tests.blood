@@ -842,6 +842,8 @@ test "chapter window projects a large download and never guesses a saved paragra
     let s = State { books: [], kept: move d }
     assert s.open_verified(move data) && s.books[0].text == ["Track 6", "Track 7"]
     assert s.books[0].blocked_section == .Some(7) && s.books[0].device_position().is_none()
+    s.panel = .Reading
+    assert !s.books[0].positions.is_empty() && !s.can_find()
     assert !s.kept.index.books[0].changed && s.kept.last_place.is_none()
     let next = Book { title: "", author: "", ebook: "", audio: "" }
     assert !(next.load_kept(s.kept.archive) ?? false)

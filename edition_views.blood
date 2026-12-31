@@ -98,6 +98,7 @@ fn metadata_form(mut v: ui.View<Msg>, c: Curation, t: Palette) {
         v.col("field-$field", ui.Box { gap: 6.0 }) { mut v =>
             v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 v.text("label", label, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+                v.decorative()
                 if field == 5 { v.text("rows", "One paragraph per field", v.style(type_style(t.tint(0.76), 14.0))) }
                 if field == 1 { v.text("split", "Separate names with ;", v.style(type_style(t.tint(0.76), 14.0))) }
             }

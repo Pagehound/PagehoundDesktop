@@ -64,6 +64,7 @@ test "short bookmark editor opens on text or Cancel, traps Tab and returns to th
             expect_in_view(scene, root, editor.child("commands").child("Cancel"))
             form_key(mut s, mut scene, mut shell, .Tab)
             expect_in_view(scene, root, editor.child("commands").child("Delete"))
+            expect_access_name(scene, editor.child("label"), "Delete this bookmark?", ui.engine.Role.Label)
             form_key(mut s, mut scene, mut shell, .Escape)
             expect_in_view(scene, root, last.child("Delete"))
             assert s.books[0].marks.len() == 14
@@ -72,6 +73,7 @@ test "short bookmark editor opens on text or Cancel, traps Tab and returns to th
             form_key(mut s, mut scene, mut shell, .Enter)
             assert s.draft == "Stop 13"
             expect_in_view(scene, root, editor.child("draft"))
+            expect_field_name(scene, editor.child("draft"), "Bookmark label")
             form_key(mut s, mut scene, mut shell, .Tab, true)
             expect_in_view(scene, root, editor.child("commands").child("Cancel"))
             form_key(mut s, mut scene, mut shell, .Enter)
@@ -97,6 +99,7 @@ test "short server bookmark return resolves edition and bookmark after refresh a
             form_key(mut s, mut scene, mut shell, .Tab, true)
             form_key(mut s, mut scene, mut shell, .Enter)
             expect_in_view(scene, root, root.child("edit").child("draft"))
+            expect_field_name(scene, root.child("edit").child("draft"), "Private note (optional)")
             s.draft = "Updated"
             form_key(mut s, mut scene, mut shell, .Tab)
             expect_in_view(scene, root, root.child("edit").child("commands").child("Save"))

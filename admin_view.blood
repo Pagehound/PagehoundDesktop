@@ -157,6 +157,7 @@ priv fn admin_editor(mut v: ui.View<Msg>, q: Administration, t: Palette, part: A
         if f.kind == "toggle" { setting_toggle(mut v, t, f.key, f.label, msg, value == "1") }
         else if f.kind == "text" {
             v.text_box("label-$i", f.label, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            v.decorative()
             let key = f.key.clone()
             let style = field_style(mut v, t)
             v.field(f.key, "", value, style, |move text| { .Admin { event: .Value { key: key.clone(), value: move text } } })

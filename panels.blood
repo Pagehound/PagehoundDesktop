@@ -18,6 +18,7 @@ fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
         }
         if !is_list || s.current.is_some() || deleting {
             v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+            if !deleting { v.decorative() }
         }
         if s.edit is .RemoveMark {
             v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))
@@ -115,6 +116,14 @@ fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
 
 const PASSAGE_BATCH: u64 = 20
 
+priv fn Book.search_choices(b: Book) -> bool {
+    b.sections > 1 && !b.positions.is_empty() && b.blocked_section.is_none() && b.deferred.is_empty()
+}
+
+priv fn Book.search_section(b: Book, whole: bool) -> bool {
+    !b.deferred.is_empty() || (!whole && b.search_choices())
+}
+
 fn State.find_passages(mut s: State, query: str) {
     s.query = query.clone()
     s.hit_start = 0
@@ -124,8 +133,8 @@ fn State.find_passages(mut s: State, query: str) {
     if needle.is_empty() { return }
     let b = s.books[i]
     let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
-    if !b.deferred.is_empty() && b.blocked_section.is_some() { return }
-    let part = if !b.positions.is_empty() && b.blocked_section.is_none() && (!s.whole_book || !b.deferred.is_empty()) { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
+    if b.needs_search_section() { return }
+    let part = if b.search_section(s.whole_book) { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
     for j in part.start..part.end {
         if std.text.lower(b.text[j]).contains(needle) { s.hits.push(j) }
     }
@@ -142,13 +151,17 @@ fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
 
 fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let st = v.style(type_style(t.ink, 17.0))
-    if !b.deferred.is_empty() && b.blocked_section.is_some() {
+    if b.needs_search_section() {
         account_text(mut v, t, "choose", "Open a section to search it.")
         return
     }
-    v.field("find", if !b.deferred.is_empty() { "Find in this section" } else if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
-    if b.sections > 1 && b.blocked_section.is_none() && b.deferred.is_empty() {
+    let scope = b.search_choices()
+    let name = if b.search_section(s.whole_book) { "Find in this section" } else { "Find in this book" }
+    v.field("find", if scope { "Word or phrase" } else { name }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
+    v.describe_label(name)
+    if scope {
         v.row("scope", segments(mut v, t)) { mut v =>
+            v.describe_label("Search in")
             let ids: Vec<ui.Id> = [v.scope_id().child("This section"), v.scope_id().child("Whole book")]
             choice(mut v, t, "This section", .SearchBook { whole: false }, !s.whole_book)
             focus_keys(mut v, ids, 0)
