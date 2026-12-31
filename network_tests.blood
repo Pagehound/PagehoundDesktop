@@ -100,6 +100,8 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         assert n >= 1024 && n <= 65535
         let origin = "https://localhost:$n"
         check_error_cases(origin)
+        early_cover(origin)
+        late_cover(origin)
         check_theme_network(origin)
         let art = lookup_sample()
         art.net.origin = origin.clone()
@@ -143,15 +145,21 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         wait_for_reply(ready)
         assert HTTPS.status(ready) == 200 && HTTPS.status(s.net.request) == 0
         HTTPS.drop(ready)
+        let slow = s.net.request
         s.books[0].frame = RATE * 4
         assert s.queue_observation(false)
         s.pump(false)
-        assert s.net.job == .SavePlace && s.net.request != 0 && s.net.covers.len() == 1
+        assert s.net.job == .SavePlace && s.net.request != 0 && s.net.covers.is_empty()
+        assert s.cover_fetch.id == slow && s.net.request != slow
         wait_for_reply(s.net.request)
         s.pump(true)
         assert s.net.progress.pending.is_none() && s.books[0].editions[0].saved().seconds == 4.0
-        assert s.net.job == .Cover && s.net.request != 0
-        wait_for_reply(s.net.request)
+        assert s.cover_fetch.id == slow && HTTPS.status(slow) == 0
+        assert read_journal(s.net.progress.path) == .Some("")
+        release_cover("$origin/delivered")
+        wait_for_reply(slow)
+        s.pump(true)
+        assert s.net.job == .Idle && s.net.request == 0 && s.cover_fetch.id == 0
         // A second cover cannot replace the pending image between a focus
         // event and the next draw. An ordinary poll still has to wait.
         let another = s.books[0].clone()
@@ -211,5 +219,212 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         assert s.net.personal.task == .CheckSave
         s.personal_reply(429, "", true)
         assert s.net.personal.retry == .CheckSave && s.net.personal.problem.contains("whether")
+    }
+}
+
+priv fn early_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, HTTPS } {
+    let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    assert !home.is_empty()
+    for name in ["early", "full", "forbidden", "upgrade", "expired", "scope", "logout", "changed", "both",
+        "denyexpired", "oldexpired", "denyedit", "look403", "look426", "quit403", "quit426", "deadline"] {
+        let s = art_sample()
+        s.net.foreground = false
+        s.net.work.feed = false
+        s.net.usage.unsupported = true
+        s.net.origin = origin.clone()
+        s.net.tokens.accessToken = "parallel-$name"
+        s.net.tokens.refreshToken = "renew-$name"
+        s.login.home = "$home/$name"
+        s.pump(false)
+        let picture = s.net.request
+        assert picture != 0 && s.net.job == .Cover
+        let look = name == "look403" || name == "look426"
+        if look {
+            s.net.edit_kind = .Style
+            s.net.save = .Some(LookChange { revision: "one", mode: "dark", theme: "paper", night: "same" })
+        } else if name == "denyedit" {
+            s.panel = .Details
+            s.rate_book(0, 4)
+        } else {
+            s.books[0].frame = RATE * 4
+            s.audio_checkpoint()
+        }
+        let job = if look { Job.SaveLook } else if name == "denyedit" { Job.SaveEdit } else { Job.SavePlace }
+        s.pump(false)
+        let saving = s.net.request
+        let journal = s.net.progress.path.clone()
+        assert saving != 0 && s.net.job == job && s.cover_fetch.id == picture
+        wait_for_reply(picture)
+        assert HTTPS.status(picture) != 0 && HTTPS.status(saving) == 0
+        if name == "full" { s.net.image = [120] }
+        if name == "scope" { s.invalidate_cover() }
+        if name == "changed" { s.books[0].editions[0].cover = "" }
+        s.pump(true)
+        assert s.net.job == job && s.net.request == saving
+        assert s.net.progress.pending.is_some() || s.net.edits.pending.is_some() || s.net.save.is_some()
+        if name == "quit403" || name == "quit426" || name == "deadline" {
+            s.stop_covers()
+            assert s.net.art_refusal != 0 && s.net.request == saving && s.net.catalog_ready
+            if name == "deadline" {
+                assert s.apply_denial(true)
+                assert !s.net.catalog_ready && s.kept.suspend && read_journal(journal) != .Some("")
+                release_cover("$origin/release/$name")
+                continue
+            }
+        }
+        if name == "full" {
+            assert s.net.image == [120] && s.cover_fetch.id == picture
+            s.net.image.clear()
+            s.pump(true)
+        }
+        if name == "early" || name == "full" {
+            assert (s.net.image.to_str() ?? "") == "original" && s.cover_fetch.id == 0
+        } else { assert s.net.image.is_empty() }
+        if name == "logout" {
+            s.disconnect("")
+            HTTPS.drop(saving)
+            s.prune_art()
+            assert s.cover_fetch.id == 0 && !s.online()
+        }
+        release_cover("$origin/release/$name")
+        if name == "logout" { continue }
+        wait_for_reply(saving)
+        s.pump(true)
+        assert s.cover_fetch.id == 0
+        if look || name == "quit403" || name == "quit426" {
+            assert !s.net.catalog_ready && s.kept.suspend && s.net.job == .Idle && s.net.request == 0
+            assert s.online() == (name == "look403" || name == "quit403")
+            if !look { assert read_journal(journal) == .Some("") }
+            continue
+        }
+        if name == "expired" || name == "both" {
+            assert s.net.job == .Renew
+            exchange(mut s)
+            assert s.net.tokens.accessToken == "fresh-$name"
+            assert (s.net.image.to_str() ?? "") == "retried"
+        }
+        if name == "denyexpired" || name == "oldexpired" {
+            assert !s.net.catalog_ready && s.net.request == 0 && s.net.job == .Idle
+            assert s.online() == (name == "denyexpired")
+            assert read_journal(journal) != .Some("")
+            continue
+        }
+        if name == "denyedit" { assert read_journal("$journal.book") == .Some("") }
+        assert read_journal(journal) == .Some("")
+        if name == "forbidden" || name == "denyedit" { assert s.online() && !s.net.catalog_ready && s.kept.suspend }
+        else if name == "upgrade" { assert !s.online() }
+        else {
+            assert s.net.progress.pending.is_none() && s.books[0].editions[0].saved().seconds == 4.0
+            if name == "scope" || name == "changed" { assert s.net.image.is_empty() }
+        }
+        assert s.net.request == 0
+    }
+}
+
+
+test "pending artwork survives a place reorder only for the same visible edition and scope" {
+    for cache in [false, true] {
+        let s = art_sample()
+        s.net.work.feed = false
+        if cache { s.artwork.root = "scratch" }
+        s.schedule()
+        assert s.net.job == .Cover
+        s.net.request = 14
+        s.current = .None
+        let c = ui.Cmds.new<Msg>()
+        assert s.account_event(.Inspect { index: 0, trigger: ui.Id.none() }, mut c)
+        assert s.net.request == 14 && s.net.job == .Cover && s.current == .Some(0)
+        s.net.job = .SavePlace
+        assert s.park_cover() && s.net.request == 0
+        s.reorder_covers()
+        assert s.same_picture() && s.net.lookup.is_empty() && s.net.covers.is_empty()
+        s.books[0].editions[0].generation = "replacement"
+        assert !s.same_picture()
+        s.reorder_covers()
+        assert s.net.target == .None && s.net.lookup.len() + s.net.covers.len() == 1
+    }
+}
+
+test "a portrait remains tied to the visible author and account without a disk cache" {
+    let s = art_sample()
+    s.current = .None
+    s.browser.section = .Authors
+    let .Some(a) = s.net.account.clone() else { assert false; return }
+    a.download = false
+    s.net.account = .Some(a.clone())
+    s.net.covers.clear()
+    s.queue_portrait("author")
+    s.schedule()
+    assert s.net.job == .Cover && s.art_key(s.net.target).is_empty()
+    s.net.job = .Activity
+    s.net.request = 19
+    assert s.park_cover() && s.same_picture()
+    s.net.faces_on_page.clear()
+    assert !s.same_picture()
+    s.net.faces_on_page.push("author")
+    assert s.same_picture()
+    s.browser.scope = "other"
+    assert !s.same_picture()
+    s.browser.scope = ""
+    a.userId = "other"
+    s.net.account = .Some(move a)
+    assert !s.same_picture()
+}
+
+priv fn release_cover(url: str) needs { HTTPS, std.sys.Clock } {
+    let id = HTTPS.request(0, std.bytes.of_str(url), [], [], 32, 4000, 0)
+    wait_for_reply(id)
+    assert HTTPS.status(id) == 200
+    HTTPS.drop(id)
+}
+
+priv fn late_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, HTTPS } {
+    let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    assert !home.is_empty()
+    let c = ui.Cmds.new<Msg>()
+    for name in ["rating", "collection", "jobs"] {
+        let s = art_sample()
+        s.net.foreground = false
+        s.net.work.feed = false
+        s.net.usage.unsupported = true
+        s.net.origin = origin.clone()
+        s.net.tokens.accessToken = "parallel-$name"
+        s.login.home = "$home/$name"
+        s.pump(false)
+        let picture = s.net.request
+        assert picture != 0 && s.net.job == .Cover
+        if name == "collection" {
+            s.panel = .Collections
+            s.lists = [Collection { id: "club", name: "Club" }]
+            assert s.account_event(.Membership { id: "club" }, mut c)
+        } else if name == "rating" {
+            s.panel = .Details
+            assert s.account_event(.Rate { stars: 4 }, mut c)
+        } else {
+            s.books[0].frame = RATE * 4
+            s.audio_checkpoint()
+            s.net.work.feed = true
+        }
+        s.pump(false)
+        assert s.cover_fetch.id == picture && s.net.request != 0
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        if name != "jobs" {
+            assert s.net.job == .RefreshEdit || s.net.job == .RefreshLists
+            wait_for_reply(s.net.request)
+            s.pump(true)
+        }
+        if name == "rating" { assert s.books[0].rating == 4 && s.net.edits.free() }
+        if name == "collection" { assert s.lists[0].items.contains("a") && s.net.collections.free() }
+        assert s.cover_fetch.id == picture && HTTPS.status(picture) == 0
+        assert s.net.job == .Idle && s.net.request == 0
+        release_cover("$origin/release/$name")
+        wait_for_reply(picture)
+        s.pump(true)
+        assert s.cover_fetch.id == 0 && (s.net.image.to_str() ?? "") == "original"
+        if name == "jobs" {
+            assert s.net.job == .Jobs
+            exchange(mut s)
+        }
     }
 }

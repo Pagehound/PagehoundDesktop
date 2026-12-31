@@ -137,7 +137,7 @@ fn State.refresh_collections(mut s: State, code: i32, data: str) {
         }
         s.browser.offset = 0
     }
-    s.queue_covers()
+    s.reorder_covers()
 }
 
 fn State.collection_result(mut s: State, job: Job, code: i32, data: str) {

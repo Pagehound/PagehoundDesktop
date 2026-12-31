@@ -1,0 +1,157 @@
+namespace pagehound_desktop
+
+// Only one picture can be in flight. While a write owns the main request,
+// keep the picture's handle outside Connection so a reset can't leak it.
+// invalidate_cover and clear_remote revoke it by clearing net.target.
+struct ArtTransfer {
+    id: u64 = 0
+    picture: Picture = .None
+    token: str = ""
+    identity: str = ""
+}
+
+fn shares_art(job: Job) -> bool {
+    job == .SavePlace || job == .Activity || job == .SaveEdit || job == .SaveLook ||
+        job == .SaveMarker || job == .SaveCollection || job == .RefreshEdit || job == .RefreshLists
+}
+
+// The disk cache excludes stream-only accounts and projected jackets.
+// A request identity also covers those cases, without granting disk access.
+priv fn State.transfer_identity(s: State, picture: Picture) -> str {
+    let .Some(account) = s.net.account else { return "" }
+    if picture is .Portrait { id } && !s.net.faces_on_page.contains(id) { return "" }
+    let path = s.picture_path(picture)
+    if path.is_empty() { return "" }
+    let key = s.picture_identity(picture)
+    if key.is_empty() { return "" }
+    let fields: Vec<str> = [key, path, s.browser.scope.clone(), "${account.download}"]
+    std.json.encode(fields)
+}
+
+fn State.park_cover(mut s: State) -> bool {
+    if s.net.request == 0 || s.cover_fetch.id != 0 || !shares_art(s.net.job) || s.net.reload { return false }
+    let identity = s.transfer_identity(s.net.target)
+    if identity.is_empty() { return false }
+    s.cover_fetch = ArtTransfer { id: std.mem.replace(mut s.net.request, 0), picture: s.net.target.clone(),
+        token: s.net.tokens.accessToken.clone(), identity }
+    s.net.yielded_cover = .None
+    true
+}
+
+fn State.same_picture(s: State) -> bool {
+    s.net.target == s.cover_fetch.picture && !s.net.reload && !s.net.grants_stale &&
+        s.transfer_identity(s.net.target) == s.cover_fetch.identity
+}
+
+// Home can reorder after a save, or a shelf jacket can become the open
+// book's jacket. Keep only an identical request still needed on screen.
+fn State.reorder_covers(mut s: State) {
+    let picture = s.net.target.clone()
+    let active = s.net.job == .Cover && s.net.request != 0 && s.net.retry == .Idle
+    let request = if active { s.net.request } else { 0 }
+    let identity = if active && !s.net.reload && !s.net.grants_stale { s.transfer_identity(picture) }
+        else if s.cover_fetch.id != 0 && s.same_picture() { s.cover_fetch.identity.clone() }
+        else { "" }
+    s.queue_covers()
+    if identity.is_empty() || s.transfer_identity(picture) != identity { return }
+    if take_queued(mut s.net.covers, picture) || take_queued(mut s.net.lookup, picture) {
+        s.net.target = move picture
+        if active {
+            s.net.request = request
+            s.net.job = .Cover
+        }
+    }
+}
+
+priv fn take_queued(mut queue: Vec<Picture>, picture: Picture) -> bool {
+    for i in 0..queue.len() {
+        if queue[i] == picture { let _ = queue.try_remove(i); return true }
+    }
+    false
+}
+
+fn State.prune_art(mut s: State) needs { HTTPS } {
+    if s.cover_fetch.id == 0 { return }
+    let valid = s.same_picture()
+    if valid && s.cover_fetch.token == s.net.tokens.accessToken && (s.net.job == .Idle || shares_art(s.net.job)) { return }
+    let old = std.mem.replace(mut s.cover_fetch, ArtTransfer {})
+    HTTPS.drop(old.id)
+    if s.net.target == old.picture { s.net.target = .None }
+    if valid && s.net.job != .Catalog && s.net.job != .Logout &&
+        !s.net.lookup.contains(old.picture) && !s.net.covers.contains(old.picture) {
+        s.net.covers.push(old.picture.clone())
+    }
+}
+
+// A denial belongs to this connection once we have verified the response.
+// Keep it across a reorder or shutdown even if the picture is no longer needed.
+fn State.remember_denial(mut s: State, code: i32) needs { HTTPS } {
+    if code != 403 && code != 426 { return }
+    if s.net.tokens.accessToken != s.cover_fetch.token || !s.same_picture() { return }
+    s.net.art_refusal = code
+    HTTPS.drop(s.cover_fetch.id)
+    s.cover_fetch = ArtTransfer {}
+    s.net.target = .None
+}
+
+// Give a dispatched write its receipt first. At the shutdown deadline its
+// journal already protects an unconfirmed write, so cancel the handle.
+fn State.apply_denial(mut s: State, closing: bool = false) -> bool needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.art_refusal == 0 { return false }
+    if s.net.request != 0 {
+        if !closing { return false }
+        HTTPS.drop(std.mem.replace(mut s.net.request, 0))
+    }
+    let status = std.mem.replace(mut s.net.art_refusal, 0)
+    s.net.job = .Cover
+    s.net.retry = .Idle
+    s.checkpoint_disconnect(status)
+    if s.net.progress.dirty { s.prepare_places() }
+    s.receive(status, [], std.sys.Clock.now() / 1000000)
+    true
+}
+
+// A cover may paint before the write finishes. Authentication and access
+// errors must go through receive only after the write receipt is handled.
+fn State.poll_art(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.cover_fetch.id == 0 { return }
+    let code = HTTPS.status(s.cover_fetch.id)
+    s.remember_denial(code)
+    s.prune_art()
+    if s.cover_fetch.id == 0 { return }
+    if code == 0 { return }
+    if code == 200 {
+        if !s.net.image.is_empty() || !s.net.lookup.is_empty() { return }
+        let id = s.cover_fetch.id
+        s.net.image = Vec.filled<u8>(HTTPS.length(id), 0)
+        HTTPS.copy(id, mut s.net.image)
+        s.net.image_target = std.mem.replace(mut s.net.target, .None)
+    } else if s.net.job != .Idle || s.net.request != 0 { return }
+    HTTPS.drop(s.cover_fetch.id)
+    s.cover_fetch = ArtTransfer {}
+    if code == 200 { return }
+    s.net.job = .Cover
+    s.checkpoint_disconnect(code)
+    if s.net.progress.dirty { s.prepare_places() }
+    s.receive(code, [], std.sys.Clock.now() / 1000000)
+}
+
+// No further frames will be drawn during the bounded shutdown flush.
+fn State.stop_covers(mut s: State) needs { HTTPS } {
+    if s.cover_fetch.id != 0 { s.remember_denial(HTTPS.status(s.cover_fetch.id)) }
+    HTTPS.drop(s.cover_fetch.id)
+    s.cover_fetch = ArtTransfer {}
+    if s.net.job == .Cover {
+        if s.net.request != 0 {
+            let code = HTTPS.status(s.net.request)
+            if code == 403 || code == 426 { s.net.art_refusal = code }
+        }
+        HTTPS.drop(std.mem.replace(mut s.net.request, 0))
+        s.net.job = .Idle
+        s.net.retry = .Idle
+    }
+    if s.net.retry == .Cover { s.net.retry = .NoResume }
+    s.net.target = .None
+    s.net.lookup.clear()
+    s.net.covers.clear()
+}

@@ -14,6 +14,9 @@ struct EditRecord {
 
 fn BookEdits.record(e: BookEdits) -> str {
     let .Some(op) = e.pending else { return "" }
+    // The next catalog includes acknowledged changes. Only an unsent
+    // follow-up rating still needs the original idempotency key to recover.
+    if e.receipt.is_some() && e.later.is_none() { return "" }
     let record = EditRecord { direct: e.direct, id: op.id.clone(), kind: op.kind.clone(), item: op.item.clone() }
     if op.label.is_empty() && op.kind != "bookmarkNote" {
         record.request = .Some(op.clone())

@@ -259,7 +259,7 @@ fn State.schedule(mut s: State, artwork: bool = true) {
     } else if artwork && s.net.waves.next is .Some(w) && s.net.waves.received.is_empty() &&
         s.wave_priority(w.index) {
         s.net.job = .Wave
-    } else if artwork && s.net.image.is_empty() && s.net.lookup.is_empty() && !s.net.covers.is_empty() {
+    } else if artwork && s.cover_fetch.id == 0 && s.net.image.is_empty() && s.net.lookup.is_empty() && !s.net.covers.is_empty() {
         s.net.target = s.net.covers.pop() ?? .None
         s.net.job = .Cover
     }
@@ -284,6 +284,7 @@ fn State.yield_cover(mut s: State) -> bool {
         return false
     }
     if low != .Cover { return true }
+    if retry == .Idle && s.park_cover() { return true }
     let art = std.mem.replace(mut s.net.target, .None)
     if art != s.net.yielded_cover && !s.picture_path(art).is_empty() && !s.net.covers.contains(art) {
         s.net.yielded_cover = art.clone()
@@ -821,6 +822,7 @@ fn server_error(id: u64, status: i32) -> Option<ServerError> needs { HTTPS } {
 }
 
 fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    defer s.prune_art()
     s.net.usage.now = wall_ms()
     if s.net.progress.dirty { s.prepare_places() }
     if s.net.edits.dirty { s.prepare_edits() }
@@ -832,10 +834,13 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         let id = s.net.request
         let status = HTTPS.status(id)
         if status == 0 {
-            if !s.yield_cover() { return }
-            HTTPS.drop(id)
-            s.net.request = 0
+            if !s.yield_cover() {
+                s.poll_art()
+                return
+            }
+            if s.net.request != 0 { HTTPS.drop(std.mem.replace(mut s.net.request, 0)) }
         } else {
+            if s.cover_fetch.id != 0 { s.remember_denial(HTTPS.status(s.cover_fetch.id)) }
             let bytes: Vec<u8> = []
             if status == 200 {
                 if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
@@ -862,16 +867,18 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         s.disconnect(message)
         return
     }
+    s.poll_art()
+    if s.apply_denial() { return }
     s.continue_open()
     s.complete_jump()
     s.watch_wave()
     s.wave_step()
     if s.net.progress.dirty { s.prepare_places() }
-    s.schedule()
+    s.schedule(s.cover_fetch.id == 0)
     if s.net.job == .Activity && !s.net.usage.begin(wall_ms()) {
         s.net.job = .Idle
         s.net.retry = .Idle
-        s.schedule()
+        s.schedule(s.cover_fetch.id == 0)
     }
     if s.net.job == .Idle { return }
     if s.net.job == .Catalog {

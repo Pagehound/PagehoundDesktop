@@ -27,10 +27,14 @@ fn State.art_key(s: State, picture: Picture) -> str {
 
 // Reconciliation must retain both editions across visits to other books.
 fn State.art_identity(s: State, picture: Picture) -> str {
+    if s.net.account is .Some(a) && a.download { return s.picture_identity(picture) }
+    ""
+}
+
+fn State.picture_identity(s: State, picture: Picture) -> str {
     if !s.online() || !s.net.catalog_ready { return "" }
     let .Some(a) = s.net.account else { return "" }
     let .Some(server) = s.net.server else { return "" }
-    if !a.download { return "" }
     let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone(), "${a.privateLibrariesV1}"]
     if picture is .Portrait { id } && safe_item(id) {
         fields.push("portrait")

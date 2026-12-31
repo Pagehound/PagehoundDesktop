@@ -192,6 +192,8 @@ fn State.edit_result(mut s: State, job: Job, code: i32, data: str) {
     if code == 200 && (try std.json.decode<BookReceipt>(data)) is .Ok(r) && op.accepts(r) {
         if op.kind == "removeBookmark" { s.net.edits.deadline = s.net.edits.undo_deadline(r.undoUntil) }
         s.net.edits.receipt = .Some(move r)
+        // Record acceptance before another reply can close this account.
+        s.net.edits.dirty = true
         s.net.edits.review()
         return
     }
@@ -241,7 +243,7 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         s.refresh_projection(i)
         if s.current == .Some(i) { s.close_comparison(); s.net.handoff = Handoff {} }
     }
-    if before != s.cover_rank(i) { s.queue_covers() }
+    if before != s.cover_rank(i) { s.reorder_covers() }
     s.net.edits.first = .None
     if same_mark || (s.net.edits.retry_create && ed.bookmarksRevision > op.base && !has_bookmark(ed, op.id)) {
         // Cleanup after an expired undo can advance the revision even on

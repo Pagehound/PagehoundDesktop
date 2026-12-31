@@ -183,6 +183,7 @@ struct State {
     local_files: Vec<u64> = []
     from_login: bool = false
     net: Connection = Connection {}
+    cover_fetch: ArtTransfer = ArtTransfer {}
     download: Download = Download {}
     artwork: Artwork = Artwork {}
     shapes: Artwork = Artwork {}
@@ -278,7 +279,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         sh.every("automatic", std.time.seconds(1), .Poll)
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if s.net.waves.pending() || s.download.handle != 0 || s.net.renew_download || !s.net.check_media.is_empty() ||
+    if s.cover_fetch.id != 0 || s.net.waves.pending() || s.download.handle != 0 || s.net.renew_download || !s.net.check_media.is_empty() ||
         s.net.admin.waiting() || s.net.themes.waiting() || s.net.importer.waiting() || s.net.invitation.waiting() || s.net.art.waiting() || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
@@ -573,6 +574,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         let app = ui.app.Runner.open<u8, Msg>()
         defer app.close()
         defer HTTPS.drop(state.net.request)
+        defer HTTPS.drop(state.cover_fetch.id)
         defer HTTPS.drop(state.download.handle)
         defer state.stop_stream()
         defer Audio.close(state.player.device)
@@ -620,6 +622,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        state.stop_covers()
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
         if !state.download_refused() { state.cancel_download(true) }
         state.net.leave_admin()
@@ -655,6 +658,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 std.time.sleep(std.time.millis(15))
             }
         }
+        let _ = state.apply_denial(true)
         let waiting: u64 = 0
         for _ in 0..3100 {
             if state.net.job != .Renew {

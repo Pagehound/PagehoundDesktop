@@ -333,7 +333,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             if s.projecting() { s.invalidate_cover() }
             s.net.read_error = ""
             s.inspect_book(index, trigger)
-            s.queue_covers()
+            s.reorder_covers()
         }
         return true
     }

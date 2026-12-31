@@ -7,11 +7,16 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from uuid import UUID
 import json
+from hashlib import sha256
 import os
 import ssl
 import subprocess
 
-started, saved, done = Event(), Event(), Event()
+started, saved, done, delivered = Event(), Event(), Event(), Event()
+late = {"rating", "collection", "jobs"}
+parallel = {key: (Event(), Event()) for key in
+            ("early", "full", "forbidden", "upgrade", "expired", "scope", "logout", "changed", "both",
+             "denyexpired", "oldexpired", "denyedit", "look403", "look426", "quit403", "quit426", "deadline", *late)}
 hits = Counter()
 failures = []
 cover = "/v1/covers/a"
@@ -44,6 +49,31 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/delivered":
+            delivered.set()
+            return self.reply(200)
+        if self.path == "/v1/items/a" and auth == "Bearer parallel-rating":
+            return self.reply(200, dict(id="a", kind="audio", title="Book", author="A", pair=None,
+                                        generation=sha256(b"a" * 64).hexdigest(), rating=4, ratingRevision=1))
+        if self.path == "/v1/catalog" and auth == "Bearer parallel-collection":
+            return self.reply(200, dict(product="Pagehound", version=1, generation=9007199254740993, instance="one",
+                                        userId="a", username="reader", libraries=[], download=True, items=[], cursor=None, snapshot="update",
+                                        collections=[dict(id="club", name="Club", items=["a"], revision=1)]))
+        if self.path.startswith("/release/"):
+            parallel[self.path.split("/")[-1]][1].set()
+            return self.reply(200)
+        if self.path == cover and auth.startswith("Bearer parallel-"):
+            key = auth.removeprefix("Bearer parallel-")
+            if not parallel[key][0].wait(4):
+                failures.append("cover blocked save for " + key)
+            if key in late and not parallel[key][1].wait(5):
+                failures.append("client never confirmed " + key)
+            code = {"forbidden": 403, "upgrade": 426, "expired": 401, "both": 401, "logout": 403,
+                    "denyexpired": 403, "oldexpired": 426, "denyedit": 403, "look403": 403,
+                    "look426": 426, "quit403": 403, "quit426": 426, "deadline": 403}.get(key, 200)
+            return self.reply(code, b"original")
+        if self.path == cover and auth.startswith("Bearer fresh-"):
+            return self.reply(200, b"retried")
         if self.path == "/v1/art/image/expired":
             assert auth == "Bearer first"
             return self.reply(410)
@@ -65,10 +95,8 @@ class Server(BaseHTTPRequestHandler):
                 return self.reply(200, b"rotated")
             if hits[cover, auth] == 1:
                 started.set()
-                if not saved.wait(6):
+                if not saved.wait(6) or not delivered.wait(5):
                     failures.append("slow cover blocked the place request")
-                return self.reply(200, b"obsolete")
-            if hits[cover, auth] == 2:
                 return self.reply(200, b"resumed")
             return self.reply(401, {"code": 401, "message": "expired"})
         if self.path == file:
@@ -89,6 +117,17 @@ class Server(BaseHTTPRequestHandler):
             body += b"\xff"
         mime = "text/html" if kind == "html" else "Application/JSON; charset=utf-8"
         self.reply(code, body, mime, kind)
+
+    def do_PUT(self):
+        auth = self.headers["Authorization"]
+        key = auth.removeprefix("Bearer parallel-")
+        assert self.path == "/v1/appearance" and key in ("look403", "look426")
+        hits["PUT", auth] += 1
+        assert json.loads(self.rfile.read(int(self.headers["Content-Length"])))["revision"] == "one"
+        parallel[key][0].set()
+        if not parallel[key][1].wait(6):
+            failures.append("appearance conflict timed out")
+        return self.reply(409)
 
     def do_POST(self):
         auth = self.headers.get("Authorization")
@@ -150,6 +189,30 @@ class Server(BaseHTTPRequestHandler):
                             values=dict(nonce=key), confirmation="Use this cover?")
                        for key in ("expired", "valid")]
             return self.reply(200, dict(changed=False, revision="r1", sections=[dict(actions=actions)]))
+        if self.path == "/v1/change" and auth.startswith("Bearer parallel-"):
+            key = auth.removeprefix("Bearer parallel-")
+            if key in ("rating", "denyedit"):
+                assert op["item"] == "a" and op["stars"] == 4
+            elif key == "collection":
+                assert op["item"] == "club" and op["member"] == "a"
+            else:
+                assert op["item"] == "a" and op["seconds"] == 4
+            parallel[key][0].set()
+            if key not in late and not parallel[key][1].wait(6):
+                failures.append("save never released for " + key)
+            if key in ("rating", "collection", "denyedit"):
+                return self.reply(200, dict(revision=1))
+            if key in ("both", "denyexpired", "oldexpired"):
+                return self.reply(401)
+            return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
+        if self.path == "/v1/change" and auth == "Bearer fresh-both":
+            return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
+        if self.path == "/v1/refresh" and op["refreshToken"].startswith("renew-"):
+            key = op["refreshToken"].removeprefix("renew-")
+            hits["refresh", key] += 1
+            return self.reply(200, dict(product="Pagehound", version=1, generation=9007199254740993,
+                                        instance="one", userId="a", username="reader", libraries=[],
+                                        download=True, accessToken="fresh-" + key, refreshToken="rotated"))
         if self.path == "/v1/change" and auth == "Bearer first":
             if op.get("item") != "a" or op.get("seconds") != 4 or not op.get("id"):
                 failures.append("wrong checkpoint")
@@ -197,13 +260,23 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+assert hits["/v1/catalog", "Bearer parallel-collection"] == 1
+assert hits["/v1/items/a", "Bearer parallel-rating"] == 1
+assert hits["/v1/items/a", "Bearer parallel-denyedit"] == 0
+assert hits["/v1/activity", "Bearer parallel-jobs"] == 1
 assert hits["/v1/manage", "Bearer theme"] == 4 and hits["/v1/preview/themes", "Bearer theme"] == 1
 assert hits["/v1/manage", "Bearer first"] == 1
 assert hits["/v1/art/image/expired", "Bearer first"] == 1 and hits["/v1/art/image/valid", "Bearer first"] == 2
 assert hits["/v1/preview/covers/letter", "Bearer first"] == 2
 assert hits["/v1/activity", "Bearer first"] == 1
 assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
-assert hits["/v1/refresh", None] == 1 and hits[cover, "Bearer first"] == 3
+for key in parallel:
+    auth = "Bearer parallel-" + key
+    assert hits[cover, auth] == hits["PUT" if key.startswith("look") else "/v1/change", auth] == 1
+    assert hits["/v1/appearance", auth] == 0
+    assert hits["refresh", key] == hits[cover, "Bearer fresh-" + key] == int(key in ("expired", "both"))
+    assert hits["/v1/change", "Bearer fresh-" + key] == int(key == "both")
+assert hits["/v1/refresh", None] == 3 and hits[cover, "Bearer first"] == 2
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
-print("Verified foreground checkpoint, one rotation for artwork and playback, catalog search, expired results, multipart previews and bounded JSON errors.")
+print("Verified independent artwork and checkpoints, access changes, shared renewal, playback, catalog search, expired results, multipart previews and bounded JSON errors.")

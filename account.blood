@@ -153,6 +153,7 @@ struct Connection {
     save: Option<LookChange> = .None
     covers: Vec<Picture> = []
     yielded_cover: Picture = .None
+    art_refusal: i32 = 0
     lookup: Vec<Picture> = []
     author: AuthorProfile = AuthorProfile {}
     portraits: Vec<Face> = []
@@ -284,6 +285,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.lookup.clear()
     s.net.target = .None
     s.net.yielded_cover = .None
+    s.net.art_refusal = 0
     s.net.image_target = .None
     s.books = []
     s.lists = []
