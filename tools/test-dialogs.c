@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static WCHAR directory[4096];
+static WCHAR directory[4096], choice[4352];
 static HWND owner;
 static IFileOpenDialog *open_panel;
 static int folder, accept, ready_ticks, posted;
@@ -30,14 +30,20 @@ static BOOL CALLBACK act(HWND window, LPARAM ignored) {
         PWSTR path = NULL;
         if (FAILED(IFileOpenDialog_GetFolder(open_panel, &item))) return TRUE;
         HRESULT hr = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
-        int ready = SUCCEEDED(hr) && !_wcsicmp(path, directory);
+        // The Windows shell can enter the named subfolder on the first
+        // OK. Confirm there only after verifying the exact child directory.
+        int entered = SUCCEEDED(hr) && accept && posted && !_wcsicmp(path, choice);
+        int ready = SUCCEEDED(hr) && (!_wcsicmp(path, directory) || entered);
+        if (entered && ready_ticks == 3) fprintf(stderr, "Entered selected subfolder\n");
         IShellItem_Release(item);
         CoTaskMemFree(path);
         if (!ready) return TRUE;
     } else {
         WCHAR path[4096] = {0};
         LRESULT size = SendMessageW(window, CDM_GETFOLDERPATH, 4096, (LPARAM)path);
-        if (size <= 0 || size > 4096 || _wcsicmp(path, directory)) return TRUE;
+        // Vista-style dialogs need not respond to this Explorer message.
+        // The absolute destination is set before Show and checked on exit.
+        if (size > 4096 || (size > 0 && _wcsicmp(path, directory))) return TRUE;
     }
     int button = accept ? IDOK : IDCANCEL;
     HWND target = GetDlgItem(window, button);
@@ -73,6 +79,8 @@ static HRESULT show_folder(IFileOpenDialog *panel, HWND parent) {
 static BOOL show_save(OPENFILENAMEW *panel) {
     assert(!folder && panel->hwndOwner == owner && !wcscmp(panel->lpstrFile, suggestion));
     assert(!wcscmp(panel->lpstrDefExt, L"epub") && (panel->Flags & OFN_NOTESTFILECREATE));
+    assert(wcslen(choice) < panel->nMaxFile);
+    wcscpy(panel->lpstrFile, choice);
     panel->lpstrInitialDir = directory;
     return GetSaveFileNameW(panel);
 }
@@ -83,12 +91,18 @@ static BOOL show_save(OPENFILENAMEW *panel) {
 #include "../pick_files.c"
 
 int main(int argc, char **argv) {
+#ifdef _MSC_VER
+    _set_error_mode(_OUT_TO_STDERR);
+#endif
     assert(argc == 3);
     folder = !strcmp(argv[1], "folder");
     accept = !strcmp(argv[2], "accept");
     assert((folder || !strcmp(argv[1], "save")) && (accept || !strcmp(argv[2], "cancel")));
     DWORD count = GetCurrentDirectoryW(4096, directory);
     assert(count && count < 4096);
+    wcscpy(choice, directory);
+    wcscat(choice, L"\\");
+    wcscat(choice, folder ? L"Shelf 1" : suggestion);
     if (folder && accept) assert(CreateDirectoryW(L"Shelf 1", NULL));
     HWND window = CreateWindowExW(0, L"STATIC", L"Pagehound", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -108,6 +122,7 @@ int main(int argc, char **argv) {
         assert(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, directory, -1, expected, sizeof expected, NULL, NULL));
         strcat(expected, folder ? "\\Shelf 1" : "\\A short novel.epub");
         if (folder) assert(RemoveDirectoryW(L"Shelf 1"));
+        fprintf(stderr, "Expected %zu bytes, got %d\n", strlen(expected) + 1, n);
         assert(n == (int)strlen(expected) + 1 && !memcmp(out, expected, n));
     } else {
         assert(n == 0 && !memcmp(out, empty, sizeof out));
