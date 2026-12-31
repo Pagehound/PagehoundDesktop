@@ -8,6 +8,7 @@ typedef struct {
     FILETIME changed;
 } SelectedFile;
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -35,7 +36,11 @@ void ph_close_file(uint64_t handle) {
     free(f);
 }
 
-uint64_t ph_open_file(const char *path, size_t length) {
+// Only callers opening a private checkpoint need to distinguish a missing
+// or invalid file from one that cannot be read at the moment.
+static uint64_t open_selection(const char *path, size_t length, int *invalid) {
+    int private_copy = invalid != NULL;
+    if (invalid) *invalid = 0;
     if (!length || length > 131072 || memchr(path, 0, length)) return 0;
     SelectedFile *f = calloc(1, sizeof(*f));
     if (!f) return 0;
@@ -45,12 +50,26 @@ uint64_t ph_open_file(const char *path, size_t length) {
     if (!name || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)length, name, (int)length)) {
         free(name); free(f); return 0;
     }
-    f->file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    f->file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | (private_copy ? FILE_SHARE_DELETE : 0),
+                          NULL, OPEN_EXISTING, private_copy ? FILE_FLAG_OPEN_REPARSE_POINT : FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD cause = GetLastError();
     free(name);
-    if (f->file == INVALID_HANDLE_VALUE) { free(f); return 0; }
+    if (f->file == INVALID_HANDLE_VALUE) {
+        if (invalid) *invalid = cause == ERROR_FILE_NOT_FOUND || cause == ERROR_PATH_NOT_FOUND;
+        free(f); return 0;
+    }
     LARGE_INTEGER size;
-    if (GetFileType(f->file) != FILE_TYPE_DISK || !GetFileSizeEx(f->file, &size) || size.QuadPart <= 0 ||
-        !GetFileTime(f->file, NULL, NULL, &f->changed)) { ph_close_file((uintptr_t)f); return 0; }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(f->file) != FILE_TYPE_DISK || !GetFileSizeEx(f->file, &size) ||
+        !GetFileTime(f->file, NULL, NULL, &f->changed) ||
+        (private_copy && !GetFileInformationByHandle(f->file, &info))) {
+        ph_close_file((uintptr_t)f); return 0;
+    }
+    if (size.QuadPart <= 0 || (private_copy && ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                                               info.nNumberOfLinks != 1))) {
+        if (invalid) *invalid = 1;
+        ph_close_file((uintptr_t)f); return 0;
+    }
     f->size = size.QuadPart;
 #else
     char *name = malloc(length+1);
@@ -58,16 +77,26 @@ uint64_t ph_open_file(const char *path, size_t length) {
     memcpy(name, path, length);
     name[length] = 0;
     f->file = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int cause = errno;
     free(name);
-    if (f->file < 0) { free(f); return 0; }
+    if (f->file < 0) {
+        if (invalid) *invalid = cause == ENOENT || cause == ELOOP;
+        free(f); return 0;
+    }
     struct stat st;
-    if (fstat(f->file, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+    if (fstat(f->file, &st)) { ph_close_file((uintptr_t)f); return 0; }
+    if (!S_ISREG(st.st_mode) || (private_copy && st.st_nlink != 1) || st.st_size <= 0) {
+        if (invalid) *invalid = 1;
         ph_close_file((uintptr_t)f); return 0;
     }
     f->size = st.st_size;
     f->changed = MTIME(st);
 #endif
     return (uintptr_t)f;
+}
+
+uint64_t ph_open_file(const char *path, size_t length) {
+    return open_selection(path, length, NULL);
 }
 
 uint64_t ph_file_size(uint64_t handle) {
@@ -99,6 +128,7 @@ static int read_piece(uint64_t handle, uint64_t start, char *buf, size_t n) {
     size_t offset = 0;
     while (offset < n) {
         ssize_t got = pread(f->file, buf+offset, n-offset, (off_t)(start+offset));
+        if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return 0;
         offset += (size_t)got;
     }

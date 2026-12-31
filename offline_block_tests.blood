@@ -1,0 +1,235 @@
+namespace pagehound_desktop
+
+test "download prefixes accept only complete blocks in native staging files" {
+    let p = TrackTail { leaf: ".pagehound-1-2-3-save.part", bytes: 524288, checksum: test_digest("prefix") }
+    assert p.valid(524289) && !p.valid(524288)
+    p.bytes = 524287
+    assert !p.valid(1048576)
+    p.bytes = 524288
+    p.leaf = ".pagehound-12-98-7.part"
+    assert p.valid(1048576)
+    for bad in [".pagehound-1-2-3.part.part", ".pagehound-1-2-3/../x.part", ".pagehound-1-2-3\\a.part",
+                ".pagehound-1-2-x.part", ".pagehound--2-3.part", "../.pagehound-1-2-3.part"] {
+        p.leaf = bad.clone()
+        assert !p.valid(1048576)
+    }
+}
+
+priv fn block_wait() needs { std.sys.Clock } { std.time.sleep(std.time.millis(5)) }
+
+priv fn wait_for_block(mut s: State, mut c: ui.Cmds<Msg>)
+    needs { std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, HTTPS, Media } {
+    for _ in 0..300 {
+        s.poll_export(mut c)
+        if s.download.can_pause() { break }
+        block_wait()
+    }
+}
+
+priv fn lock_checkpoint(origin: str, mode: str) needs { HTTPS, std.sys.Clock } {
+    let id = HTTPS.request(0, std.bytes.of_str("$origin/$mode"), [], [], 32, 4000, 0)
+    wait_for_reply(id)
+    assert HTTPS.status(id) == 200
+    HTTPS.drop(id)
+}
+
+test "disposable HTTPS native copy pauses and resumes verified blocks inside a recording" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let probe = Download { keeping: true, paused_bytes: true }
+        assert probe.can_pause() && !Download { keeping: true }.can_pause()
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let c = ui.Cmds.new<Msg>()
+        let tag = track_digest(Vec.filled<u8>(1572981, 120))
+        let first = track_digest(Vec.filled<u8>(65536, 120))
+        for name in ["pause", "parttwo", "twostops", "refreshed", "ignored", "badspan", "badtag", "invalid",
+            "encoded", "double", "damaged", "changedpart", "deleted", "cancelled", "checksum",
+            "lostpart", "tiny", "stopforbidden", "stopchanged", "autoblock", "pauseerror", "rotatedblock", "endedblock", "locked", "rangeauth"] {
+            let multi = name == "parttwo" || name == "changedpart" || name == "lostpart" || name == "tiny"
+            let part: u64 = if name == "endedblock" { 2 } else if multi { 1 } else { 0 }
+            let s = album(part + 1)
+            s.decoder = true
+            let ed = s.books[0].editions[0].clone()
+            ed.id = name.clone()
+            for j in 0..part+1 {
+                ed.tracks[j].bytes = if j < part { 65536 } else { 1572981 }
+                ed.tracks[j].sha256 = if j < part { first.clone() } else { tag.clone() }
+                ed.tracks[j].path = "/v1/files/$name/${j+1}"
+            }
+            ed.generation = if name == "endedblock" { test_digest("$first|$first|$tag") } else if multi { test_digest("$first|$tag") } else { test_digest(tag) }
+            s.books = works(Catalog { items: [move ed] })
+            s.net.origin = "https://localhost:$n"
+            if name == "rangeauth" { s.net.tokens.refreshToken = name.clone() }
+            s.net.renewed_at = wall_ms()
+            s.net.usage.unsupported = true
+            s.net.get_reading = false
+            s.net.update_look = false
+            let .Some(server) = s.net.server else { assert false; return }
+            s.login.record = .Some(LoginRecord { user: "a", server: server.clone(), origin: s.net.origin.clone(),
+                tokens: s.net.tokens.clone(), private_scope: false, install: "scratch" })
+            s.login.marker = "scratch"
+            s.kept.root = "$root/$name"
+            assert s.sync_downloads(wall_ms()) && s.kept.checked
+            if name == "autoblock" {
+                let next = s.kept.index.clone()
+                next.automatic = .Some(Automatic { audio: true })
+                assert s.kept.store(move next)
+                assert s.start_automatic(0, .Audio, wall_ms())
+                for _ in 0..300 {
+                    if HTTPS.resumable(s.download.handle) != 0 { break }
+                    block_wait()
+                }
+                assert HTTPS.resumable(s.download.handle) == 1 && HTTPS.status(s.download.handle) == 0
+                s.interrupt_automatic()
+                assert s.download.handle == 0 && s.kept.index.partials.len() == 1
+                assert s.kept.index.partials[0].size() == 524288 && !s.start_automatic(0, .Audio, wall_ms())
+                s.kept.clear()
+                continue
+            }
+            s.original_event(.Open, mut c)
+            s.original_event(.Keep { row: 0, remove: false }, mut c)
+            assert s.download.keeping
+            if name == "endedblock" {
+                wait_for_reply(s.download.handle)
+                s.poll_export(mut c)
+                assert s.download.part == 1 && s.download.can_pause()
+                wait_for_reply(s.download.handle)
+                assert HTTPS.status(s.download.handle) == 200
+                s.original_event(.Pause, mut c)
+                assert s.download.handle == 0 && s.kept.index.partials[0].count == 2
+                continue
+            }
+            if multi {
+                wait_for_reply(s.download.handle)
+                s.poll_export(mut c)
+                assert s.download.part == 1
+            }
+            if name == "pause" || name == "pauseerror" || name == "cancelled" || name == "rotatedblock" {
+                wait_for_block(mut s, mut c)
+                assert s.download.can_pause() && HTTPS.status(s.download.handle) == 0
+                if name == "cancelled" {
+                    s.original_event(.Back, mut c)
+                    assert s.download.handle == 0 && s.kept.index.partials.is_empty()
+                    continue
+                }
+                if name == "pauseerror" { s.kept.checksum = "moved" }
+                if name == "rotatedblock" {
+                    let .Some(record) = s.login.record.clone() else { assert false; return }
+                    record.tokens.accessToken = "fresh"
+                    s.net.tokens = record.tokens.clone()
+                    s.login.record = .Some(move record)
+                    s.login.worker = 2
+                    assert s.keep_pick(0).is_none()
+                }
+                s.original_event(.Pause, mut c)
+                if name == "rotatedblock" {
+                    assert s.kept.index.partials[0].size() == 524288
+                    s.login.worker = 0
+                    s.kept.clear()
+                    continue
+                }
+                if name == "pauseerror" {
+                    assert s.download.handle == 0 && !s.net.originals.message.is_empty()
+                    assert s.kept.index.partials.is_empty() && !s.kept.checked
+                    s.kept.clear()
+                    continue
+                }
+            } else {
+                wait_for_reply(s.download.handle)
+                assert HTTPS.status(s.download.handle) == -3
+                if name == "refreshed" {
+                    s.net.tokens.accessToken = "second"
+                    s.poll_export(mut c)
+                    assert s.download.retried && s.download.handle != 0
+                    await_download(mut s, mut c)
+                    assert s.kept.index.books.len() == 1 && s.kept.index.partials.is_empty()
+                    continue
+                }
+                // Exhaust the retry budget so the transfer stops as on a lost connection.
+                s.download.retried = true
+                s.poll_export(mut c)
+            }
+            assert s.download.handle == 0 && s.kept.index.books.is_empty()
+            let .Some(index) = s.kept.read_index() else { assert false; return }
+            assert index.partials.len() == 1 && index.partials[0].count == part
+            let .Some(t) = index.partials[0].tail else { assert false; return }
+            let file = "$root/$name/${t.leaf}"
+            assert t.bytes == 524288 && index.partials[0].size() == 524288 + part * 65536
+            assert index.partials[0].intact(s.kept.root, index.scope)
+            let destination = "$root/$name/${index.partials[0].book.part_key(index.scope, part)}"
+            assert !(std.os.exists(destination)?)
+            if name == "lostpart" { std.os.unlink(file)? }
+            if name == "tiny" { std.sys.Fs.write_atomic(file, [120])? }
+            s.kept = Downloads { root: "$root/$name", reconcile: true }
+            assert s.sync_downloads(wall_ms()) && s.kept.index.partials.len() == 1
+            if name == "tiny" || name == "lostpart" {
+                assert s.kept.index.partials[0].size() == 65536 && !(std.os.exists(file)?)
+                assert s.kept.index.partials[0].intact(s.kept.root, index.scope)
+            }
+            if name == "deleted" {
+                assert s.remove_downloads(name).is_empty()
+                assert !(std.os.exists(file)?)
+                continue
+            }
+            if name == "damaged" || name == "changedpart" {
+                std.sys.Fs.write_atomic(file, Vec.filled<u8>(524288, 121))?
+            }
+            if name == "locked" && std.sys.Env.var("PAGEHOUND_LOCK_TEST").is_some() {
+                lock_checkpoint(s.net.origin, "lock")
+                s.original_event(.Keep { row: 0, remove: false }, mut c)
+                assert HTTPS.status(s.download.handle) == -9
+                s.poll_export(mut c)
+                assert s.download.handle == 0 && s.kept.index.partials[0].size() == t.bytes
+                assert std.os.exists(file)?
+                lock_checkpoint(s.net.origin, "unlock")
+            }
+            s.original_event(.Keep { row: 0, remove: false }, mut c)
+            assert s.download.can_pause() && s.download.checking == multi
+            if name == "stopforbidden" || name == "stopchanged" {
+                wait_for_reply(s.download.handle)
+                s.original_event(.Pause, mut c)
+                assert s.download.handle == 0 && !s.net.catalog_ready && !(std.os.exists(file)?)
+                if name == "stopforbidden" { assert s.kept.suspend }
+                else { assert s.login.forget }
+                continue
+            }
+            if name == "rangeauth" {
+                wait_for_reply(s.download.handle)
+                assert HTTPS.status(s.download.handle) == 401
+                s.poll_export(mut c)
+                assert s.net.renew_download && s.download.waiting
+                s.pump(false)
+                assert s.net.job == .Renew && s.net.request != 0
+                wait_for_reply(s.net.request)
+                let id = std.mem.replace(mut s.net.request, 0)
+                assert HTTPS.status(id) == 200
+                let reply_bytes = Vec.filled<u8>(HTTPS.length(id), 0)
+                HTTPS.copy(id, mut reply_bytes)
+                HTTPS.drop(id)
+                s.receive(200, move reply_bytes)
+                assert s.net.tokens.accessToken == "second"
+                let _ = s.sync_downloads(wall_ms())
+                assert s.kept.checked && s.kept.index.partials[0].size() == t.bytes
+            }
+            if name == "twostops" {
+                s.download.retried = true
+                await_download(mut s, mut c)
+                assert !std.os.exists(file)? && s.kept.index.partials[0].size() == 1048576
+                s.original_event(.Keep { row: 0, remove: false }, mut c)
+            }
+            await_download(mut s, mut c)
+            assert s.download.handle == 0 && !std.os.exists(file)?
+            if name == "changedpart" {
+                assert s.kept.index.partials.len() == 1 && s.kept.index.partials[0].size() == 65536
+            } else { assert s.kept.index.partials.is_empty() }
+            let success = name == "rangeauth" || name == "locked" || name == "pause" || name == "parttwo" || name == "twostops" || name == "tiny" || name == "lostpart"
+            assert (std.os.exists(destination)?) == success && s.kept.index.books.is_empty() != success
+            if success {
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(destination, 2000000)?
+                assert track_digest(bytes) == tag
+            }
+        }
+    }
+}

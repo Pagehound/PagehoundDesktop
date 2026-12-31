@@ -89,7 +89,7 @@ With a saved sign-in and download permission, open **••• → Download** an
 
 To save books automatically, open **Settings → Downloads** with all libraries selected. Turn on **Ebooks**, **Audiobooks** or **Read Along timing**. Desktop starts with books in progress after the library has been idle for 15 seconds. These switches are off by default and can use metered data and battery power.
 
-For a multi-track audiobook, **Pause download** or **Esc** keeps complete tracks. If you quit or lose your connection, choose **Resume download** in the book’s Download menu. Desktop checks the saved tracks and restarts the interrupted track. **Cancel** discards the unfinished download.
+Once part of an audiobook is saved, use **Pause download** or **Esc**. After a pause, quit or connection loss, choose **Resume download** in the book’s Download menu. Desktop checks the saved tracks and continues from the last complete 512 KiB block, even in a single-file audiobook. **Cancel** discards the unfinished download.
 
 If the server is unavailable at launch, choose **Open downloads**. In **Read Along**, the text follows your recording. Opening Contents, Find or Text pauses narration. Offline, only your listening time changes as you follow along. Reconnect at least every seven days. Use **Settings → Downloads** to check space or remove copies. Select all libraries to see the total and **Remove all**.
 

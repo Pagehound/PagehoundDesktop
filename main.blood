@@ -597,8 +597,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         }) {
             state.reveal_form(mut app)
             state.measure_reader(mut app)
+            let worker = state.login.worker
             state.sync_login()
-            if state.sync_downloads(wall_ms()) { app.invalidate(1) }
+            // Download controls depend on the saved sign-in being ready.
+            if state.sync_downloads(wall_ms()) || state.login.worker != worker { app.invalidate(1) }
             state.sync_art()
             if state.online() && state.local.active {
                 if (try std.sys.Fs.write_atomic("${home}source", [])) is .Ok { state.local.active = false }
@@ -619,7 +621,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
             }
         }
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
-        state.cancel_download(true)
+        if !state.download_refused() { state.cancel_download(true) }
         state.net.leave_admin()
         state.net.leave_themes()
         state.net.leave_import()

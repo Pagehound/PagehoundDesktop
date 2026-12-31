@@ -1,6 +1,6 @@
 namespace pagehound_desktop
 
-test "interrupted downloads count only complete tracks and never count as playable books" {
+test "incomplete tracks without saved blocks never count as playable books" {
     let (_, d) = timed_download()
     let audio = d.books[1].clone()
     let _ = d.books.try_remove(1)
@@ -33,6 +33,15 @@ test "unfinished recordings stay in the right library and can be removed separat
         let p = d.books[d.books.len()-1].clone()
         let _ = d.books.try_remove(d.books.len()-1)
         d.partials.push(SavedTracks { book: p.clone(), count: 1 })
+        // Migrate a record written before within-track resume, including opt-in.
+        d.automatic = .Some(Automatic { audio: true })
+        let legacy = std.json.encode(d).replace(",\"tail\":null", "")
+        let checksum = test_digest(legacy)
+        let record = "{\"index\":$legacy,\"checksum\":\"$checksum\"}"
+        std.sys.Fs.write_atomic("$home/index", std.bytes.of_str(record))?
+        let .Some(migrated) = s.kept.read_index() else { assert false; return }
+        assert migrated.digest() == d.digest() && migrated.automatic_on()
+        d.automatic = .None
         let path = "$home/${p.part_key(d.scope, 0)}"
         assert s.kept.store(d.clone())
         std.sys.Fs.write_atomic(path, Vec.filled<u8>(200, 120))?

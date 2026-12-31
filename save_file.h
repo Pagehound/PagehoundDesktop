@@ -6,19 +6,26 @@
 #include <sys/statvfs.h>
 #endif
 
+#define TRACK_BLOCK (512U << 10)
 #define SAVE_MAX (UINT64_C(16) << 30)
 
 extern void *ph_digest_start(uint64_t);
 extern void ph_digest_free(void *);
 extern void ph_digest_update(void *, const uint8_t *, size_t);
+extern int ph_digest_checkpoint(void *, uint8_t out[64]);
 extern int ph_digest_finish(void *, const char *);
 
 typedef struct {
     uint64_t length, available, expected;
+    // A resumed copy owns a read-only prefix and a distinct new stage.
+    // Only the worker writes. Pause takes the same lock before detaching.
+    SDL_mutex *writer;
+    uint64_t written, skip, source;
+    char leaf[64], checkpoint[64];
     void *digest;
     char mime[80], tag[132];
-    int type_ok, length_ok, tag_ok, offline;
-    SDL_atomic_t percent, last_write, finished;
+    int type_ok, length_ok, tag_ok, offline, io_error;
+    SDL_atomic_t percent, last_write, finished, resumable;
 #ifdef _WIN32
     HANDLE file;
     WCHAR *path, *stage;
@@ -54,6 +61,8 @@ static void save_release(SaveFile *s) {
     if (s->file >= 0) close(s->file);
     if (s->parent >= 0) close(s->parent);
 #endif
+    if (s->writer) SDL_DestroyMutex(s->writer);
+    ph_close_file(s->source);
     ph_digest_free(s->digest);
     free(s->stage);
     free(s->path);
@@ -105,6 +114,7 @@ static int save_open(SaveFile *s, const char *path, size_t n) {
         s->file = CreateFileW(s->stage, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (s->file != INVALID_HANDLE_VALUE) {
             ULARGE_INTEGER space;
+            if (!WideCharToMultiByte(CP_UTF8, 0, leaf, -1, s->leaf, sizeof s->leaf, NULL, NULL)) return 0;
             *leaf = 0;
             if (GetDiskFreeSpaceExW(s->stage, &space, NULL, NULL)) s->available = space.QuadPart;
             return 1;
@@ -126,7 +136,9 @@ static int save_open(SaveFile *s, const char *path, size_t n) {
     struct stat st;
     if (fstatat(s->parent, s->path, &st, AT_SYMLINK_NOFOLLOW) == 0) return -1;
     if (errno != ENOENT) return 0;
-    for (int i=0; i<32; ++i) {
+    static SDL_atomic_t counter;
+    for (int attempt=0; attempt<32; ++attempt) {
+        int i = SDL_AtomicAdd(&counter, 1) & 0x7fffffff;
         snprintf(s->stage, 64, ".pagehound-%ld-%llu-%d.part", (long)getpid(), (unsigned long long)SDL_GetTicks64(), i);
         s->file = openat(s->parent, s->stage, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW, 0600);
         if (s->file >= 0) {
@@ -134,8 +146,17 @@ static int save_open(SaveFile *s, const char *path, size_t n) {
             char probe[64];
             snprintf(probe, sizeof probe, ".pagehound-%ld-%llu-%d-save.part",
                      (long)getpid(), (unsigned long long)SDL_GetTicks64(), i);
-            if (save_move(s, probe) != 1) return -2;
+            int moved = save_move(s, probe);
+            if (moved < 0) {
+                save_unlink(s);
+                close(s->file);
+                s->file = -1;
+                SDL_AtomicSet(&s->finished, 0);
+                continue;
+            }
+            if (!moved) return -2;
             strcpy(s->stage, probe);
+            strcpy(s->leaf, probe);
             return 1;
         }
         if (errno != EEXIST) break;
@@ -158,6 +179,7 @@ static int save_length(SaveFile *s, const char *wire, size_t n) {
         if (wire[i] < '0' || wire[i] > '9') return -1;
         length = 10*length + wire[i]-'0';
     }
+    length += s->skip;
     if ((s->expected && s->expected != length) || length > SAVE_MAX || (s->available && length > s->available)) return -1;
     s->length = length;
     return 1;
@@ -181,8 +203,8 @@ static int save_room(SaveFile *s, uint64_t remaining) {
 #endif
 }
 
-static int save_bytes(SaveFile *s, const unsigned char *bytes, size_t n, uint64_t before) {
-    if (!save_headers(s) || before > s->length || n > s->length-before) return 0;
+static int save_write(SaveFile *s, const unsigned char *bytes, size_t n, uint64_t before) {
+    if (SDL_AtomicGet(&s->finished) || before > s->length || n > s->length-before) return 0;
     if (!n) return 1;
     if ((!before || (before >> 20) != ((before+n) >> 20)) && !save_room(s,s->length-before)) return 0;
 #ifdef _WIN32
@@ -203,18 +225,62 @@ static int save_bytes(SaveFile *s, const unsigned char *bytes, size_t n, uint64_
     }
 #endif
     if (s->digest) ph_digest_update(s->digest, bytes, n);
+    s->written = before + n;
+    if (s->writer && s->written >= s->skip + TRACK_BLOCK) SDL_AtomicSet(&s->resumable, 1);
     SDL_AtomicSet(&s->last_write, (int)SDL_GetTicks());
     SDL_AtomicSet(&s->percent, (int)((before+n)*100 / s->length));
     return 1;
 }
 
+static int save_bytes(SaveFile *s, const unsigned char *bytes, size_t n, uint64_t before) {
+    if (!save_headers(s) || before > s->length || n > s->length-before) return 0;
+    if (s->writer && SDL_LockMutex(s->writer)) return 0;
+    int ok = save_write(s, bytes, n, before);
+    if (!ok) s->io_error = 1;
+    if (s->writer) SDL_UnlockMutex(s->writer);
+    return ok;
+}
+
+// Called under writer. Like Mobile, close an incomplete cache file without
+// forcing a disk flush on the UI thread. A resume must rehash it. Only a
+// verified complete track is flushed for publication, on the worker.
+static uint64_t save_hold(SaveFile *s, uint8_t *out) {
+    uint64_t bytes = s->written / TRACK_BLOCK * TRACK_BLOCK;
+    if (bytes <= s->skip || s->written >= s->expected || SDL_AtomicGet(&s->finished) ||
+        !ph_digest_checkpoint(s->digest, out)) return 0;
+#ifdef _WIN32
+    LARGE_INTEGER end;
+    end.QuadPart = bytes;
+    if (!SetFilePointerEx(s->file, end, NULL, FILE_BEGIN) ||
+        !SetEndOfFile(s->file)) return 0;
+#else
+    struct stat staged, current;
+    if (fstat(s->file,&staged) || fstatat(s->parent,s->stage,&current,AT_SYMLINK_NOFOLLOW) ||
+        staged.st_ino != current.st_ino || staged.st_dev != current.st_dev ||
+        staged.st_nlink != 1 || (uint64_t)staged.st_size < bytes ||
+        ftruncate(s->file, (off_t)bytes)) return 0;
+#endif
+    if (!SDL_AtomicCAS(&s->finished, 0, 1)) return 0;
+#ifdef _WIN32
+    int closed = CloseHandle(s->file);
+    s->file = INVALID_HANDLE_VALUE;
+#else
+    int closed = close(s->file) == 0;
+    s->file = -1;
+#endif
+    if (!closed) return 0;
+    memcpy(out + 64, s->leaf, 64);
+    return bytes;
+}
+
 static int save_flush(SaveFile *s) {
     if (s->digest && !ph_digest_finish(s->digest, s->tag+1)) return 0;
 #ifdef _WIN32
-    return FlushFileBuffers(s->file);
+    s->io_error = !FlushFileBuffers(s->file);
 #else
-    return fsync(s->file) == 0;
+    s->io_error = fsync(s->file) != 0;
 #endif
+    return !s->io_error;
 }
 
 static int save_publish(SaveFile *s) {

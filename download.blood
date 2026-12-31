@@ -16,6 +16,8 @@ struct Download {
     part: u64 = 0
     completed: u64 = 0
     checking: bool = false
+    paused_bytes: bool = false
+    pause_after: bool = false
     waiting: bool = false
     retried: bool = false
     attempted_at: i64 = -1
@@ -24,7 +26,7 @@ struct Download {
 }
 
 fn Download.can_pause(d: Download) -> bool {
-    d.keeping && (d.checking || d.part > 0)
+    d.keeping && (d.checking || d.part > 0 || d.paused_bytes)
 }
 
 fn copy_save_id(q: Conversion) -> ui.Id {
@@ -116,11 +118,28 @@ fn State.save_dialog(mut s: State, name: str) -> Option<str> needs { HTTPS, Medi
     .Some("")
 }
 
+// A response may arrive between the last progress tick and a keypress.
+fn State.download_refused(mut s: State) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.download.handle == 0 || !s.download.keeping { return false }
+    let code = HTTPS.status(s.download.handle)
+    if code != 403 && code != 426 { return false }
+    s.cancel_download()
+    s.download_denied(code)
+    true
+}
+
 fn State.cancel_download(mut s: State, preserve: bool = false) needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    let keep = preserve
+    if keep && s.download.handle != 0 && s.download.keeping {
+        let code = HTTPS.status(s.download.handle)
+        if code == 410 || code == 403 || code == 426 { keep = false }
+        else if code == -4 || code == -7 || code == 412 || code == 416 { s.discard_tail() }
+        else { s.hold_blocks() }
+    }
     if s.download.handle != 0 { HTTPS.drop(s.download.handle) }
     if s.download.verify != 0 { HTTPS.drop(s.download.verify) }
     if s.download.keeping && s.kept.checked {
-        if !s.kept.unchanged() || (!preserve && !s.forget_prefix()) { s.storage_error() }
+        if !s.kept.unchanged() || (!keep && !s.forget_prefix()) { s.storage_error() }
         else { s.kept.sweep() }
     }
     s.download = Download {}
@@ -139,7 +158,7 @@ fn State.extend_download(mut s: State, now: i64) {
 
 // Keep verified earlier tracks private. Retry the interrupted part once
 // after the account pump has renewed access and checked the same grants.
-fn State.retry_track(mut s: State, code: i32) -> bool needs { HTTPS, std.sys.Clock } {
+fn State.retry_track(mut s: State, code: i32) -> bool needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc } {
     if s.download.retried || (code != 401 && code != -3) { return false }
     if !s.download.waiting && s.download.token == s.net.tokens.accessToken {
         if s.net.tokens.refreshToken.is_empty() { return false }
@@ -152,8 +171,13 @@ fn State.retry_track(mut s: State, code: i32) -> bool needs { HTTPS, std.sys.Clo
     let .Some(k) = s.keep_pick(s.net.originals.selected) else { return false }
     if k.key(s.kept.index.scope) != s.download.key || k.bytes != s.download.total ||
         s.download.part >= k.parts() || s.kept.index.find(k.edition.item).is_some() { return false }
-    // Release the incomplete file before reserving space for the retry.
+    // Keep complete scanner blocks before the one authenticated retry.
+    if !s.kept.unchanged() { return false }
+    s.hold_blocks()
+    if s.kept.index.partial(k.edition.item).is_some() { s.download.paused_bytes = true }
     HTTPS.drop(std.mem.replace(mut s.download.handle, 0))
+    if !s.kept.unchanged() { return false }
+    s.kept.sweep()
     s.download.handle = s.keep_part(k, s.download.part)
     if s.download.handle == 0 { return false }
     s.download.token = s.net.tokens.accessToken.clone()
@@ -189,6 +213,10 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     if code == 0 {
         if s.download.timing.is_some() { return }
         if s.download.keeping { s.extend_download(wall_ms()) }
+        if s.download.keeping && !s.download.can_pause() && HTTPS.resumable(handle) != 0 {
+            s.download.paused_bytes = true
+            s.form_target(pause_button(), mut cmds)
+        }
         let percent = HTTPS.export_progress(handle).to_u64()
         let row = s.net.originals.selected + s.download.part
         if s.download.keeping && s.download.total > 0 && row < s.net.originals.files.len() {
@@ -215,9 +243,17 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
         } else { s.form_target(original_button(0), mut cmds) }
         return
     }
-    if keeping && s.retry_track(code) { return }
+    if keeping && s.retry_track(code) {
+        if s.download.paused_bytes && s.download.part == 0 && !s.download.waiting { s.form_target(pause_button(), mut cmds) }
+        return
+    }
     let result = if code == 200 && keeping { s.publish_kept(handle, wall_ms()) }
         else if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
+    if keeping && result == 3 {
+        s.cancel_download(true)
+        s.form_target(original_root().child("keep-${s.net.originals.selected}"), mut cmds)
+        return
+    }
     if keeping && result == 2 {
         if s.download.part == 1 { s.form_target(pause_button(), mut cmds) }
         return
@@ -240,6 +276,8 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
             s.net.originals.message = "Checking access to this book…"
         } else {
             s.net.originals.message = if code == 401 { "Session expired. Try the download again." }
+                else if keeping && code == -8 { DOWNLOAD_SPACE }
+                else if keeping && code == -9 { "Couldn’t read the saved audio. Try again." }
                 else if keeping && result == -2 { DOWNLOAD_SPACE }
                 else if keeping && code == -3 { "The download was interrupted. Check your connection and try again." }
                 else if keeping { if result == 1 { "" } else { "Couldn’t save a verified offline copy. Try again." } }

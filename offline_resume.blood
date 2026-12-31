@@ -1,24 +1,56 @@
 namespace pagehound_desktop
 
+// The private file ends at the last complete scanner block. Its digest
+// verifies the local bytes before a resume, never the finished recording.
+@derive(std.Json)
+struct TrackTail {
+    leaf: str
+    bytes: u64
+    checksum: str
+}
+
+fn TrackTail.valid(t: TrackTail, length: u64) -> bool {
+    if t.bytes == 0 || t.bytes >= length || t.bytes % 524288 != 0 || !edition_tag(t.checksum) ||
+        t.leaf.len() >= 64 || !t.leaf.starts_with(".pagehound-") || !t.leaf.ends_with(".part") { return false }
+    let fields = std.text.split(t.leaf, "-")
+    if fields.len() != 4 && fields.len() != 5 { return false }
+    if fields.len() == 5 && fields[4] != "save.part" { return false }
+    for i in 1..4 {
+        let digits = if fields.len() == 4 && i == 3 { fields[i].replace(".part", "") } else { fields[i].clone() }
+        if digits.is_empty() || (fields.len() == 4 && i == 3 && fields[i] != "$digits.part") { return false }
+        for c in digits.chars() { if c < 48 || c > 57 { return false } }
+    }
+    true
+}
+
 // A prefix never enters the offline shelf. The next download must prove the
 // same edition and recheck the complete files before skipping any requests.
 @derive(std.Json)
 struct SavedTracks {
     book: KeptBook
     count: u64
+    tail: Option<TrackTail> = .None
 }
 
 fn SavedTracks.size(p: SavedTracks) -> u64 {
     let .Some(a) = p.book.sound else { return 0 }
-    if p.count == 0 || p.count >= a.tracks.len() { return 0 }
+    if p.count >= a.tracks.len() { return 0 }
     let sum: u64 = 0
+    if p.tail is .Some(t) {
+        if !t.valid(a.tracks[p.count].bytes) { return 0 }
+        sum = t.bytes
+    }
     for i in 0..p.count { sum += a.tracks[i].bytes }
     sum
 }
 
 fn SavedTracks.intact(p: SavedTracks, root: str, scope: str) -> bool needs { std.sys.Fs } {
     let .Some(sound) = p.book.sound else { return false }
-    if p.count == 0 || p.count >= sound.tracks.len() { return false }
+    if p.size() == 0 { return false }
+    if p.tail is .Some(t) {
+        let .Ok(st) = try std.sys.Fs.lstat("$root/${t.leaf}") else { return false }
+        if st.kind != .File || st.len != t.bytes { return false }
+    }
     for i in 0..p.count {
         let .Ok(st) = try std.sys.Fs.lstat("$root/${p.book.part_key(scope, i)}") else { return false }
         if st.kind != .File || st.len != sound.tracks[i].bytes { return false }
@@ -45,13 +77,53 @@ fn DownloadIndex.storage_book(d: DownloadIndex, row: u64) -> KeptBook {
     move item
 }
 
-fn State.save_prefix(mut s: State, k: KeptBook, count: u64, now: i64) -> bool needs { std.sys.Fs } {
-    if !s.kept.unchanged() || count == 0 || count >= k.parts() { return false }
+fn State.save_prefix(mut s: State, k: KeptBook, count: u64, now: i64, tail: Option<TrackTail> = .None) -> bool needs { std.sys.Fs } {
+    if !s.kept.unchanged() || count >= k.parts() { return false }
     let next = s.kept.index.clone()
     next.drop_partial(k.edition.item)
-    next.partials.push(SavedTracks { book: k.clone(), count })
+    next.partials.push(SavedTracks { book: k.clone(), count, tail: tail.clone() })
     next.seen = std.num.max(next.seen, now)
     next.valid(next.scope, now) && s.kept.store(move next)
+}
+
+fn State.hold_blocks(mut s: State) needs { HTTPS, std.sys.Fs } {
+    let d = s.download
+    if !d.keeping || d.checking || d.handle == 0 || d.timing.is_some() || !s.kept.checked ||
+        s.kept.suspend || s.kept.reconcile || s.kept.grant_error || s.login.forget || s.kept.access.is_empty() ||
+        HTTPS.resumable(d.handle) == 0 || s.kept.index.scope != s.kept_scope() { return }
+    let k = if d.automatic is .Some(target) {
+        if target.book >= s.books.len() || target.access != s.kept.access { return }
+        let .Some(j) = s.auto_edition(target.book, target.kind) else { return }
+        if s.books[target.book].editions[j].stamp(s.net.advertised) != target.version { return }
+        s.copy_candidate(target.book, j)
+    } else { s.keep_pick(s.net.originals.selected, true) }
+    let .Some(book) = k else { return }
+    let prior = s.kept.index
+    if book.sound.is_none() || d.key != book.key(prior.scope) || d.total != book.bytes ||
+        prior.find(book.edition.item).is_some() { return }
+    if prior.partial(book.edition.item) is .Some(n) {
+        if prior.partials[n].count != d.part || prior.partials[n].book.key(prior.scope) != d.key { return }
+    } else if d.part > 0 { return }
+    let data = Vec.filled<u8>(128, 0)
+    let bytes = HTTPS.hold_track(d.handle, mut data)
+    if bytes == 0 { return }
+    let end: u64 = 64
+    while end < data.len() && data[end] != 0 { end += 1 }
+    let .Ok(leaf) = try data[64..end].to_str() else { return }
+    let .Ok(checksum) = try data[0..64].to_str() else { return }
+    let _ = s.save_prefix(book, d.part, prior.seen, .Some(TrackTail { leaf, bytes, checksum }))
+}
+
+fn State.discard_tail(mut s: State) needs { std.sys.Fs } {
+    let next = s.kept.index.clone()
+    for i in 0..next.partials.len() {
+        if next.partials[i].book.key(next.scope) != s.download.key || next.partials[i].tail.is_none() { continue }
+        if !s.kept.unchanged() { return }
+        if next.partials[i].count == 0 { let _ = next.partials.try_remove(i) }
+        else { next.partials[i].tail = .None }
+        let _ = s.kept.store(move next)
+        return
+    }
 }
 
 fn State.forget_prefix(mut s: State) -> bool needs { std.sys.Fs } {
@@ -102,7 +174,7 @@ fn State.poll_prefix(mut s: State, now: i64, mut cmds: ui.Cmds<Msg>) needs { HTT
         }
         if !check {
             s.cancel_download(true)
-            s.net.originals.message = DOWNLOAD_SPACE
+            s.net.originals.message = RESUME_SPACE
             s.form_target(original_root().child("keep-$row"), mut cmds)
             return
         }

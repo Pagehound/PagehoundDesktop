@@ -6,6 +6,10 @@ extern service HTTPS {
     fn save_as(name: [u8], mut out: [u8]) -> i32 = "ph_save_as"
     fn keep(url: [u8], token: [u8], hash: [u8], path: [u8], length: u64) -> u64 = "ph_keep"
     fn keep_track(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64) -> u64 = "ph_keep_track"
+    fn resume_track(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64,
+        prior: [u8], checkpoint: [u8], skip: u64) -> u64 = "ph_resume_track"
+    fn resumable(handle: u64) -> i32 = "ph_resumable"
+    fn hold_track(handle: u64, mut out: [u8]) -> u64 = "ph_hold_track"
     fn verify_track(path: [u8], hash: [u8], length: u64) -> u64 = "ph_verify_track"
     fn checked_file(id: u64) -> u64 = "ph_checked_file"
     fn save_timing(path: [u8], data: [u8]) -> i32 = "ph_save_timing"

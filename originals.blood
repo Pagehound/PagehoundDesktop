@@ -149,9 +149,10 @@ fn original_button(row: u64) -> ui.Id { original_root().child("file-$row") }
 
 const FILE_PAGE: u64 = 20
 
-fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
     if s.net.conversion.page != .Closed || s.net.curation.page != .Closed || s.net.transfer.stage != .Closed ||
         s.preview.is_some() || !(s.edit is .None) { return }
+    if s.download_refused() { return }
     let q = s.net.originals
     if q.files.is_empty() {
         if event is .Open && s.net.check_media.is_empty() {
@@ -162,8 +163,23 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
     }
     if s.download.handle != 0 {
         if event is .Pause && s.download.can_pause() {
+            let row = q.selected
+            let result = HTTPS.status(s.download.handle)
+            if !s.download.checking && (result == 200 || (result == 0 && HTTPS.export_progress(s.download.handle) == 100)) {
+                // The last bytes arrived just before Pause. Finish this track
+                // and stop before scheduling another one.
+                s.download.pause_after = true
+                s.poll_export(mut cmds)
+                return
+            }
+            let before = s.kept.checksum.clone()
+            let saving = HTTPS.resumable(s.download.handle) != 0
             s.cancel_download(true)
-            s.form_target(original_root().child("keep-${q.selected}"), mut cmds)
+            if (saving && s.kept.checksum == before) || result == 410 || result == -4 || result == -7 ||
+                result == 412 || result == 416 {
+                s.net.originals.message = "Couldn’t save the last part. Try downloading again."
+                s.form_target(original_button(row), mut cmds)
+            } else { s.form_target(original_root().child("keep-${row}"), mut cmds) }
         } else if event is .Back && s.download.original {
             let target = if s.download.timing.is_some() { original_root().child(timing_label(false)) } else { original_button(q.selected) }
             if s.download.keeping && s.kept.index.automatic_on() {
@@ -189,7 +205,7 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
     if event is .Timing { remove, stamp } { s.timing_event(remove, stamp, mut cmds); return }
     if event is .Keep { row, remove } && row >= q.start && row < q.start + FILE_PAGE {
         s.keep_event(row, remove, wall_ms())
-        let target = if s.download.checking { pause_button() }
+        let target = if s.download.can_pause() { pause_button() }
             else if s.download.handle != 0 { original_root().child("Cancel") }
             else if s.net.originals.removing.is_some() { original_root().child("confirm").child("Cancel") }
             else { original_button(row) }

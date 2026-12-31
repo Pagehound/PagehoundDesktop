@@ -254,6 +254,8 @@ fn State.auto_failure(mut s: State, code: i32, now: i64) -> bool needs { HTTPS, 
         }
         // No item reply means no new evidence about access. Keep the
         // existing lease for other books, without renewing or extending it.
+    } else if code == -8 {
+        s.kept.queue.pause(DOWNLOAD_SPACE, .Space)
     } else {
         s.kept.queue.pause("Downloads paused. Refresh the library to try again.")
     }

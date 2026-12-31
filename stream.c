@@ -81,6 +81,17 @@ API void ph_digest_update(void *handle, const uint8_t *bytes, size_t n) {
     }
 }
 
+// The track context contains only complete 512 KiB block hashes. A
+// checkpoint deliberately excludes bytes in the unfinished block.
+API int ph_digest_checkpoint(void *handle, uint8_t out[64]) {
+    TrackDigest *d = handle;
+    struct AVSHA *snapshot = av_memdup(d->track, av_sha_size);
+    if (!snapshot) return 0;
+    digest_hex(snapshot, out);
+    av_free(snapshot);
+    return 1;
+}
+
 API int ph_digest_finish(void *handle, const char *expected) {
     TrackDigest *d = handle;
     uint8_t hex[64];

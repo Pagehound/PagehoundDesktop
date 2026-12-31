@@ -17,7 +17,7 @@
 #include "save_file.h"
 
 // Negative statuses are local. Only a transient media failure may be retried.
-enum { TRANSFER_RETRY = -3, RANGE_INVALID = -4 };
+enum { TRANSFER_RETRY = -3, RANGE_INVALID = -4, BAD_PREFIX = -7, SAVE_IO = -8, PREFIX_IO = -9 };
 
 typedef struct {
     SDL_atomic_t refs, cancelled, status, rejection;
@@ -31,7 +31,7 @@ typedef struct {
     uint64_t file, offset;
     char range[80], expected[96], tag[68];
     char multipart[112], revision[544];
-    int span_ok, tag_ok, verify_audio;
+    int span_ok, tag_ok, verify_audio, save_status_ok;
     uint64_t start, timeout_ms, server_ms;
 } Transfer;
 
@@ -70,6 +70,7 @@ static int expired(Transfer *r) {
 static int append(Transfer *r, const void *bytes, size_t n) {
     if (expired(r) || n > r->limit - r->length) return 0;
     if (r->save) {
+        if (!r->save_status_ok || (*r->range && (r->span_ok != 1 || r->tag_ok != 1))) return 0;
         if (!save_bytes(r->save, bytes, n, r->length)) return 0;
         r->length += n;
         return 1;
@@ -209,7 +210,8 @@ static int fetch(Transfer *r) {
         r->error_complete = !known || r->length == expected;
         goto end;
     }
-    if (code == 200 && r->save) {
+    if (r->save && code == (*r->range ? 206 : 200)) {
+        if (*r->range) status = RANGE_INVALID;
         SaveFile *s = r->save;
         char count[32];
         WCHAR header[32];
@@ -221,9 +223,10 @@ static int fetch(Transfer *r) {
         s->length_ok = save_length(s,count,strlen(count));
         s->tag_ok = unique_header(req,WINHTTP_QUERY_ETAG,s->tag);
         s->type_ok = unique_header(req,WINHTTP_QUERY_CONTENT_TYPE,s->mime);
-        if (!save_headers(s) || !absent_header(req, WINHTTP_QUERY_CONTENT_RANGE) ||
+        if (!save_headers(s) || (!*r->range && !absent_header(req, WINHTTP_QUERY_CONTENT_RANGE)) ||
             !absent_header(req, WINHTTP_QUERY_CONTENT_ENCODING) ||
             !absent_header(req, WINHTTP_QUERY_TRANSFER_ENCODING)) goto end;
+        r->save_status_ok = 1;
     }
     if (code == 200 && r->method == 1) {
         SYSTEMTIME date;
@@ -281,6 +284,7 @@ static size_t response_header(char *line, size_t size, size_t n, void *ctx) {
         r->server_ms = 0;
         if (r->save) r->save->length_ok = r->save->tag_ok = r->save->type_ok = 0;
         const char *p = memchr(line, ' ', m);
+        r->save_status_ok = p && line + m - p >= 4 && !memcmp(p+1, *r->range ? "206" : "200", 3);
         int code = 0;
         if (p && line + m - p >= 4 && (p[1] == '4' || p[1] == '5') &&
             p[2] >= '0' && p[2] <= '9' && p[3] >= '0' && p[3] <= '9') {
@@ -300,7 +304,7 @@ static size_t response_header(char *line, size_t size, size_t n, void *ctx) {
     while (i < m && (line[i] == ' ' || line[i] == '\t')) ++i;
     if (r->save) {
         SaveFile *s = r->save;
-        if ((key == 13 && !SDL_strncasecmp(line,"Content-Range",key)) ||
+        if ((!*r->range && key == 13 && !SDL_strncasecmp(line,"Content-Range",key)) ||
             (key == 16 && !SDL_strncasecmp(line,"Content-Encoding",key)) ||
             (key == 17 && !SDL_strncasecmp(line,"Transfer-Encoding",key))) return 0;
         if (key == 12 && !SDL_strncasecmp(line,"Content-Type",key))
@@ -387,7 +391,7 @@ static int fetch(Transfer *r) {
         status = http;
         r->error_complete = result == CURLE_OK && collect_error(r, (int)http) &&
                             SDL_AtomicGet(&r->rejection) == http && r->length <= ERROR_CAP;
-    } else if (http == 200 && r->save && r->save->offline && save_headers(r->save) &&
+    } else if (http == (*r->range ? 206 : 200) && r->save && r->save->offline && save_headers(r->save) &&
                (result == CURLE_PARTIAL_FILE || result == CURLE_RECV_ERROR ||
                 result == CURLE_HTTP2 || result == CURLE_HTTP2_STREAM)) {
         status = TRANSFER_RETRY;
@@ -413,21 +417,60 @@ end:
 }
 #endif
 
+// Hash the retained bytes again before sending the range request. Never
+// append in place. The indexed file remains usable if this attempt stops.
+static int seed_track(Transfer *r) {
+    SaveFile *s = r->save;
+    if (!s || !s->skip) return 0;
+    uint8_t *block = malloc(TRACK_BLOCK);
+    int error = block ? 0 : -1;
+    while (!error && r->length < s->skip) {
+        if (expired(r)) { error = -1; break; }
+        if (!read_piece(s->source, r->length, (char *)block, TRACK_BLOCK)) { error = PREFIX_IO; break; }
+        if (SDL_LockMutex(s->writer)) { error = -1; break; }
+        if (!save_write(s, block, TRACK_BLOCK, r->length)) error = SAVE_IO;
+        SDL_UnlockMutex(s->writer);
+        if (!error) r->length += TRACK_BLOCK;
+    }
+    free(block);
+    ph_close_file(s->source);
+    s->source = 0;
+    uint8_t actual[64];
+    if (!error && !ph_digest_checkpoint(s->digest, actual)) return -1;
+    if (!error && memcmp(actual, s->checkpoint, 64)) error = BAD_PREFIX;
+    return error;
+}
+
+// A stalled initial GET and a stalled range keep the same restart policy.
+// This can run on either side of the UI poll, so only read atomic progress.
+static int timeout_result(Transfer *r) {
+    return *r->range || (r->save && SDL_AtomicGet(&r->save->resumable)) ? TRANSFER_RETRY : -1;
+}
+
 static int SDLCALL request_worker(void *ctx) {
     Transfer *r = ctx;
     int ready = !expired(r);
     int changed = ready && r->file && !read_piece(r->file, r->offset, r->body, r->body_size);
-    int status = changed ? -2 : ready && !expired(r) ? fetch(r) : -1;
+    int status = changed ? -2 : ready ? seed_track(r) : -1;
+    if (!status) status = expired(r) ? -1 : fetch(r);
     if (*r->range) {
         if (status == 206 && r->span_ok == 1 && r->tag_ok == 1 && r->length == r->limit) status = 200;
+        else if (status == 206 && r->save && save_headers(r->save) &&
+                 r->span_ok == 1 && r->tag_ok == 1 && r->length < r->limit) status = TRANSFER_RETRY;
         else if (status >= 200 && status < 300) status = RANGE_INVALID;
     }
     // A short read with valid headers can mean the login expired mid-track.
     // Never retry a local write, ETag, content type or verification failure.
     if (r->save && r->save->offline && status == 200 && save_headers(r->save) &&
         r->length < r->save->length) status = TRANSFER_RETRY;
-    if (r->save && status == 200 && (expired(r) || !save_headers(r->save) ||
-        r->length != r->save->length || !save_flush(r->save))) status = -1;
+    if (r->save && status == 200) {
+        if (expired(r) || !save_headers(r->save) || r->length != r->save->length) status = -1;
+        else if (!save_flush(r->save)) status = r->save->skip ? BAD_PREFIX : -1;
+    }
+    // Both transports translate a rejected body callback into a transfer
+    // error. A local write or flush failure says nothing about the prefix.
+    if (status == -1 && r->save && expired(r)) status = timeout_result(r);
+    if (r->save && r->save->io_error && status < 0) status = SAVE_IO;
     SDL_AtomicSet(&r->status, status);
     release(r);
     return 0;
@@ -507,6 +550,12 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
 #endif
     Transfer *r = calloc(1, sizeof *r);
     if (!r) return 0;
+    if (save && save->skip) {
+        start = save->skip;
+        total = save->expected;
+        limit = total - start;
+        digest = save->tag + 1;
+    }
     if (digest) {
         snprintf(r->range, sizeof r->range, "%llu-%llu", (unsigned long long)start, (unsigned long long)(start+limit-1));
         snprintf(r->expected, sizeof r->expected, "bytes %s/%llu", r->range, (unsigned long long)total);
@@ -516,7 +565,7 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
     r->want_error = want_error;
     r->timeout_ms = timeout_ms;
     r->save = save;
-    r->limit = (size_t)(save ? SAVE_MAX : limit);
+    r->limit = (size_t)(save ? (save->skip ? save->expected : SAVE_MAX) : limit);
     r->url = copy_string("", url, nu);
     r->body_size = nb;
     if (file) {
@@ -576,9 +625,10 @@ uint64_t ph_range(const char *url, size_t nu, const char *token, size_t nt, cons
 int32_t ph_status(uint64_t id) {
     Transfer *r = (Transfer *)(uintptr_t)id;
     int status = SDL_AtomicGet(&r->status);
-    if (status || !expired(r)) return status;
     int rejection = SDL_AtomicGet(&r->rejection);
-    return rejection ? rejection : (*r->range ? TRANSFER_RETRY : -1);
+    if (r->save && (rejection == 403 || rejection == 410 || rejection == 426)) return rejection;
+    if (status || !expired(r)) return status;
+    return rejection ? rejection : timeout_result(r);
 }
 
 uint64_t ph_error(uint64_t id, unsigned char *out, size_t capacity) {
@@ -613,9 +663,32 @@ void ph_drop(uint64_t id) {
     release(r);
 }
 
+int32_t ph_resumable(uint64_t id) {
+    Transfer *r = (Transfer *)(uintptr_t)id;
+    return r && r->save && SDL_AtomicGet(&r->save->resumable);
+}
+
+uint64_t ph_hold_track(uint64_t id, uint8_t *out, size_t capacity) {
+    Transfer *r = (Transfer *)(uintptr_t)id;
+    SaveFile *s = r ? r->save : NULL;
+    if (!s || !s->writer || capacity < 128 || SDL_LockMutex(s->writer)) return 0;
+    SDL_AtomicSet(&r->cancelled, 1);
+    int status = SDL_AtomicGet(&r->status);
+    uint64_t bytes = !SDL_AtomicGet(&r->rejection) && (!status || status == TRANSFER_RETRY)
+        ? save_hold(s, out) : 0;
+    SDL_UnlockMutex(s->writer);
+    return bytes;
+}
+
+typedef struct {
+    const char *path, *checkpoint;
+    size_t length;
+    uint64_t bytes;
+} TrackPrefix;
+
 static uint64_t export_file(const char *url, size_t nu, const char *token, size_t nt,
                    const char *job, size_t nj, const char *path, size_t np,
-                   const char *mime, size_t nm, uint64_t expected, int offline) {
+                   const char *mime, size_t nm, uint64_t expected, int offline, const TrackPrefix *prefix) {
     if (!nt || !nj || nj>128 || !np || memchr(path,0,np) || memchr(job,0,nj)) return 0;
     SaveFile *s = calloc(1,sizeof *s);
     if (!s) return 0;
@@ -631,15 +704,28 @@ static uint64_t export_file(const char *url, size_t nu, const char *token, size_
     }
     s->expected = expected;
     s->offline = offline;
+    if (offline && nm >= 7 && !memcmp(mime,"audio/",6)) {
+        s->writer = SDL_CreateMutex();
+        if (!s->writer) { save_release(s); return 0; }
+    }
     int opened = save_open(s,path,np);
     if (opened == 1 && !save_room(s,expected)) opened = 0;
+    if (opened == 1 && prefix) {
+        int invalid;
+        s->source = open_selection(prefix->path, prefix->length, &invalid);
+        s->length = expected;
+        s->skip = prefix->bytes;
+        memcpy(s->checkpoint, prefix->checkpoint, 64);
+        if (!s->source) opened = invalid ? BAD_PREFIX : PREFIX_IO;
+        else if (((SelectedFile *)(uintptr_t)s->source)->size != s->skip) opened = BAD_PREFIX;
+    }
     if (opened != 1) {
         save_release(s);
         if (opened == 0) return 0;
         Transfer *failed = calloc(1,sizeof *failed);
         if (!failed) return 0;
         SDL_AtomicSet(&failed->refs,1);
-        SDL_AtomicSet(&failed->status,opened == -2 ? -6 : -5);
+        SDL_AtomicSet(&failed->status,opened == -2 ? -6 : opened == -1 ? -5 : opened);
         return (uintptr_t)failed;
     }
     memcpy(s->mime, mime, nm);
@@ -653,14 +739,14 @@ static uint64_t export_file(const char *url, size_t nu, const char *token, size_
 uint64_t ph_export(const char *url, size_t nu, const char *token, size_t nt,
                    const char *job, size_t nj, const char *path, size_t np, int32_t zip) {
     const char *mime = zip ? "application/zip" : "audio/mp4";
-    return export_file(url,nu,token,nt,job,nj,path,np,mime,strlen(mime),0,0);
+    return export_file(url,nu,token,nt,job,nj,path,np,mime,strlen(mime),0,0,NULL);
 }
 
 uint64_t ph_original(const char *url, size_t nu, const char *token, size_t nt,
                      const char *hash, size_t nh, const char *path, size_t np,
                      const char *mime, size_t nm, uint64_t length) {
     if (!length || length > SAVE_MAX || nh != 64) return 0;
-    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,0);
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,0,NULL);
 }
 
 #define KEPT_MAX (128ULL << 20)
@@ -669,16 +755,28 @@ uint64_t ph_keep(const char *url, size_t nu, const char *token, size_t nt,
                  const char *hash, size_t nh, const char *path, size_t np, uint64_t length) {
     const char *mime = "application/epub+zip";
     if (!length || length > KEPT_MAX || nh != 64) return 0;
-    return export_file(url,nu,token,nt,hash,nh,path,np,mime,strlen(mime),length,1);
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,strlen(mime),length,1,NULL);
 }
 
 #define AUDIO_MAX (4ULL << 30)
+
+uint64_t ph_resume_track(const char *url, size_t nu, const char *token, size_t nt,
+                         const char *hash, size_t nh, const char *path, size_t np,
+                         const char *mime, size_t nm, uint64_t length,
+                         const char *prior, size_t nprior, const char *checkpoint, size_t nc, uint64_t skip) {
+    if (!skip || skip >= length || skip % TRACK_BLOCK || length > AUDIO_MAX ||
+        nh != 64 || nc != 64 || nm < 7 || memcmp(mime, "audio/", 6)) return 0;
+    for (size_t i = 0; i < nh; ++i)
+        if (!strchr("0123456789abcdef", hash[i])) return 0;
+    TrackPrefix prefix = {prior, checkpoint, nprior, skip};
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,1,&prefix);
+}
 
 uint64_t ph_keep_track(const char *url, size_t nu, const char *token, size_t nt,
                        const char *hash, size_t nh, const char *path, size_t np,
                        const char *mime, size_t nm, uint64_t length) {
     if (!length || length > AUDIO_MAX || nh != 64 || nm < 7 || memcmp(mime, "audio/", 6)) return 0;
-    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,1);
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,1,NULL);
 }
 
 // Parse the verified EPUB bytes directly. For audio retain only the verified

@@ -102,6 +102,10 @@ fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, st
     }
     for p in old.partials {
         if !item.is_empty() && p.book.edition.item != item { continue }
+        if p.tail is .Some(t) && p.size() > 0 {
+            let path = "${s.kept.root}/${t.leaf}"
+            if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { failed = true }
+        }
         for i in 0..p.count {
             let path = "${s.kept.root}/${p.book.part_key(old.scope, i)}"
             if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { failed = true }

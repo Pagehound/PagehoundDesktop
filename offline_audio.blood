@@ -74,6 +74,15 @@ fn State.keep_part(s: State, k: KeptBook, part: u64) -> u64 needs { HTTPS } {
     let token = std.bytes.of_str(s.net.tokens.accessToken)
     if k.sound is .Some(a) {
         let f = a.tracks[part]
+        if s.kept.index.partial(k.edition.item) is .Some(n) {
+            let p = s.kept.index.partials[n]
+            if p.count == part && p.tail is .Some(t) {
+                if !t.valid(f.bytes) || p.book.key(s.kept.index.scope) != k.key(s.kept.index.scope) { return 0 }
+                return HTTPS.resume_track(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256),
+                    path, std.bytes.of_str(f.mime), f.bytes, std.bytes.of_str("${s.kept.root}/${t.leaf}"),
+                    std.bytes.of_str(t.checksum), t.bytes)
+            }
+        }
         return HTTPS.keep_track(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256),
             path, std.bytes.of_str(f.mime), f.bytes)
     }
