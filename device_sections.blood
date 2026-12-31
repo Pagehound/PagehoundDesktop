@@ -41,15 +41,17 @@ priv fn Book.take_group(mut b: Book, move group: Book) {
 // Leave the old rows and scroll anchor intact until an exact destination
 // or a recovery screen is ready. Page turns skip verified text-free sections.
 // Bookmarks and explicit Contents selections always target the original spine.
-priv fn Book.device_destination(mut b: Book, wanted: u64, turning: bool) -> Option<u64> needs { std.sys.Fs } {
-    let .Some(f) = b.source else { return .None }
+priv fn Book.section_destination(mut b: Book, wanted: u64, turning: bool, verified: [u8]) -> Option<u64> needs { std.sys.Fs } {
     let forward = wanted > (b.current_section(.Read) ?? 0)
     let spine = wanted
-    if !f.matches() { return .None }
-    let result: Option<ReaderArchive> = try f.device_archive(false, .Some(spine))
-    let .Some(archive) = result else { return .None }
     let group = Book { title: "", author: "", ebook: "", audio: "" }
-    if !(group.load_archive(archive) ?? false) || group.sections != b.sections || !f.matches() { return .None }
+    if b.source is .Some(f) {
+        if !f.matches() { return .None }
+        let result: Option<ReaderArchive> = try f.device_archive(false, .Some(spine))
+        let .Some(archive) = result else { return .None }
+        if !(group.load_archive(archive) ?? false) || !f.matches() { return .None }
+    } else if verified.is_empty() || !(group.load_kept(verified, .Some(spine)) ?? false) { return .None }
+    if group.sections != b.sections { return .None }
     group.recall_sections(b.section_kinds())
     if turning {
         let kinds = group.section_kinds()
@@ -76,18 +78,21 @@ priv fn Book.device_destination(mut b: Book, wanted: u64, turning: bool) -> Opti
 
 fn State.open_device_section(mut s: State, target: Position) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
     let .Some(i) = s.current else { return }
-    if s.online() || !s.local.active || s.mode != .Read || i >= s.books.len() ||
-        !s.books[i].pending_section(target.spine) { return }
+    if !s.online() && s.local.active && s.change_group(i, target) { s.device_checkpoint(true) }
+}
+
+fn State.change_group(mut s: State, i: u64, target: Position) -> bool needs { std.sys.Fs } {
+    if s.mode != .Read || i >= s.books.len() || !s.books[i].pending_section(target.spine) { return false }
     s.books[i].next_group = .None
     let previous = s.books[i].device_position()
     let started = s.books[i].past_start()
     let turning = s.panel == .None && s.books[i].blocked_section.is_none()
-    let .Some(spine) = s.books[i].device_destination(target.spine, turning) else {
+    let .Some(spine) = s.books[i].section_destination(target.spine, turning, s.kept.archive) else {
         s.books[i].section_error = true
-        return
+        return false
     }
     s.books[i].section_error = false
-    if spine == s.books[i].sections { return }
+    if spine == s.books[i].sections { return false }
     s.flow = ReadingFlow {}
     s.books[i].text_waiting = false
     s.whole_book = false
@@ -110,5 +115,5 @@ fn State.open_device_section(mut s: State, target: Position) needs { std.sys.Fs,
         s.books[i].started = started
     }
     s.align_reader()
-    s.device_checkpoint(true)
+    true
 }

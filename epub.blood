@@ -83,9 +83,9 @@ struct DecodedSection {
 
 // Only text and known typeface IDs enter the reader. No filesystem extraction, external
 // resources, scripts, styles or document-supplied actions.
-fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
+fn Book.load_epub(mut b: Book, raw: [u8], focus: Option<u64> = .None) -> bool fails { zip.Error, xml.Error } {
     let data = zip.Archive.from_bytes_with(raw, epub_directory_limits())?
-    b.load_archive(ReaderArchive { data })?
+    b.load_archive(ReaderArchive { data, focus })?
 }
 
 fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Error, xml.Error } {
@@ -223,6 +223,16 @@ priv fn Book.decode_group(mut b: Book, source: ReaderArchive, single: bool, mut 
     true
 }
 
+// A comparison must show the exact offline paragraph, even if the latest
+// server place points to a different chapter.
+fn State.epub_focus(s: State) -> Option<u64> {
+    let .Some(i) = s.current else { return .None }
+    if s.net.decisions.comparison is .Some(p) && p.request.item == s.books[i].ebook {
+        return .Some(p.request.spine)
+    }
+    .None
+}
+
 fn State.open_epub(mut s: State, code: i32, bytes: [u8]) {
     let .Some(i) = s.current else { return }
     let .Some(track) = s.epub_track() else { return }
@@ -234,7 +244,8 @@ fn State.open_epub(mut s: State, code: i32, bytes: [u8]) {
         s.net.read_error = "Couldn’t verify this edition. Refresh the library and try again."
         return
     }
-    let ok = s.books[i].load_epub(bytes) ?? false
+    let focus = s.epub_focus()
+    let ok = s.books[i].load_epub(bytes, focus) ?? false
     s.finish_epub(i, ok)
 }
 

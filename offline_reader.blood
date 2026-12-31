@@ -14,6 +14,8 @@ fn State.close_download(mut s: State) needs { HTTPS, Media } {
     HTTPS.drop(s.kept.verification)
     s.kept.verification = 0
     s.kept.track_key = ""
+    s.kept.archive = []
+    s.kept.archive_key = ""
     if s.kept.opening != 0 { HTTPS.drop(s.kept.opening); s.kept.opening = 0 }
     if s.kept.opening_map != 0 { HTTPS.drop(std.mem.replace(mut s.kept.opening_map, 0)) }
     s.along = ReadingFlow {}
@@ -98,30 +100,43 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
     s.kept.selection = row
     s.kept.opening = s.kept.read_text_copy(row)
     if s.kept.opening == 0 { s.kept.message = "This copy is missing. Reconnect to download it again." }
-    else { s.form_target(root.child("Cancel"), mut cmds) }
+    else {
+        s.kept.archive_key = b.key(s.kept.index.scope)
+        s.form_target(root.child("Cancel"), mut cmds)
+    }
 }
 
-fn Book.load_kept(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
-    if raw.len() <= EPUB_WHOLE { return b.load_epub(raw)? }
+fn Book.load_kept(mut b: Book, raw: [u8], focus: Option<u64> = .None) -> bool fails { zip.Error, xml.Error } {
+    if raw.len() <= EPUB_WHOLE { return b.load_epub(raw, focus)? }
     if raw.len() > EPUB_MAX { return false }
     let r = RangeBook.new(raw.len(), "", "")
+    r.focus = focus
     loop {
         let end = std.num.min(r.next + EPUB_WINDOW, raw.len())
         if r.accept(raw[r.next..end].to_vec())? is .Some(archive) { return b.load_archive(archive)? }
     }
 }
 
-fn State.open_verified(mut s: State, raw: [u8]) -> bool {
+fn State.open_verified(mut s: State, move raw: Vec<u8>) -> bool {
     let item = s.kept.index.books[s.kept.selection]
     let ed = Edition { id: item.edition.item.clone(), kind: "epub", generation: item.edition.generation.clone(),
         title: item.title.clone(), author: item.author.clone(), pair: .None }
     let b = Book { title: item.title.clone(), author: item.author.clone(), ebook: ed.id.clone(), audio: "", editions: [move ed] }
-    if !(b.load_kept(raw) ?? false) || b.positions.is_empty() { return false }
+    let focus = if item.position is .Some(p) { p.spine } else { 0u64 }
+    if item.key(s.kept.index.scope) != s.kept.archive_key || !(b.load_kept(raw, .Some(focus)) ?? false) { return false }
+    let partial = !b.deferred.is_empty()
     if item.position is .Some(p) {
         let place = Place { spine: .Some(p.spine), paragraph: p.paragraph }
-        if !b.unreadable.contains(p.spine) && find_position(b.positions, place, b.sections) is .Some(row) { b.select_row(row) }
-        else { b.blocked_section = .Some(if b.unreadable.contains(p.spine) { p.spine } else { b.sections }); b.unlocated = true }
+        let fallback = if partial { 0u64 } else { b.sections }
+        if !b.unreadable.contains(p.spine) && find_position(b.positions, place, fallback) is .Some(row) { b.select_row(row) }
+        else {
+            b.blocked_section = .Some(if p.spine < b.sections && (partial || b.unreadable.contains(p.spine)) { p.spine } else { b.sections })
+            b.unlocated = true
+        }
     }
+    // Reuse these exact bytes on turns, even if the disk copy is replaced.
+    if partial { s.kept.archive = move raw }
+    else { s.kept.archive_key = "" }
     s.kept.last_place = b.device_position()
     s.books = [move b]
     s.current = .Some(0)
@@ -146,7 +161,7 @@ fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
         HTTPS.drop(map)
         if ok { cmds.focus(s.reading_play_target()) }
         else {
-            s.kept.message = "Can’t verify Read Along. Reconnect to check the downloads."
+            s.kept.message = "Read Along is unavailable for this copy. Try Read or Listen."
             s.form_target(s.kept.shelf_button(s.kept.selection, true), mut cmds)
         }
         return
@@ -157,8 +172,9 @@ fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
         let raw = Vec.filled<u8>(n, 0)
         HTTPS.copy(handle, mut raw)
         HTTPS.drop(handle)
-        if s.open_verified(raw) { cmds.focus(reading_body().child("sections").child("controls")); return }
+        if s.open_verified(move raw) { cmds.focus(reading_body().child("sections").child("controls")); return }
     } else { HTTPS.drop(handle) }
+    s.kept.archive_key = ""
     s.kept.message = "Can’t read this copy. Reconnect to remove it and download it again."
     s.form_target(s.kept.shelf_button(s.kept.selection), mut cmds)
 }
@@ -181,9 +197,26 @@ fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs, HTTPS, Media } {
     } else { s.kept.message = "Couldn’t save your offline place. Check free space." }
 }
 
+fn State.turn_download(mut s: State, spine: u64) needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    if s.mode != .Read || s.current != .Some(0) || s.books.len() != 1 || s.kept.archive.is_empty() ||
+        s.kept.selection >= s.kept.index.books.len() || !s.check_downloads(wall_ms()) { return }
+    let item = s.kept.index.books[s.kept.selection]
+    if item.key(s.kept.index.scope) != s.kept.archive_key || item.bytes != s.kept.archive.len() ||
+        s.books[0].ebook != item.edition.item || s.books[0].editions.len() != 1 ||
+        s.books[0].editions[0].generation != item.edition.generation { return }
+    s.save_kept(wall_ms())
+    let moved = s.change_group(0, Position { spine, paragraph: 0 })
+    // A grant can expire while a chapter is being decoded.
+    if s.check_downloads(wall_ms()) && moved { s.save_kept(wall_ms()) }
+}
+
 fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random } {
     if !s.kept.open { return false }
-    if msg is .Quit { s.save_kept(wall_ms()); cmds.quit(); return true }
+    if msg is .Quit { s.save_kept(wall_ms()); s.leave_downloads(); cmds.quit(); return true }
+    if msg is .OpenSection { spine } {
+        if s.panel == .None || (s.panel == .Reading && s.reading_tab == .Contents) { s.turn_download(spine) }
+        return true
+    }
     if s.mode == .Along && s.current.is_some() {
         if msg is .Passage { paragraph } {
             if s.panel == .Reading && paragraph < s.books[0].positions.len() {
@@ -212,7 +245,15 @@ fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool n
         }
     }
     if msg is .Poll {
-        s.poll_download(mut cmds)
+        if s.reading_index() is .Some(i) && s.books[i].next_group is .Some(n) {
+            s.books[i].next_group = .None
+            if s.flow.owns(s.books[i]) && s.preview.is_none() && !s.reader_controls { s.turn_download(n) }
+            return true
+        }
+        if s.kept.opening != 0 {
+            s.poll_download(mut cmds)
+            if !s.check_downloads(wall_ms()) { return true }
+        }
         if s.flow.dirty && std.sys.Clock.now() / 1000000 >= s.flow.moved + 450 { s.save_kept(wall_ms()) }
         return true
     }

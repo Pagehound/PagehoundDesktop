@@ -348,3 +348,59 @@ test "comparison choice, conflict and listening hold remain reachable in the nat
         }
     }
 }
+
+test "chapter window compares exact offline places after reconnecting with both archive sizes" {
+    for small in [true, false] {
+        let pad = std.text.repeat(" ", 1760000)
+        let bodies: Vec<str> = []
+        for n in 0..10 { bodies.push("<p>Chapter $n</p><p>Finish $n</p>$pad") }
+        let raw = section_archive(bodies, small)?
+        assert (raw.len() <= EPUB_WHOLE) == small
+        let s = large_copy(raw.len())
+        let ed = s.books[0].editions[0].clone()
+        ed.tracks[0].sha256 = track_digest(raw)
+        ed.generation = test_digest(ed.tracks[0].sha256)
+        ed.place = .Some(Place { revision: 3, spine: .Some(0) })
+        s.books[0].editions[0] = ed.clone()
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        s.net.origin = "https://localhost:12444"
+        s.login.marker = "fixture"
+        s.login.record = .Some(LoginRecord { user: a.userId.clone(), server: server.clone(), origin: s.net.origin.clone(),
+            tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1, install: "fixture" })
+        s.kept.checked = true
+        s.kept.reconcile = false
+        s.kept.index.scope = s.kept_scope()
+        let item = saved_edition(ed)
+        item.changed = true
+        s.kept.index.books = [move item]
+        for paragraph in [17u64, 1] {
+            s.kept.index.books[0].position = .Some(Position { spine: 8, paragraph })
+            s.net.decisions.comparing = true
+            s.offline_compared(0)
+            assert s.net.load_book && s.epub_focus() == .Some(8)
+            s.schedule()
+            assert s.net.job == .Ebook
+            if small { s.receive(200, raw.clone()) }
+            else {
+                for _ in 0..100 {
+                    let .Some(r) = s.net.ranged else { break }
+                    assert r.focus == .Some(8)
+                    let end = std.num.min(raw.len(), r.next + EPUB_WINDOW)
+                    s.receive(200, raw[r.next..end].to_vec())
+                }
+            }
+            let .Some(p) = s.net.decisions.comparison else { assert false; return }
+            assert s.panel == .Details && s.books[0].text[1] == "Finish 8" && s.net.read_error.is_empty()
+            assert s.can_use_offline(s.books[0], p) == (paragraph == 1)
+            s.review_download(.Offline, p.comparison_id())
+            if paragraph == 17 {
+                assert s.net.progress.pending.is_none()
+                s.close_comparison()
+            }
+        }
+        let .Some(save) = s.net.progress.pending else { assert false; return }
+        assert save.request.base == 3 && save.request.spine == 8 && save.request.paragraph == 1
+        assert s.books[0].text.is_empty() && s.net.decisions.comparison.is_none()
+    }
+}

@@ -564,7 +564,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if s.kept.open && !(narration || msg is .Poll || msg is .Quit || msg is .Shelf || msg is .ReadingControls ||
         msg is .OpenText || msg is .OpenFind || msg is .RefreshLook || msg is .Pick || msg is .Split ||
         msg is .ChooseTheme || msg is .ChooseStyle || msg is .FinishLook || msg is .ScrollText ||
-        msg is .Show { panel: .Reading } || msg is .Show { panel: .None } || msg is .SectionGap ||
+        msg is .Show { panel: .Reading } || msg is .Show { panel: .None } || msg is .SectionGap || msg is .OpenSection ||
         msg is .ReadAt || msg is .ReaderTab || msg is .ContentsPage || msg is .SearchBook || msg is .Find ||
         msg is .FindPage || msg is .Passage || msg is .Resize || msg is .Typography || msg is .Marker) { return }
     if s.net.art.page != .Closed && !(msg is .Art || msg is .Poll || msg is .Quit || msg is .Tick) { return }

@@ -60,6 +60,9 @@ struct Downloads {
     selection: u64 = 0
     opening: u64 = 0
     opening_map: u64 = 0
+    // Only for a verified open EPUB with unloaded chapters.
+    archive: Vec<u8> = []
+    archive_key: str = ""
     verification: u64 = 0
     track_key: str = ""
     checkpoint: u64 = 0

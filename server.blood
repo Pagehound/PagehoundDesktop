@@ -224,7 +224,9 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.load_book = false
         s.net.ranged = .None
         if s.epub_track() is .Some(file) && file.bytes > EPUB_WHOLE {
-            s.net.ranged = .Some(RangeBook.new(file.bytes, file.path, file.sha256))
+            let book = RangeBook.new(file.bytes, file.path, file.sha256)
+            book.focus = s.epub_focus()
+            s.net.ranged = .Some(move book)
         }
         s.net.job = .Ebook
     } else if s.net.handoff.preparing.is_some() {

@@ -352,7 +352,7 @@ fn reading_page(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
                 if !s.kept.open && b.show_modes() { modes(mut v, t, b, s.mode, tools) }
             }
             section_problem(mut v, b, t)
-            if along && s.kept.open && !s.kept.message.is_empty() { account_text(mut v, t, "copy-error", s.kept.message) }
+            if s.kept.open && !s.kept.message.is_empty() { account_text(mut v, t, "copy-error", s.kept.message) }
             if along && s.transport_visible() {
                 transport(mut v, b, s.player, t, width, .Along, s.can_refresh_library(), "", false, s.kept.open)
             }

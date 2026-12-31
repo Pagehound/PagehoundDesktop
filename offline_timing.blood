@@ -119,7 +119,7 @@ fn DownloadIndex.verified_pair(d: DownloadIndex, m: SavedTiming, raw: [u8], timi
     sound.followRevision = m.revision
     let b = Book { title: k.title.clone(), author: k.author.clone(), ebook: m.ebook.clone(), audio: m.audio.clone(),
         switchable: true, editions: [move text, move sound] }
-    if !(b.load_kept(raw) ?? false) || b.positions.is_empty() { return .None }
+    if !(b.load_kept(raw) ?? false) || b.positions.is_empty() || !b.deferred.is_empty() { return .None }
     if doc.id != m.map || !b.unreadable.is_empty() { return .None }
     let .Some(valid) = verified_coordinates(b, doc, table) else { return .None }
     b.timing = move valid

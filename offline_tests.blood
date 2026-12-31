@@ -716,3 +716,112 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
         }
     }
 }
+
+test "chapter window reads only the verified download and persists exact places across offline launches" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let dir = ".blood/chapters-${std.Uuid.v4()?.text()}"
+        let pad = std.text.repeat(" ", 1780000)
+        let blank = "<img/>$pad"
+        let raw = section_archive(["<p>One</p>$pad", "<p>Two</p>$pad", blank.clone(), blank,
+            "<p>Five</p>$pad", "<p>Six</p><p>Last</p>$pad", "<p>Seven</p>$pad", "<p>Broken$pad"], true)?
+        let ed = catalog_edition("kept", false, "")
+        ed.pair = .None
+        ed.tracks[0].bytes = raw.len()
+        ed.tracks[0].sha256 = track_digest(raw)
+        ed.generation = test_digest(ed.tracks[0].sha256)
+        let s = album(1)
+        s.books = works(Catalog { items: [ed.clone()] })
+        s.net.renewed_at = wall_ms()
+        s.net.origin = "https://localhost:12444"
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        let r = LoginRecord { user: a.userId.clone(), server: server.clone(), origin: s.net.origin.clone(),
+            tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1, install: "install" }
+        s.login.record = .Some(r.clone())
+        s.login.marker = "install"
+        s.kept.root = dir.clone()
+        let now = wall_ms()
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.sync_downloads(now) && s.kept.checked
+        let item = saved_edition(ed)
+        let path = "$dir/${item.key(r.download_scope())}"
+        std.sys.Fs.write(path, raw)?
+        let saved = Position { spine: 5, paragraph: 1 }
+        item.position = .Some(saved)
+        let index = s.kept.index.clone()
+        index.books.push(move item)
+        assert s.kept.store(move index)
+        let q = cold_shelf(r, dir, now)
+        read_download(mut q, mut cmds)
+        assert q.kept.archive.len() == raw.len() && q.flow.owns(q.books[0])
+        assert q.books[0].device_position() == .Some(saved) && q.books[0].text == ["Five", "Six", "Last"]
+        assert !q.books[0].supports(.Along) && !q.kept.index.books[0].changed
+        std.sys.Fs.write(path, [0u8])?
+        q.update_client(.Show { panel: .Reading }, mut cmds)
+        assert q.chapter_list.rows.len() == 8
+        for width in [320.0f32, 1050.0] {
+            let scene = ui.Scene.new<Msg>(width, 820.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(q, mut shell, ui.OutlineText {}, draw_book_window)
+            let (nodes, names) = controls(scene)
+            let found = false
+            for n in nodes {
+                let start = n.label_at.to_u64()
+                let label = names[start..start + n.label_len.to_u64()].to_str()?
+                if label != "Section 1" || n.role != ui.engine.Role.RadioButton.raw() { continue }
+                assert n.h >= 44.0 && n.x >= 0.0 && n.x + n.w <= width && (n.flags & ui.CHECKED) == 0
+                found = true
+            }
+            assert found
+            scene.close()
+        }
+        q.update_client(.OpenSection { spine: 0 }, mut cmds)
+        assert q.books[0].text == ["One", "Two"] && q.panel == .None
+        q.update_client(.ReadAt { paragraph: 1 }, mut cmds)
+        let second = Position { spine: 1, paragraph: 0 }
+        q.update_client(.OpenSection { spine: 2 }, mut cmds)
+        assert q.books[0].next_group == .Some(4) && q.kept.index.books[0].position == .Some(second)
+        q.update_client(.Poll, mut cmds)
+        assert q.books[0].text[0] == "Five" && q.kept.index.books[0].position == .Some(Position { spine: 4, paragraph: 0 })
+        q.update_client(.ReadAt { paragraph: 2 }, mut cmds)
+        q.update_client(.OpenSection { spine: 7 }, mut cmds)
+        assert q.books[0].blocked_section == .Some(7) && q.kept.index.books[0].position == .Some(saved)
+        q.update_client(.OpenSection { spine: 1 }, mut cmds)
+        assert q.kept.index.books[0].position == .Some(second) && q.kept.index.books[0].changed
+        q.update_client(.Shelf, mut cmds)
+        assert q.kept.archive.is_empty() && q.kept.archive_key.is_empty() && q.books.is_empty()
+        assert !q.net.progress.dirty && q.net.request == 0
+        std.sys.Fs.write(path, raw)?
+        let resumed = cold_shelf(r, dir, wall_ms())
+        read_download(mut resumed, mut cmds)
+        assert resumed.books[0].device_position() == .Some(second)
+        resumed.update_client(.OpenSection { spine: 2 }, mut cmds)
+        assert resumed.books[0].next_group == .Some(4)
+        resumed.kept.index.issued = now - LOAN_MS
+        resumed.update_client(.Poll, mut cmds)
+        assert !resumed.kept.open && resumed.kept.archive.is_empty() && resumed.books[0].title == "Local"
+        s.kept.clear()
+        std.os.rmdir(dir)?
+    }
+}
+
+
+test "chapter window projects a large download and never guesses a saved paragraph" {
+    let pad = std.text.repeat(" ", 1760000)
+    let chapters: Vec<str> = []
+    for i in 0..10 { chapters.push("<p>Track $i</p>$pad") }
+    let data = section_archive(chapters)?
+    assert data.len() > EPUB_WHOLE
+    let k = saved_edition(catalog_edition("epub", false, ""))
+    k.bytes = data.len()
+    k.position = .Some(Position { spine: 7, paragraph: 91 })
+    let d = Downloads { open: true, archive_key: k.key(""), index: DownloadIndex { books: [move k] } }
+    let s = State { books: [], kept: move d }
+    assert s.open_verified(move data) && s.books[0].text == ["Track 6", "Track 7"]
+    assert s.books[0].blocked_section == .Some(7) && s.books[0].device_position().is_none()
+    assert !s.kept.index.books[0].changed && s.kept.last_place.is_none()
+    let next = Book { title: "", author: "", ebook: "", audio: "" }
+    assert !(next.load_kept(s.kept.archive) ?? false)
+    assert next.load_kept(s.kept.archive, .Some(9))?
+    assert next.text == ["Track 8", "Track 9"] && next.has_ending()
+}
