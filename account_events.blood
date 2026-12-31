@@ -747,9 +747,13 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     if msg is .Navigate || msg is .SeeAll || msg is .Scope || msg is .Group || msg is .Query || msg is .AddBooks || msg is .UseServer {
         s.return_point = .None
     }
+    if msg is .Typography { target, .. } && !target.is_none() {
+        if !s.shows_text_options() || s.preview.is_some() { return }
+        s.form_target(target, mut cmds)
+    }
     // The thumb and sample may move during a drag. Only an accepted
     // value can reflow the reader or be persisted on this computer.
-    if msg is .Typography { change: .Size { points, kind } } {
+    if msg is .Typography { change: .Size { points, kind }, .. } {
         s.preview_size = .None
         if kind != .End {
             if kind != .Cancel && s.shows_text_options() {

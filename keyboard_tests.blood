@@ -276,6 +276,7 @@ test "typeface resize reveals the same choice and a matching heading appears onc
         scene.input_with(mut s, .Focus { id: faces.child("Source Serif") }, draw_book_window, test_reader_event)
         form_key(mut s, mut scene, mut shell, .Left)
         expect_in_view(scene, root, last)
+        assert s.options.face == .Publisher
         scene.input_with(mut s, .Resize { width: 320.0, height: 400.0 }, draw_book_window, test_reader_event)
         settle_form(mut s, mut scene, mut shell)
         expect_in_view(scene, root, last)
@@ -307,5 +308,72 @@ test "switching Find scope updates the field name and results without losing the
         assert s.whole_book && s.query == "train" && s.hits == [0u64, 1, 2, 3]
         expect_field_name(scene, root.child("find"), "Find in this book")
         scene.close()
+    }
+}
+
+test "Text arrows adjust the highlighted choice across layouts without moving the book" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for along in [false, true] {
+            let s = if along { along_sample() } else { reader_sample(12, 3) }
+            offline_input(mut s)
+            let temp = std.r#test.TempDir.with_prefix("pagehound-type")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            s.login.home = temp.join("reader-")?
+            if along {
+                s.browse_along(6)
+                s.player.playing = true
+                s.stream.checkpoint = s.books[0].frame
+            }
+            let frame = s.books[0].frame
+            s.panel = .Reading
+            s.reading_tab = .Text
+            let scene = ui.Scene.new<Msg>(320.0, 340.0)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            let root = s.reading_panel(0)
+            let faces = root.child("face").child("choices")
+            let first = faces.child("Source Serif")
+            for _ in 0..18 {
+                form_key(mut s, mut scene, mut shell, .Tab)
+                if scene.focused() == first { break }
+            }
+            expect_in_view(scene, root, first)
+            form_key(mut s, mut scene, mut shell, .Up)
+            expect_in_view(scene, root, faces.child("Book’s own"))
+            assert s.options.face == .Publisher
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, root, first)
+            assert s.options.face == .Source
+            scene.input_with(mut s, .Resize { width: 420.0, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, root, faces.child("System sans"))
+            assert s.options.face == .System
+            form_key(mut s, mut scene, mut shell, .Right)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            let layout = root.child("layout")
+            let spacing = layout.child("spacing").child("choice")
+            expect_in_view(scene, root, spacing.child("Normal"))
+            form_key(mut s, mut scene, mut shell, .Left)
+            expect_in_view(scene, root, spacing.child("Wide"))
+            assert s.options.wide && s.options.measure == .Standard
+            form_key(mut s, mut scene, mut shell, .Tab)
+            let measure = layout.child("measure").child("choice")
+            expect_in_view(scene, root, measure.child("Standard"))
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, root, measure.child("Narrow"))
+            assert s.options.measure == .Narrow
+            scene.input_with(mut s, .Resize { width: 1080.0, height: 400.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, root, measure.child("Wide"))
+            let saved = Reading {}
+            saved.restore(s.login.home)
+            assert saved.wide && saved.measure == .Wide && saved.face == .Publisher && !s.type_unsaved
+            assert s.net.progress.pending.is_none() && s.books[0].frame == frame
+            if along { assert s.player.playing && s.books[0].detached == .Some(6) }
+            else { assert s.books[0].unmapped_paragraph == 3 }
+            scene.close()
+        }
     }
 }

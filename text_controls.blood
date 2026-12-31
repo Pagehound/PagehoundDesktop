@@ -6,7 +6,29 @@ fn State.shows_text_options(s: State) -> bool {
     s.reading_tab == .Text || s.books[i].positions.is_empty()
 }
 
-priv fn text_chip(mut v: ui.View<Msg>, t: Palette, label: str, change: TextChoice, selected: bool, face: u8 = ui.FACE_SEMIBOLD) {
+struct TextOption {
+    label: str
+    change: TextChoice
+    selected: bool
+    face: u8 = ui.FACE_SEMIBOLD
+}
+
+// Move focus and select together. Use the same choice as a click so the
+// reader reflows once, including when the publisher font notice changes.
+priv fn text_choices(mut v: ui.View<Msg>, t: Palette, choices: Vec<TextOption>, cols: u64 = 1) {
+    let root = v.scope_id()
+    for i in 0..choices.len() {
+        let option = choices[i]
+        text_chip(mut v, t, option.label, option.change, option.selected, option.face)
+        for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+            let j = option_next(key, i, choices.len(), if cols == choices.len() { 1 } else { cols })
+            let next = choices[j]
+            v.on_key(key, ui.Mods {}, .Typography { change: next.change, target: root.child(next.label) })
+        }
+    }
+}
+
+priv fn text_chip(mut v: ui.View<Msg>, t: Palette, label: str, change: TextChoice, selected: bool, face: u8) {
     let color = if selected { t.ink } else { t.tint(0.78) }
     let bg = if selected { t.raised() } else { ui.Color.clear() }
     let font = ui.Font { face, explicit_face: true, size_pt: if face == ui.FACE_SEMIBOLD { 14.0 } else { 16.0 }, align: .Center }
@@ -102,20 +124,14 @@ fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         v.text("label", "Typeface", caption)
         let faces = [ReaderFace.Source, .Literata, .Atkinson, .System, .Publisher]
         let cols = if width >= 530.0 { 5u64 } else if width >= 368.0 { 3u64 } else { 2u64 }
-        let ids: Vec<ui.Id> = []
         let tracks: Vec<ui.GridTrack> = []
         for _ in 0..cols { tracks.push(.Fr { n: 1.0 }) }
-        for face in faces { ids.push(v.scope_id().child("choices").child(face.label())) }
-        let grid = strip
-        grid.w = .Fill
-        v.grid("choices", grid, tracks) { mut v =>
-            for i in 0..faces.len() {
-                let face = faces[i]
-                let id = if face == .Publisher { (b.publisher_face(row) ?? ReaderFace.Source).native() } else { face.native() }
-                text_chip(mut v, t, face.label(), .Face { face }, face == r.face, id)
-                focus_keys(mut v, ids, i, cols)
-            }
+        let choices: Vec<TextOption> = []
+        for face in faces {
+            let id = if face == .Publisher { (b.publisher_face(row) ?? ReaderFace.Source).native() } else { face.native() }
+            choices.push(TextOption { label: face.label(), change: .Face { face }, selected: face == r.face, face: id })
         }
+        v.grid("choices", strip, tracks) { mut v => text_choices(mut v, t, choices, cols) }
         if r.face == .Publisher {
             if b.publisher_face(row) is .Some(face) {
                 account_text(mut v, t, "family", "This section uses ${face.label()}.")
@@ -129,23 +145,20 @@ fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     v.col("spacing", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Line spacing", caption)
         v.row("choice", strip) { mut v =>
-            let ids: Vec<ui.Id> = [v.scope_id().child("Normal"), v.scope_id().child("Wide")]
-            text_chip(mut v, t, "Normal", .Spacing { wide: false }, !r.wide)
-            focus_keys(mut v, ids, 0)
-            text_chip(mut v, t, "Wide", .Spacing { wide: true }, r.wide)
-            focus_keys(mut v, ids, 1)
+            text_choices(mut v, t, [
+                TextOption { label: "Normal", change: .Spacing { wide: false }, selected: !r.wide },
+                TextOption { label: "Wide", change: .Spacing { wide: true }, selected: r.wide }
+            ])
         }
     }
     v.col("measure", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Page width", caption)
         v.row("choice", strip) { mut v =>
-            let ids: Vec<ui.Id> = [v.scope_id().child("Standard"), v.scope_id().child("Narrow"), v.scope_id().child("Wide")]
-            text_chip(mut v, t, "Standard", .Width { measure: .Standard }, r.measure == .Standard)
-            focus_keys(mut v, ids, 0)
-            text_chip(mut v, t, "Narrow", .Width { measure: .Narrow }, r.measure == .Narrow)
-            focus_keys(mut v, ids, 1)
-            text_chip(mut v, t, "Wide", .Width { measure: .Wide }, r.measure == .Wide)
-            focus_keys(mut v, ids, 2)
+            text_choices(mut v, t, [
+                TextOption { label: "Standard", change: .Width { measure: .Standard }, selected: r.measure == .Standard },
+                TextOption { label: "Narrow", change: .Width { measure: .Narrow }, selected: r.measure == .Narrow },
+                TextOption { label: "Wide", change: .Width { measure: .Wide }, selected: r.measure == .Wide }
+            ])
         }
     }
     v.end(move group)

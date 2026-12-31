@@ -192,7 +192,7 @@ The [collection tests](../collection_tests.blood) use the disposable upload serv
 
 ### Reading
 
-**Text** on the top bar previews the current paragraph. Read and Read Along share [text settings](../typography.blood). The defaults match Web’s Source Serif at 22 px. Choose 10–32 px, normal or wide line spacing and a standard, narrow or wide column. Changing the layout keeps the current paragraph and does not request a progress save. The paragraph marker follows the account setting.
+**Text** on the top bar previews the current paragraph. Read and Read Along share [text settings](../typography.blood). The defaults match Web’s Source Serif at 22 px. Choose 10–32 px, normal or wide line spacing and a standard, narrow or wide column. Arrow keys select a typeface, spacing or width and keep the choice in view after resizing. Changing the layout keeps the current paragraph and does not request a progress save. The paragraph marker follows the account setting.
 
 **Book’s own** checks the first paragraph and body in each section for [font family hints](../publisher_face.blood). Desktop recognizes Source Serif, Literata, Atkinson Hyperlegible and generic serif and sans families. It falls back to Source Serif when no supported family is available. It considers up to four styles before the first paragraph, with a 128 KiB limit per stylesheet and a 1 MiB budget for linked CSS in each EPUB. Chapters that share a stylesheet reuse its parsed rules. It never runs CSS or opens a font from a book.
 

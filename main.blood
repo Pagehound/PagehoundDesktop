@@ -154,7 +154,7 @@ enum Msg {
     FindPage { start: u64 }
     Passage { paragraph: u64 }
     Resize { larger: bool }
-    Typography { change: TextChoice }
+    Typography { change: TextChoice, target: ui.Id = ui.Id.none() }
     Marker
     Settings { screen: Settings }
     OpenPolicy
@@ -529,7 +529,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     if larger && s.options.size < 32 { s.options.size += 1 }
                     if !larger && s.options.size > 10 { s.options.size -= 1 }
                 }
-                .Typography { change } => s.options.apply(change)
+                .Typography { change, .. } => s.options.apply(change)
                 .Marker => s.options.marker = !s.options.marker
                 .Shelf | .BrowseCredit { .. } => {
                     if s.mini.is_none() { s.player.stop(mut s.books[i]) }
