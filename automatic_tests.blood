@@ -238,7 +238,7 @@ test "disposable HTTPS native copy respects automatic denials even when input be
             match name {
                 "autodenied" => { assert s.kept.suspend && !s.net.catalog_ready }
                 "autogone" => {
-                    assert !s.kept.checked && !s.auto_idle(now) && s.net.job != .Renew && !s.net.renew_download
+                    assert !s.kept.checked && !s.auto_idle(now) && s.net.job != .Renew && !s.net.renew_session
                     assert s.net.notice.contains("Refresh the library")
                 }
                 "autorace" | "autotimeout" => {

@@ -199,7 +199,7 @@ test "disposable HTTPS native copy pauses and resumes verified blocks inside a r
                 wait_for_reply(s.download.handle)
                 assert HTTPS.status(s.download.handle) == 401
                 s.poll_export(mut c)
-                assert s.net.renew_download && s.download.waiting
+                assert s.net.renew_session && s.download.waiting
                 s.pump(false)
                 assert s.net.job == .Renew && s.net.request != 0
                 wait_for_reply(s.net.request)

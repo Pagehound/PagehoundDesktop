@@ -309,6 +309,11 @@ fn State.media_failed(mut s: State, status: i32) needs { HTTPS, Media, std.sys.F
         if s.mini is .Some(m) {
             if !s.can_return_audio() {
                 let owner = m.clone()
+                // An outstanding check belongs to its original item. The
+                // missing flag rechecks this recording on Return instead.
+                if !s.audio_navigation() && s.net.check_media.is_empty() && s.net.originals.files.is_empty() {
+                    s.net.check_media = owner.item.clone()
+                }
                 owner.missing = true
                 s.mini = .Some(move owner)
                 s.player.failed = true

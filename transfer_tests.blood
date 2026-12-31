@@ -541,10 +541,10 @@ test "local upload selection waits for renewal and refuses a changed audience wi
         s.open_upload_picker()
         assert s.net.transfer.stage == .Picking
         s.net.job = .Activity
-        s.net.art_refusal = 403
+        s.net.deferred_denial = 403
         s.open_upload_picker()
         assert s.net.transfer.stage == .Picking
-        s.net.art_refusal = 0
+        s.net.deferred_denial = 0
         s.net.options = .Some(UploadOptions { enabled: true, usedBytes: 0, defaultPrivate: false,
             destinations: [Destination { id: "mine", name: "Private", visibility: "shared" }] })
         assert !s.net.current_destination()

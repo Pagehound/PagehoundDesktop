@@ -166,11 +166,15 @@ fn State.request_for(s: State) -> Option<Request> {
 @derive(Eq, Copy)
 enum QueueLimit { All, NoArtwork, Foreground }
 
+fn Connection.saving_place(c: Connection) -> bool {
+    c.progress.pending.is_some() && !c.progress.dirty && c.progress.problem.is_empty()
+}
+
 fn State.schedule(mut s: State, limit: QueueLimit = .All) {
     let artwork = limit == .All
     if s.net.job != .Idle || !s.online() { return }
-    if s.net.renew_download {
-        s.net.renew_download = false
+    if s.net.renew_session {
+        s.net.renew_session = false
         if s.net.can_renew() {
             s.net.job = .Renew
             s.net.retry = .NoResume
@@ -191,9 +195,10 @@ fn State.schedule(mut s: State, limit: QueueLimit = .All) {
     }
     if s.net.transfer.stage == .CancelDraft { s.net.job = .Transfer }
     else if !s.net.check_media.is_empty() { s.net.job = .CheckMedia }
-    else if s.net.progress.pending.is_some() && !s.net.progress.dirty && s.net.progress.problem.is_empty() {
+    else if s.net.saving_place() {
         s.net.job = if s.net.check_follow() { .CheckFollow } else { .SavePlace }
-    } else if s.net.edits.pending.is_some() && !s.net.edits.dirty && s.net.edits.problem.is_empty() {
+    } else if s.preview_fetch.id != 0 { return }
+    else if s.net.edits.pending.is_some() && !s.net.edits.dirty && s.net.edits.problem.is_empty() {
         s.net.job = if s.net.edits.reviewing { .RefreshEdit } else { .SaveEdit }
     } else if s.net.curation.ready {
         s.net.job = .SaveEdition
@@ -373,7 +378,7 @@ fn State.authenticated(mut s: State, data: str) {
         !valid_token(tokens.accessToken) || !valid_token(tokens.refreshToken) { s.disconnect(invalid); return }
     // A simultaneous play or account refresh has already handled a
     // download's expired token. Do not rotate the new login twice.
-    s.net.renew_download = false
+    s.net.renew_session = false
     s.net.renewed_at = s.net.usage.now
     // During sign-out the only permitted use of the rotated access token
     // is revocation. No catalog grants or upload options should be installed.
@@ -873,8 +878,36 @@ fn server_error(id: u64, status: i32) -> Option<ServerError> needs { HTTPS } {
     .Some(move error)
 }
 
+fn State.finish_request(mut s: State, status: i32) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let id = s.net.request
+    if s.cover_fetch.id != 0 { s.remember_denial(HTTPS.status(s.cover_fetch.id)) }
+    // A known protocol change takes precedence over renewing a failed save.
+    if s.preview_fetch.id != 0 && HTTPS.status(s.preview_fetch.id) == 426 {
+        s.net.deferred_denial = 426
+        s.drop_preview()
+    }
+    let incompatible = s.net.deferred_denial == 426
+    let bytes: Vec<u8> = []
+    if status == 200 {
+        if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
+        bytes = Vec.filled<u8>(HTTPS.length(id), 0)
+        HTTPS.copy(id, mut bytes)
+    }
+    let rejection = s.net.job == .Personal && s.net.managed_settings() && server_error(id, status).is_some()
+    HTTPS.drop(id)
+    s.net.request = 0
+    s.checkpoint_disconnect(status)
+    if s.net.progress.dirty { s.prepare_places() }
+    s.receive(status, move bytes, std.sys.Clock.now() / 1000000, rejection)
+    // A foreground 403 can clear the catalog during receive. The protocol
+    // change applies to the session even after that catalog is gone.
+    if incompatible && s.online() { s.net.deferred_denial = 426 }
+}
+
 fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     defer s.prune_art()
+    s.prune_preview()
+    defer s.prune_preview()
     s.net.usage.now = wall_ms()
     if s.net.progress.dirty { s.prepare_places() }
     if s.net.edits.dirty { s.prepare_edits() }
@@ -883,32 +916,21 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.curation.page == .Saving && !s.net.curation.ready { s.prepare_curation() }
     if s.net.request != 0 {
         let pick = s.net.transfer.stage == .Picking && (s.net.job == .Activity || background_read(s.net.job))
-        if !poll && !background_read(s.net.job) && !pick { return }
+        if !poll && !background_read(s.net.job) && !pick && !(s.net.preview_request() && s.preview_priority()) { return }
         let id = s.net.request
         let status = HTTPS.status(id)
         if status == 0 {
-            if !s.yield_cover() {
+            if !s.park_preview() && !s.yield_cover() {
                 s.poll_art()
                 if pick { s.open_upload_picker() }
                 return
             }
             if s.net.request != 0 { HTTPS.drop(std.mem.replace(mut s.net.request, 0)) }
         } else {
-            if s.cover_fetch.id != 0 { s.remember_denial(HTTPS.status(s.cover_fetch.id)) }
-            let bytes: Vec<u8> = []
-            if status == 200 {
-                if s.net.job == .SaveEdit { s.net.edits.server_ms = HTTPS.server_ms(id) }
-                bytes = Vec.filled<u8>(HTTPS.length(id), 0)
-                HTTPS.copy(id, mut bytes)
-            }
-            let rejection = s.net.job == .Personal && s.net.managed_settings() && server_error(id, status).is_some()
-            HTTPS.drop(id)
-            s.net.request = 0
-            s.checkpoint_disconnect(status)
-            if s.net.progress.dirty { s.prepare_places() }
-            s.receive(status, move bytes, std.sys.Clock.now() / 1000000, rejection)
+            s.finish_request(status)
         }
     }
+    s.poll_preview()
     s.prepare_places()
     s.prepare_edits()
     s.prepare_collections()

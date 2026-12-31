@@ -50,7 +50,7 @@ fn State.managed_downloads(s: State) -> Vec<u64> {
 
 fn State.storage_busy(s: State) -> bool {
     s.download.handle != 0 || s.login.worker != 0 || s.net.loading() || s.net.reload || s.net.job == .Renew ||
-        s.net.renew_download || s.net.action_pending() || s.kept.accepted.is_some() || s.net.decisions.accepted.is_some() ||
+        s.net.renew_session || s.net.action_pending() || s.kept.accepted.is_some() || s.net.decisions.accepted.is_some() ||
         (!s.net.decisions.checking.is_empty() && !s.net.decisions.failed) || s.net.transfer.stage != .Closed
 }
 

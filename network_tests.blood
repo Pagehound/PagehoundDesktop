@@ -185,6 +185,7 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         check_turn_denials(origin)?
         early_cover(origin)
         slow_metadata(origin)
+        slow_previews(origin)
         denied_profile(origin)
         late_cover(origin)
         check_theme_network(origin)
@@ -349,7 +350,7 @@ priv fn early_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs,
         assert s.net.progress.pending.is_some() || s.net.edits.pending.is_some() || s.net.save.is_some()
         if name == "quit403" || name == "quit426" || name == "deadline" {
             s.stop_covers()
-            assert s.net.art_refusal != 0 && s.net.request == saving && s.net.catalog_ready
+            assert s.net.deferred_denial != 0 && s.net.request == saving && s.net.catalog_ready
             if name == "deadline" {
                 assert s.apply_denial(true)
                 assert !s.net.catalog_ready && s.kept.suspend && read_journal(journal) != .Some("")
@@ -581,9 +582,9 @@ test "metadata waits for urgent work without restarting on idle polls or revivin
         s.net.usage.pending = true
         s.net.work.feed = true
         assert !s.yield_cover() && s.net.job == job
-        s.net.renew_download = true
+        s.net.renew_session = true
         s.net.retry = job
-        assert !s.yield_cover() && s.net.retry == job && s.net.renew_download
+        assert !s.yield_cover() && s.net.retry == job && s.net.renew_session
         s.net.retry = .Idle
         assert s.yield_cover() && s.net.job == .Renew && s.net.retry == .NoResume
         assert !s.net.author.pending
@@ -676,5 +677,146 @@ test "an account appearance refresh waits for a preview to close and preserves i
         assert s.net.job == .Appearance
         reply(mut s, 200, "{\"revision\":\"two\",\"mode\":\"dark\"}")
         assert s.style_mode() == "dark" && !s.net.update_look
+    }
+}
+
+priv fn slow_previews(origin: str) needs { Audio, Desktop, Media, std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, HTTPS } {
+    let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    assert !home.is_empty()
+    for name in ["theme-save", "epub-save", "theme-expired", "epub-expired", "theme-403", "theme-426", "theme-back", "theme-quit",
+        "theme-cancel401", "theme-old401", "theme-missing", "theme-denied426", "theme-revoked426", "theme-quit426"] {
+        let s = art_sample()
+        let epub = name.starts_with("epub-")
+        let renew = name.ends_with("-expired") || name == "theme-old401"
+        s.net.covers.clear()
+        s.net.foreground = false
+        s.net.work.feed = false
+        s.net.usage.unsupported = true
+        s.net.origin = origin.clone()
+        s.net.tokens = Tokens { accessToken: "slow-$name", refreshToken: "renew-$name" }
+        s.login.home = "${home}$name/"
+        s.net.account = .Some(Account { userId: "a", username: "reader", download: true, nativeManage: true,
+            install: true, convert: true, libraries: [Person { id: "west", name: "West" }] })
+        s.mini = .Some(MiniPlayer { index: 0, item: "a", generation: s.books[0].editions[0].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        s.current = .None
+        s.settings = .Appearance
+        if epub {
+            s.net.importer = ImportDesk { page: .Creating, actor: "a", server: s.net.server.clone(), origin: origin.clone(),
+                sources: [ImportSource { library: "west", name: "West", title: "Book", token: "book" }], file: "book" }
+        } else {
+            s.net.themes = ThemeDesk { page: .Uploading, actor: "a", server: s.net.server.clone(), origin: origin.clone(),
+                licensed: true, data: [1, 0, 3] }
+        }
+        let cmds = ui.Cmds.new<Msg>()
+        if name == "theme-cancel401" { s.net.themes.page = .Loading }
+        s.pump(false)
+        let first = s.net.request
+        assert first != 0 && s.net.preview_request()
+        if name == "theme-cancel401" {
+            wait_for_reply(first)
+            s.update_client(.Themes { event: .Back }, mut cmds)
+            assert s.net.job == .Renew && s.net.retry == .NoResume && s.net.themes.page == .Closed
+            wait_for_reply(s.net.request)
+            s.pump(true)
+            assert s.net.tokens.accessToken == "fresh-$name" && s.net.themes.page == .Closed && s.net.job == .Idle
+            continue
+        }
+        release_cover("$origin/started/$name")
+        if name == "theme-missing" {
+            s.media_failed(404)
+            assert s.mini is .Some(m) && m.missing && s.settings == .Appearance && s.net.check_media == "a"
+            s.pump(false)
+            assert s.net.job == .CheckMedia && s.preview_fetch.id == first
+            wait_for_reply(first)
+            wait_for_reply(s.net.request)
+            s.pump(true)
+            assert s.net.themes.page == .Preview && s.preview_fetch.id == 0 && s.net.check_media.is_empty() && s.mini.is_some()
+            HTTPS.drop(s.net.request)
+            continue
+        }
+        if renew {
+            s.stream.token = s.net.tokens.accessToken.clone()
+            s.stream.renew = true
+        } else {
+            s.books[0].frame = RATE * 4
+            s.audio_checkpoint()
+        }
+        if name == "theme-quit" { s.update_client(.Quit, mut cmds) }
+        else { s.pump(false) }
+        assert s.net.request != 0 && s.net.job == (if renew { Job.Renew } else { Job.SavePlace })
+        if name != "theme-quit" { assert s.preview_fetch.id == first }
+        if name == "theme-back" {
+            s.update_client(.Themes { event: .Back }, mut cmds)
+            assert s.preview_fetch.id == 0 && s.net.job == .SavePlace && s.net.themes.page == .Browse
+        } else if name != "theme-quit" { wait_for_reply(first) }
+        wait_for_reply(s.net.request)
+        if name == "theme-old401" {
+            s.update_client(.Themes { event: .Back }, mut cmds)
+            s.pump(true)
+            assert s.net.tokens.accessToken == "fresh-$name" && s.net.themes.page == .Browse
+            assert s.preview_fetch.id == 0 && s.net.job == .Idle
+            continue
+        }
+        if name == "theme-denied426" || name == "theme-revoked426" || name == "theme-quit426" {
+            if name == "theme-quit426" { s.update_client(.Quit, mut cmds) }
+            s.pump(true)
+            assert !s.online() && s.login.forget && s.preview_fetch.id == 0 && s.net.request == 0
+            continue
+        }
+        if name == "theme-403" || name == "theme-426" { s.update_client(.Themes { event: .Back }, mut cmds) }
+        else { s.pump(true) }
+        assert s.preview_fetch.id == 0 && s.net.progress.pending.is_none()
+        if renew {
+            assert s.net.tokens.accessToken == "fresh-$name" && s.net.retry == .Idle
+            assert s.net.request != 0 && (if epub { s.net.importer.page == .Listing } else { s.net.themes.page == .Loading })
+            wait_for_reply(s.net.request)
+            s.pump(true)
+        } else if epub { assert s.net.importer.page == .Failed && s.net.importer.message.contains("reflowable") }
+        else if name == "theme-save" { assert s.net.themes.page == .Preview && s.net.themes.nonce == "birch" }
+        else if name == "theme-403" { assert s.online() && s.net.grants_stale && s.net.themes.page == .Closed }
+        else if name == "theme-426" { assert !s.online() }
+        else { assert s.net.themes.page == (if name == "theme-back" { ThemePage.Browse } else { ThemePage.Closed }) }
+        HTTPS.drop(s.net.request)
+    }
+}
+
+test "management commits and retried reads never move behind a player checkpoint" {
+    let s = art_sample()
+    s.net.job = .Themes
+    s.net.request = 1
+    s.net.renew_session = true
+    s.net.themes.page = .Saving
+    assert !s.park_preview()
+    s.net.themes.page = .Loading
+    s.net.retry = .Themes
+    assert !s.park_preview()
+    s.net.retry = .Idle
+    s.net.job = .ImportEpub
+    s.net.importer.page = .Sending
+    assert !s.park_preview() && s.net.request == 1 && s.preview_fetch.id == 0
+}
+
+test "a missing compact recording leaves an ebook download access check intact" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = art_sample()
+        let ed = catalog_edition("text", false, "a")
+        s.books[0].editions.push(ed.clone())
+        s.net.originals.files = [OriginalFile { edition: ed.stamp(s.net.advertised), index: 0,
+            track: ed.tracks[0].clone(), name: "Book.epub", ext: "epub", label: "Ebook" }]
+        s.net.job = .CheckMedia
+        s.net.check_media = ed.id.clone()
+        s.current = .None
+        s.mini = .Some(MiniPlayer { index: 0, item: "a", generation: s.books[0].editions[0].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        s.media_failed(404)
+        assert s.net.check_media == "text" && s.mini is .Some(m) && m.missing && !s.can_return_audio()
+        reply(mut s, 200, std.json.encode(ed))
+        assert s.net.catalog_ready && s.net.check_media.is_empty() && s.net.originals.message.starts_with("Couldn’t find")
+        assert !s.kept.suspend && s.mini.is_some() && !s.books.is_empty()
+        s.net.originals = Originals {}
+        assert s.can_return_audio()
+        s.return_audio()
+        assert s.net.check_media == "a"
     }
 }

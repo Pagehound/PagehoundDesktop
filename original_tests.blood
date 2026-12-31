@@ -158,7 +158,7 @@ test "disposable HTTPS native copy verifies original content and authority befor
                 }
                 "changededition" | "otheruser" | "stale" => { assert q.files.is_empty() }
                 "expired" => {
-                    assert s.net.renew_download && !s.original_ready(0)
+                    assert s.net.renew_session && !s.original_ready(0)
                     s.schedule()
                     assert s.net.job == .Renew && s.net.retry == .NoResume && !s.original_ready(0)
                 }
@@ -200,11 +200,11 @@ test "original file verification stays on the selected track and a concurrent re
     s.net.check_media = "voice"
     assert !s.original_ready(0) && s.net.originals.selected == 1
     s.net.check_media = ""
-    s.net.renew_download = true
+    s.net.renew_session = true
     s.net.job = .Renew
     s.net.retry = .NoResume
     reply(mut s, 200, "{\"product\":\"Pagehound\",\"version\":1,\"generation\":9007199254740993,\"instance\":\"one\",\"userId\":\"a\",\"username\":\"reader\",\"libraries\":[],\"download\":true,\"accessToken\":\"second\",\"refreshToken\":\"rotated\"}")
-    assert s.net.tokens.accessToken == "second" && !s.net.renew_download
+    assert s.net.tokens.accessToken == "second" && !s.net.renew_session
     s.schedule()
     assert s.net.job != .Renew && s.original_ready(0)
 }

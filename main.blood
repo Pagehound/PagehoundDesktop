@@ -192,6 +192,7 @@ struct State {
     last_policy_link: Option<u64> = .None
     net: Connection = Connection {}
     cover_fetch: ArtTransfer = ArtTransfer {}
+    preview_fetch: PreviewTransfer = PreviewTransfer {}
     download: Download = Download {}
     artwork: Artwork = Artwork {}
     shapes: Artwork = Artwork {}
@@ -292,7 +293,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
         sh.every("automatic", std.time.seconds(1), .Poll)
     }
     if s.fans.pending() { sh.every("cover-piles", std.time.millis(16), .Poll) }
-    if s.cover_fetch.id != 0 || s.net.waves.pending() || s.download.handle != 0 || s.net.renew_download || !s.net.check_media.is_empty() ||
+    if s.cover_fetch.id != 0 || s.net.waves.pending() || s.download.handle != 0 || s.net.renew_session || !s.net.check_media.is_empty() ||
         s.net.admin.waiting() || s.net.themes.waiting() || s.net.importer.waiting() || s.net.invitation.waiting() || s.net.art.waiting() || s.net.conversion.waiting() || s.net.curation.page == .Saving || !s.local.pending.is_empty() || s.login.worker != 0 || s.stream.handle != 0 || s.net.job != .Idle ||
         !s.net.covers.is_empty() || s.net.review_waiting() || !s.net.lookup.is_empty() || s.net.reload || s.net.load_book {
         sh.every("network", std.time.millis(if s.stream.file != 0 && s.player.buffering { 4 } else { 45 }), .Poll)
@@ -598,6 +599,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         defer app.close()
         defer HTTPS.drop(state.net.request)
         defer HTTPS.drop(state.cover_fetch.id)
+        defer HTTPS.drop(state.preview_fetch.id)
         defer HTTPS.drop(state.download.handle)
         defer state.stop_stream()
         defer Audio.close(state.player.device)
@@ -659,6 +661,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         if !window.store(home) { std.sys.Stdio.eprintln("Pagehound couldn’t save the window size.") }
         let _ = Audio.watch(0, 0, 0, 0, 0)
         state.stop_covers()
+        state.stop_previews()
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
         if !state.download_refused() { state.cancel_download(true) }
         state.net.leave_admin()

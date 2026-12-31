@@ -603,18 +603,18 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
         let s = album(2)
         s.net.renewed_at = 0
         s.extend_download(10)
-        assert s.net.renew_download
-        s.net.renew_download = false
+        assert s.net.renew_session
+        s.net.renew_session = false
         s.extend_download(15)
-        assert !s.net.renew_download
+        assert !s.net.renew_session
         s.net.renewed_at = 100
         s.extend_download(2700099)
-        assert !s.net.renew_download
+        assert !s.net.renew_session
         s.extend_download(2700100)
-        assert s.net.renew_download
-        s.net.renew_download = false
+        assert s.net.renew_session
+        s.net.renew_session = false
         s.extend_download(2700101)
-        assert !s.net.renew_download
+        assert !s.net.renew_session
         let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
         let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
         let n = std.num.parse_u64(port)?
@@ -682,7 +682,7 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
                 assert q.kept.index.partials.is_empty() && q.kept.index.books.len() == 1
                 continue
             }
-            assert q.download.waiting && q.net.renew_download && q.kept.index.books.is_empty()
+            assert q.download.waiting && q.net.renew_session && q.kept.index.books.is_empty()
             q.pump(false)
             assert q.net.job == .Renew && q.net.request != 0
             wait_for_reply(q.net.request)
@@ -715,7 +715,7 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
             q.receive(200, move bytes)
             let _ = q.sync_downloads(wall_ms())
             await_download(mut q, mut c)
-            assert q.download.handle == 0 && !q.net.renew_download && q.net.job != .Renew
+            assert q.download.handle == 0 && !q.net.renew_session && q.net.job != .Renew
             if name == "revoked" || name == "twice" { assert q.kept.index.books.is_empty() }
             else { assert q.kept.index.books.len() == 1 && q.kept.index.books[0].intact(q.kept.root, q.kept.index.scope) }
             assert q.net.request == 0

@@ -29,6 +29,7 @@ struct ImportPreview { title: str, id: str }
 struct ImportSection { label: str, spine: str }
 
 struct ImportDesk {
+    pending_id: u64 = 0
     page: ImportPage = .Closed
     origin: str = ""
     server: Option<ServerId> = .None

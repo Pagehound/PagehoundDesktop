@@ -503,7 +503,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
     let shape = width >= 720.0 && s.audio_mode() == .Listen && b.frames() > 0 && !p.changed_recording()
     v.rect("player-rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
     v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
-        let navigate = s.net.conversion.page == .Closed && s.net.admin.page == .Closed && s.net.themes.page == .Closed && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.net.originals.files.is_empty()
+        let navigate = s.audio_navigation()
         let back = navigate && s.can_return_audio()
         let surface = v.style(if back { ui.Style { radius: 8.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.14)) } }
             else { ui.Style {} })

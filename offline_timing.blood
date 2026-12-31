@@ -200,7 +200,7 @@ fn State.publish_timing(mut s: State, pending: SavedTiming, now: i64) -> (str, A
     let offered = if s.download.automatic is .Some(target) && target.book < s.books.len() {
         s.copy_timing(target.book)
     } else { s.offered_timing() }
-    if s.net.renew_download || !s.kept.current(now) || offered != .Some(pending.clone()) ||
+    if s.net.renew_session || !s.kept.current(now) || offered != .Some(pending.clone()) ||
         s.kept.checksum != s.download.key || !s.kept.unchanged() || s.kept.index.timing_for(pending.ebook).is_some() { return (stale, .Refresh) }
     let .Some(x) = s.kept.index.find(pending.ebook) else { return (stale, .Refresh) }
     let .Some(y) = s.kept.index.find(pending.audio) else { return (stale, .Refresh) }

@@ -18,7 +18,9 @@ import subprocess
 started, saved, done, delivered = Event(), Event(), Event(), Event()
 metadata = {"reading": "/v1/reading", "appearance": "/v1/appearance",
             "author": "/v1/authors/north", "review": "/v1/sharing/cover/one"}
-held = {key: (Event(), Event()) for key in metadata}
+previews = ("theme-save", "epub-save", "theme-expired", "epub-expired", "theme-403", "theme-426", "theme-back", "theme-quit",
+            "theme-cancel401", "theme-old401", "theme-missing", "theme-denied426", "theme-revoked426", "theme-quit426")
+held = {key: (Event(), Event()) for key in (*metadata, *previews)}
 late = {"rating", "collection", "jobs"}
 parallel = {key: (Event(), Event()) for key in
             ("early", "full", "forbidden", "upgrade", "expired", "scope", "logout", "changed", "both",
@@ -71,6 +73,10 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(int(auth[-3:]))
         if self.path.startswith("/started/"):
             return self.reply(200 if held[self.path.split("/")[-1]][0].wait(3) else 500)
+        if auth == "Bearer slow-theme-missing" and self.path == "/v1/items/a":
+            held["theme-missing"][1].set()
+            return self.reply(200, dict(id="a", kind="audio", title="Book", author="A", pair=None,
+                                        generation=sha256(b"a"*64).hexdigest()))
         if auth and auth.startswith("Bearer slow-"):
             key = auth.removeprefix("Bearer slow-")
             assert self.path == metadata[key]
@@ -219,6 +225,32 @@ class Server(BaseHTTPRequestHandler):
         if self.path == "/v1/session/activity":
             assert auth in voice and not body
             return self.reply(200, {"ok": True})
+        if auth and auth.startswith("Bearer slow-") and self.path in ("/v1/preview/themes", "/v1/manage"):
+            key = auth.removeprefix("Bearer slow-")
+            assert key in previews
+            if key == "theme-cancel401":
+                assert self.path == "/v1/manage" and json.loads(body) == dict(area="themes")
+                return self.reply(401)
+            if key.startswith("epub-"):
+                assert json.loads(body) == dict(area="epub", action="preview", values=dict(file="book", library="west"))
+            else:
+                assert self.path == "/v1/preview/themes" and b'filename="theme.bin"' in body
+            held[key][0].set()
+            if not held[key][1].wait(6):
+                failures.append("playback waited for " + key)
+            if key.endswith(("expired", "old401")):
+                return self.reply(401)
+            if key.endswith(("403", "426")):
+                return self.reply(int(key[-3:]))
+            if key.startswith("epub-"):
+                return self.reply(422)
+            row = dict(title="Birch", actions=[dict(id="install", label="Install", confirmation="Install?",
+                       values=dict(nonce="birch"),
+                       colors=["#ffffff", "#111111", "#117733", "#222222", "#eeeeee", "#aaffdd"])])
+            return self.reply(200, dict(changed=False, revision="birch", sections=[row]))
+        if self.path == "/v1/manage" and auth in ("Bearer fresh-theme-expired", "Bearer fresh-epub-expired"):
+            assert json.loads(body) == dict(area="themes" if "theme" in auth else "epub")
+            return self.reply(503)
         if self.path == "/v1/preview/themes":
             assert auth == "Bearer theme"
             assert self.headers.get_content_type() == "multipart/form-data"
@@ -278,6 +310,10 @@ class Server(BaseHTTPRequestHandler):
         if self.path == "/v1/change" and auth.startswith("Bearer slow-"):
             assert op["item"] == "a" and op["seconds"] == 4
             held[auth.removeprefix("Bearer slow-")][1].set()
+            if auth in ("Bearer slow-theme-revoked426", "Bearer slow-theme-quit426"):
+                return self.reply(403)
+            if auth == "Bearer slow-theme-denied426":
+                return self.reply(401)
             return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
         if self.path == "/v1/change" and auth in voice:
             timeline = positions[voice[auth]]
@@ -310,6 +346,11 @@ class Server(BaseHTTPRequestHandler):
         if self.path == "/v1/refresh" and op["refreshToken"].startswith("renew-"):
             key = op["refreshToken"].removeprefix("renew-")
             hits["refresh", key] += 1
+            if key in previews:
+                held[key][1].set()
+                return self.reply(200, dict(**info, userId="a", username="reader", libraries=[dict(id="west", name="West")],
+                                            nativeManage=True, install=True, convert=True, download=True,
+                                            accessToken="fresh-" + key, refreshToken="rotated"))
             return self.reply(200, dict(product="Pagehound", version=1, generation=9007199254740993,
                                         instance="one", userId="a", username="reader", libraries=[],
                                         download=True, accessToken="fresh-" + key, refreshToken="rotated"))
@@ -377,7 +418,7 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
     assert 0 < len(audio) < 262144
     recordings = [(Path("fixtures/audio/test.m4b").read_bytes(), "audio/mp4", 2, 0),
                   ((media / "recording.mp3").read_bytes(), "audio/mpeg", 20, 2)]
-    for name in (*parallel, *metadata, "profile-403", "profile-426", "voice-files", "voice-playback"):
+    for name in (*parallel, *held, "profile-403", "profile-426", "voice-files", "voice-playback"):
         (root / name).mkdir()
     with loopback(root, Server, handshakes) as port:
         env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
@@ -436,6 +477,21 @@ assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
 for code in (403, 426):
     assert hits["/v1/authors/north", f"Bearer profile-{code}"] == 1
     assert hits["/v1/catalog", f"Bearer profile-{code}"] == 0
+for key in previews:
+    auth = "Bearer slow-" + key
+    if key == "theme-cancel401":
+        assert hits["/v1/manage", auth] == hits["refresh", key] == 1 and not hits["/v1/manage", "Bearer fresh-" + key]
+        continue
+    path = "/v1/manage" if key.startswith("epub-") else "/v1/preview/themes"
+    assert hits[path, auth] == 1, key
+    if key == "theme-missing":
+        assert hits["/v1/items/a", auth] == 1 and not hits["/v1/change", auth]
+    elif key == "theme-old401":
+        assert hits["refresh", key] == 1 and not hits["/v1/manage", "Bearer fresh-" + key]
+    elif key.endswith("expired"):
+        assert hits["refresh", key] == hits["/v1/manage", "Bearer fresh-" + key] == 1, key
+    else:
+        assert hits["/v1/change", auth] == 1, key
 for key, path in metadata.items():
     auth = "Bearer slow-" + key
     assert hits[path, auth] == 2 and hits["/v1/change", auth] == 1, key
@@ -445,7 +501,7 @@ for key in parallel:
     assert hits["/v1/appearance", auth] == 0
     assert hits["refresh", key] == hits[cover, "Bearer fresh-" + key] == int(key in ("expired", "both"))
     assert hits["/v1/change", "Bearer fresh-" + key] == int(key == "both")
-assert hits["/v1/refresh", None] == 3 + len(grants) and hits[cover, "Bearer first"] == 2
+assert hits["/v1/refresh", None] == 7 + len(grants) and hits[cover, "Bearer first"] == 2
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
 print("Verified sign-in, two-track playback with and without downloads, independent artwork and checkpoints, access changes, shared renewal, catalog search, expired results, multipart previews and bounded JSON errors.")

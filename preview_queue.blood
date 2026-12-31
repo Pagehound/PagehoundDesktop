@@ -1,0 +1,104 @@
+namespace pagehound_desktop
+
+// A preview may already have consumed its upload or created a server draft.
+// Keep the original request alive while the compact player saves or renews.
+// Only State owns this handle. Its copy on the form identifies the exact
+// request and disappears when Back replaces the form.
+struct PreviewTransfer {
+    id: u64 = 0
+    job: Job = .Idle
+    token: str = ""
+}
+
+fn Connection.preview_request(c: Connection) -> bool {
+    (c.job == .Themes && c.themes.waiting() && c.themes.page != .Saving) ||
+        (c.job == .ImportEpub && c.importer.waiting() && c.importer.page != .Sending)
+}
+
+fn State.preview_priority(s: State) -> bool {
+    s.net.renew_session || (s.stream.renew && s.stream.token == s.net.tokens.accessToken) ||
+        !s.net.check_media.is_empty() || s.net.saving_place()
+}
+
+fn State.park_preview(mut s: State) -> bool {
+    if !s.net.preview_request() || s.net.retry != .Idle || s.net.request == 0 || s.preview_fetch.id != 0 { return false }
+    if !s.preview_priority() { return false }
+    if s.net.job == .Themes { s.net.themes.pending_id = s.net.request }
+    else { s.net.importer.pending_id = s.net.request }
+    s.preview_fetch = PreviewTransfer { id: std.mem.replace(mut s.net.request, 0),
+        job: std.mem.replace(mut s.net.job, .Idle), token: s.net.tokens.accessToken.clone() }
+    true
+}
+
+fn State.prune_preview(mut s: State) needs { HTTPS } {
+    let slot = s.preview_fetch
+    if slot.id == 0 { return }
+    if slot.job == .Themes {
+        if s.net.themes.pending_id == slot.id && s.net.themes.bound(s) { return }
+        if s.net.themes.pending_id == slot.id { s.net.themes = ThemeDesk {} }
+    } else {
+        if s.net.importer.pending_id == slot.id && s.net.importer.bound(s) { return }
+        if s.net.importer.pending_id == slot.id { s.net.importer = ImportDesk {} }
+    }
+    s.drop_preview()
+}
+
+fn State.drop_preview(mut s: State) needs { HTTPS } {
+    let slot = std.mem.replace(mut s.preview_fetch, PreviewTransfer {})
+    if slot.id == 0 { return }
+    if s.net.themes.pending_id == slot.id { s.net.themes.pending_id = 0 }
+    if s.net.importer.pending_id == slot.id { s.net.importer.pending_id = 0 }
+    HTTPS.drop(slot.id)
+}
+
+// Finish a foreground receipt first. A late 401 from the old token must
+// neither rotate the new session nor resubmit an upload or conversion.
+fn State.poll_preview(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    s.prune_preview()
+    if s.preview_fetch.id == 0 || s.net.job != .Idle || s.net.request != 0 { return }
+    let status = HTTPS.status(s.preview_fetch.id)
+    if status == 0 { return }
+    let slot = std.mem.replace(mut s.preview_fetch, PreviewTransfer {})
+    if slot.job == .Themes { s.net.themes.pending_id = 0 }
+    else { s.net.importer.pending_id = 0 }
+    if status == 401 && slot.token != s.net.tokens.accessToken {
+        HTTPS.drop(slot.id)
+        if slot.job == .Themes { s.net.themes.reset("Your session changed. Check the latest themes before continuing.") }
+        else { s.net.importer.list("Your session changed. Check the latest previews before continuing.") }
+        return
+    }
+    s.net.job = slot.job
+    s.net.request = slot.id
+    s.finish_request(status)
+}
+
+// Consume an already completed access change through the regular poll path
+// before Back replaces the form that owns it.
+fn State.preview_status(s: State) -> i32 needs { HTTPS } {
+    if s.preview_fetch.id != 0 { return HTTPS.status(s.preview_fetch.id) }
+    if s.net.request != 0 && s.net.preview_request() { return HTTPS.status(s.net.request) }
+    0
+}
+
+fn State.finish_before_back(mut s: State) -> bool needs { HTTPS } {
+    let status = s.preview_status()
+    if status != 401 { return status == 403 || status == 426 }
+    // Back still closes the form on an expired token. Request a shared
+    // renewal without restarting the cancelled search or preview.
+    if s.preview_fetch.id != 0 && (s.preview_fetch.token != s.net.tokens.accessToken ||
+        s.net.job == .Renew || s.net.retry != .Idle) { return false }
+    if !s.net.can_renew() { return true }
+    s.net.renew_session = true
+    false
+}
+
+fn State.stop_previews(mut s: State) needs { HTTPS } {
+    if s.preview_status() == 426 { s.net.deferred_denial = 426 }
+    if s.net.job == .Renew && (s.net.retry == .Themes || s.net.retry == .ImportEpub) { s.net.retry = .NoResume }
+    s.drop_preview()
+    if s.net.preview_request() {
+        HTTPS.drop(std.mem.replace(mut s.net.request, 0))
+        s.net.job = .Idle
+        s.net.retry = .Idle
+    }
+}

@@ -535,6 +535,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
     }
+    if msg is .Quit { s.stop_previews() }
+    if (msg is .Themes { event: .Back } || msg is .ImportEpub { event: .Back }) && s.finish_before_back() {
+        msg = .Poll
+    }
     if s.net.admin.page != .Closed {
         if msg is .Quit { s.net.leave_admin() }
         else if !(msg is .Admin || msg is .Poll || msg is .Tick || (s.mini.is_some() && (msg is .Play || msg is .Skip))) { return }

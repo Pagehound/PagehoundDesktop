@@ -378,7 +378,7 @@ fn Connection.current_destination(c: Connection) -> bool {
 // Selecting local paths needs no server response. Keep the active HTTP
 // handle and wait for explicit Upload before creating a remote draft.
 fn State.open_upload_picker(mut s: State) needs { HTTPS } {
-    if s.net.transfer.stage != .Picking || s.net.job == .Renew || s.net.art_refusal != 0 ||
+    if s.net.transfer.stage != .Picking || s.net.job == .Renew || s.net.deferred_denial != 0 ||
         s.net.reauthenticate || !s.online() || !s.net.catalog_ready { return }
     if !s.net.current_destination() {
         s.finish_transfer("", "Your upload choices changed. Choose a library again.")

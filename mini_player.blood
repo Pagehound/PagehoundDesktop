@@ -26,8 +26,15 @@ fn State.audio_mode(s: State) -> Mode {
     s.mode
 }
 
+// A failed recording must respect the same navigation boundary as the
+// compact player's Return button. Never discard a form to show the error.
+fn State.audio_navigation(s: State) -> bool {
+    s.net.check_media.is_empty() && s.net.conversion.page == .Closed && s.net.admin.page == .Closed && s.net.themes.page == .Closed &&
+        s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.net.originals.files.is_empty()
+}
+
 fn State.can_return_audio(s: State) -> bool {
-    s.edit is .None && s.preview.is_none() && !s.local.removing && !s.net.personal.confirming &&
+    s.audio_navigation() && s.edit is .None && s.preview.is_none() && !s.local.removing && !s.net.personal.confirming &&
         !(s.settings == .Defaults && s.net.personal.changed()) && !s.net.personal_busy() &&
         s.net.work.consent.is_none() && s.net.decisions.draft.is_none()
 }

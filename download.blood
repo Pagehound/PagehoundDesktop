@@ -152,9 +152,9 @@ fn State.extend_download(mut s: State, now: i64) {
     let last = s.net.renewed_at
     // A saved login does not contain the previous token's issue time.
     if (last > 0 && now - last < 2700000) || s.download.attempted_at == last ||
-        s.net.job == .Renew || s.net.renew_download || s.net.tokens.refreshToken.is_empty() { return }
+        s.net.job == .Renew || s.net.renew_session || s.net.tokens.refreshToken.is_empty() { return }
     s.download.attempted_at = last
-    s.net.renew_download = true
+    s.net.renew_session = true
 }
 
 // Keep verified earlier tracks private. Retry the interrupted part once
@@ -163,11 +163,11 @@ fn State.retry_track(mut s: State, code: i32) -> bool needs { HTTPS, std.sys.Clo
     if s.download.retried || (code != 401 && code != -3) { return false }
     if !s.download.waiting && s.download.token == s.net.tokens.accessToken {
         if s.net.tokens.refreshToken.is_empty() { return false }
-        if s.net.job != .Renew { s.net.renew_download = true }
+        if s.net.job != .Renew { s.net.renew_session = true }
         s.download.waiting = true
         return true
     }
-    if s.net.renew_download || s.net.job == .Renew || s.net.loading() || s.login.worker != 0 { return true }
+    if s.net.renew_session || s.net.job == .Renew || s.net.loading() || s.login.worker != 0 { return true }
     if s.net.reload || s.download.token == s.net.tokens.accessToken || !s.kept.current(wall_ms()) { return false }
     let .Some(k) = s.keep_pick(s.net.originals.selected) else { return false }
     if k.key(s.kept.index.scope) != s.download.key || k.bytes != s.download.total ||
@@ -236,7 +236,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
             else if code == 401 { "Session expired. Try the download again." }
             else if code == 404 || code == 410 { "Timing changed. Refresh the library." }
             else { "Couldn’t download Read Along timing. Try again." }
-        if code == 401 && s.net.job != .Renew && s.net.tokens.accessToken == s.download.token { s.net.renew_download = true }
+        if code == 401 && s.net.job != .Renew && s.net.tokens.accessToken == s.download.token { s.net.renew_session = true }
         s.cancel_download()
         s.net.originals.timing_error = problem.clone()
         if s.offered_timing().is_some() {
@@ -269,7 +269,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
         return
     }
     if original {
-        if expired && s.net.job != .Renew { s.net.renew_download = true }
+        if expired && s.net.job != .Renew { s.net.renew_session = true }
         if (code == 404 || code == 410) && s.net.check_media.is_empty() {
             // A missing mounted file does not by itself revoke the item.
             // Recheck access without clearing the reader or mini-player.

@@ -124,7 +124,7 @@ fn State.automatic_allowed(s: State, now: i64) -> bool {
     let c = s.net
     s.settings == .Closed && s.panel == .None && s.current.is_none() && s.mini.is_none() &&
         s.preview.is_none() && s.browser.scope.is_empty() && s.stream.handle == 0 &&
-        !c.grants_stale && !c.reload && !c.update_pairs && !c.renew_download && !c.tokens.accessToken.is_empty() &&
+        !c.grants_stale && !c.reload && !c.update_pairs && !c.renew_session && !c.tokens.accessToken.is_empty() &&
         c.check_media.is_empty() && !c.loading() && !c.action_pending() && !c.opening() &&
         c.originals.files.is_empty() && c.conversion.page == .Closed && c.transfer.stage == .Closed &&
         s.login.worker == 0 && s.kept.accepted.is_none() && !s.unsynced() && s.kept.current(now) &&
