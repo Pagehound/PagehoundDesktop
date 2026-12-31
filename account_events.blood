@@ -85,6 +85,12 @@ fn State.continue_open(mut s: State) {
     }
     if mode == .Along { s.net.read_error = "Read Along is unavailable at this place."; return }
     if mode == .Listen { s.listen_book(); return }
+    if !s.books[i].deferred.is_empty() {
+        // A different bookmark or a companion save may point outside the
+        // previous group. Reopen around the current authoritative place.
+        s.books[i].release_text()
+        s.flow = ReadingFlow {}
+    }
     if !s.books[i].text.is_empty() {
         s.enter_mode(.Read)
     } else { s.net.load_book = true }
@@ -134,7 +140,13 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .Themes { event } { s.theme_event(event, mut cmds); return true }
     if msg is .ImportEpub { event } { s.import_event(event, mut cmds); return true }
     if msg is .Invite { event } { s.invite_event(event, mut cmds); return true }
-    if msg is .Poll { return true }
+    if msg is .Poll {
+        if s.online() && s.current is .Some(i) && i < s.books.len() && s.books[i].next_group is .Some(n) {
+            s.server_section(n)
+        }
+        return true
+    }
+    if s.online() && msg is .OpenSection { spine } { s.server_section(spine); return true }
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
     if msg is .Quit { return false }
     if msg is .ReviewDownload { choice, key } {
@@ -353,7 +365,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         if panel == .Reading && s.books[i].supports(.Read) && s.panel == .None && !s.net.opening() {
             if !s.net.no_reading && s.net.reading.is_none() { s.net.get_reading = true }
             s.reader_tab(.Contents, i)
-            s.whole_book = s.books[i].blocked_section.is_some()
+            s.whole_book = s.books[i].blocked_section.is_some() && s.books[i].deferred.is_empty()
             s.find_passages("")
             s.panel = panel
             return true
@@ -377,7 +389,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             return true
         }
         if msg is .SearchBook { whole } {
-            s.whole_book = whole
+            s.whole_book = whole && s.books[i].deferred.is_empty()
             let q = s.query.clone()
             s.find_passages(q)
             return true
@@ -459,7 +471,9 @@ fn Connection.opening(c: Connection) -> bool {
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     if s.current is .Some(i) && i < s.books.len() &&
         !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
-        s.books[i].next_group = .None
+        if s.stop_turn() {
+            if !(msg is .Quit) { return }
+        } else { s.books[i].next_group = .None }
     }
     if msg is .ListenSpace {
         // Tab disarms the old button immediately. A Space delivered before

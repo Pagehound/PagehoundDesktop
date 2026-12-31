@@ -42,7 +42,6 @@ priv fn Book.take_group(mut b: Book, move group: Book) {
 // or a recovery screen is ready. Page turns skip verified text-free sections.
 // Bookmarks and explicit Contents selections always target the original spine.
 priv fn Book.section_destination(mut b: Book, wanted: u64, turning: bool, verified: [u8]) -> Option<u64> needs { std.sys.Fs } {
-    let forward = wanted > (b.current_section(.Read) ?? 0)
     let spine = wanted
     let group = Book { title: "", author: "", ebook: "", audio: "" }
     if b.source is .Some(f) {
@@ -51,7 +50,13 @@ priv fn Book.section_destination(mut b: Book, wanted: u64, turning: bool, verifi
         let .Some(archive) = result else { return .None }
         if !(group.load_archive(archive) ?? false) || !f.matches() { return .None }
     } else if verified.is_empty() || !(group.load_kept(verified, .Some(spine)) ?? false) { return .None }
-    if group.sections != b.sections { return .None }
+    b.group_destination(move group, wanted, turning)
+}
+
+fn Book.group_destination(mut b: Book, move group: Book, wanted: u64, turning: bool) -> Option<u64> {
+    if group.sections != b.sections || !b.pending_section(wanted) || group.pending_section(wanted) { return .None }
+    let forward = wanted > (b.current_section(.Read) ?? 0)
+    let spine = wanted
     group.recall_sections(b.section_kinds())
     if turning {
         let kinds = group.section_kinds()
@@ -93,6 +98,12 @@ fn State.change_group(mut s: State, i: u64, target: Position) -> bool needs { st
     }
     s.books[i].section_error = false
     if spine == s.books[i].sections { return false }
+    s.land_group(i, Position { spine, paragraph: target.paragraph }, previous, started)
+    true
+}
+
+fn State.land_group(mut s: State, i: u64, target: Position, previous: Option<Position>, started: bool) {
+    let spine = target.spine
     s.flow = ReadingFlow {}
     s.books[i].text_waiting = false
     s.whole_book = false
@@ -101,7 +112,7 @@ fn State.change_group(mut s: State, i: u64, target: Position) -> bool needs { st
     s.panel = .None
     s.inspecting = false
     s.cancel_edit()
-    s.books[i].restore_device_marks()
+    if s.books[i].source.is_some() { s.books[i].restore_device_marks() }
     let place = Place { spine: .Some(spine), paragraph: target.paragraph }
     if find_position(s.books[i].positions, place) is .Some(row) {
         s.books[i].select_row(row)
@@ -115,5 +126,4 @@ fn State.change_group(mut s: State, i: u64, target: Position) -> bool needs { st
         s.books[i].started = started
     }
     s.align_reader()
-    true
 }

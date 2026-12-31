@@ -153,6 +153,8 @@ fn Book.release_text(mut b: Book) {
     b.unreadable.clear()
     b.limited_sections.clear()
     b.deferred.clear()
+    b.text_owner = .None
+    b.verified_zip = []
     b.next_group = .None
     b.section_error = false
     b.blocked_section = .None

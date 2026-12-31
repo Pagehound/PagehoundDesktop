@@ -18,6 +18,7 @@ priv fn section_problem(mut v: ui.View<Msg>, b: Book, t: Palette) {
     }
     if !b.section_error { return }
     let issue = if b.source.is_some() { "Couldn’t open that section. Check the original file and try again." }
+        else if b.text_owner.is_some() { "Couldn’t open that section. Try again." }
         else { "Couldn’t open that section. Close the book and try again." }
     account_text(mut v, t, "section-error", issue)
     v.describe_live_polite()

@@ -1,7 +1,9 @@
 namespace pagehound_desktop
 
 fn first_ebook(s: State) -> u64 {
-    for i in 0..s.books.len() { if s.books[i].epub_file().is_some() { return i } }
+    for i in 0..s.books.len() {
+        if s.books[i].epub_file().is_some() && !chapter_fixture(s.books[i]) { return i }
+    }
     assert false
     0
 }

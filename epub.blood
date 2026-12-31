@@ -230,7 +230,16 @@ fn State.epub_focus(s: State) -> Option<u64> {
     if s.net.decisions.comparison is .Some(p) && p.request.item == s.books[i].ebook {
         return .Some(p.request.spine)
     }
-    .None
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.ebook) else { return .None }
+    let ed = b.editions[j]
+    if s.net.jump is .Some(mark) && mark.item == ed.id && mark.generation == ed.generation {
+        return mark.mark.spine
+    }
+    if ed.place is .Some(p) && p.revision > 0 && !(ed.progressActionsV1 && p.finished && !p.manual) {
+        return .Some(p.spine ?? 0)
+    }
+    .Some(0)
 }
 
 fn State.open_epub(mut s: State, code: i32, bytes: [u8]) {
@@ -246,6 +255,10 @@ fn State.open_epub(mut s: State, code: i32, bytes: [u8]) {
     }
     let focus = s.epub_focus()
     let ok = s.books[i].load_epub(bytes, focus) ?? false
+    if ok && !s.books[i].deferred.is_empty() && s.net.decisions.comparison.is_none() &&
+        (s.net.handoff.preparing ?? .Read) == .Read {
+        s.books[i].verified_zip = bytes.to_vec()
+    }
     s.finish_epub(i, ok)
 }
 
@@ -259,14 +272,22 @@ fn State.finish_epub(mut s: State, i: u64, ok: bool) {
     s.books[i].unmapped_paragraph = 0
     for ed in s.books[i].editions {
         if ed.kind != "epub" { continue }
+        let partial = !s.books[i].deferred.is_empty()
+        if partial { s.books[i].text_owner = .Some(ed.stamp(s.net.advertised)) }
         if ed.place is .Some(p) && p.revision > 0 {
             if ed.progressActionsV1 && p.finished && !p.manual { break }
             if p.spine is .Some(n) && s.books[i].unreadable.contains(n) {
                 s.books[i].blocked_section = .Some(n)
                 break
             }
-            let .Some(at) = find_position(s.books[i].positions, p, s.books[i].sections) else {
+            let fallback = if partial { 0u64 } else { s.books[i].sections }
+            let .Some(at) = find_position(s.books[i].positions, p, fallback) else {
                 if s.net.jump is .Some(target) && target.item == ed.id && target.generation == ed.generation { break }
+                if partial {
+                    let n = std.num.min(p.spine ?? s.books[i].sections, s.books[i].sections)
+                    s.books[i].blocked_section = .Some(n)
+                    break
+                }
                 s.net.read_error = "Your saved place is outside the readable sections. Choose Read again to open the first page."
                 s.panel = .Details
                 return

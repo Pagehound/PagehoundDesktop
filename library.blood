@@ -43,6 +43,10 @@ struct Book {
     deferred: Vec<bool> = []
     section_error: bool = false
     next_group: Option<u64> = .None
+    // A partial server book owns either its small verified ZIP or an
+    // edition identity for fresh range requests. Released with the text.
+    text_owner: Option<EditionStamp> = .None
+    verified_zip: Vec<u8> = []
     // A notice has no paragraph. Keep the last real location until a jump.
     blocked_section: Option<u64> = .None
     local_place: Option<Position> = .None

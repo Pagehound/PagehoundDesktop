@@ -40,6 +40,7 @@ struct RangeBook {
     selected: Vec<u64> = []
     limited: Vec<bool> = []
     focus: Option<u64> = .None
+    turn: Option<ChapterTurn> = .None
     deferred: Vec<bool> = []
     cursor: u64 = 0
     projected: u64 = 22
@@ -297,7 +298,7 @@ fn RangeBook.matches(r: RangeBook, file: Track) -> bool {
 
 fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
     let .Some(r) = std.mem.replace(mut s.net.ranged, .None) else { return true }
-    if s.current is .Some(i) && s.epub_track() is .Some(track) && r.matches(track) {
+    if s.current is .Some(i) && s.epub_track() is .Some(track) && r.matches(track) && s.owns_turn(r) {
         let result: Option<Option<ReaderArchive>> = try r.accept(move bytes)
         match result {
             .Some(.None) => {
@@ -306,12 +307,19 @@ fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
                 return false
             }
             .Some(.Some(archive)) => {
+                if r.turn is .Some(turn) {
+                    let group = Book { title: "", author: "", ebook: "", audio: "" }
+                    if group.load_archive(archive) ?? false { s.publish_turn(i, turn.spine, move group) }
+                    else { s.turn_failed() }
+                    return true
+                }
                 let ok = s.books[i].load_archive(archive) ?? false
                 s.finish_epub(i, ok)
             }
-            .None => s.finish_epub(i, false)
+            .None => { if r.turn.is_some() { s.turn_failed() } else { s.finish_epub(i, false) } }
         }
-    } else { s.net.read_error = "Refresh the library to check this edition." }
+    } else if r.turn.is_some() { s.turn_failed() }
+    else { s.net.read_error = "Refresh the library to check this edition." }
     true
 }
 

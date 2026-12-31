@@ -49,6 +49,9 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/v1/files/e/1" and auth.startswith("Bearer chapter-"):
+            assert self.headers.get("Range") and self.headers.get("If-Range")
+            return self.reply(int(auth.split("-")[-1]))
         if self.path == "/delivered":
             delivered.set()
             return self.reply(200)
@@ -260,6 +263,8 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+for code in (403, 404, 426):
+    assert hits["/v1/files/e/1", f"Bearer chapter-{code}"] == 1
 assert hits["/v1/catalog", "Bearer parallel-collection"] == 1
 assert hits["/v1/items/a", "Bearer parallel-rating"] == 1
 assert hits["/v1/items/a", "Bearer parallel-denyedit"] == 0

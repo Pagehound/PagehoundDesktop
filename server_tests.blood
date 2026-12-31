@@ -395,7 +395,7 @@ test "disposable Pagehound HTTPS server" {
         let index = first_ebook(s)
         if s.net.account is .Some(a) && a.progressActionsV1 {
             for i in 0..s.books.len() {
-                if i == index || s.books[i].ebook.is_empty() { continue }
+                if i == index || s.books[i].ebook.is_empty() || chapter_fixture(s.books[i]) { continue }
                 connected_untouched(mut s, i, false)
                 break
             }
@@ -442,6 +442,7 @@ test "disposable Pagehound HTTPS server" {
         assert s.books[index].ebook == item && s.books[index].unmapped_paragraph == 1
         assert s.books[index].started && s.books[index].editions[0].revision() == 2
         connected_sections(mut s, index)
+        connected_chapters(mut s)
         s.current = .None
         server_audio(mut s, true)
         s.net.edit_kind = .Style

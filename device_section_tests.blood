@@ -62,6 +62,18 @@ test "chapter window loads the saved spine, turns both ways and follows local bo
         next.dispatch(.OpenSection { spine: 0 }, mut c)
         assert next.books[0].section_error && next.books[0].device_position() == .Some(saved)
         assert next.flow.owns(next.books[0]) && next.books[0].text == ["Fifth", "End"]
+        next.books[0].section_error = false
+        next.books[0].marks[0].position = .Some(Position { spine: 0, paragraph: 0 })
+        next.dispatch(.Show { panel: .Marks }, mut c)
+        next.dispatch(.Jump { index: 0 }, mut c)
+        assert next.panel == .Marks && next.books[0].section_error && next.books[0].device_position() == .Some(saved)
+        let scene = ui.Scene.new<Msg>(320.0, 340.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(next, mut shell, ui.OutlineText {}, draw_book_window)
+        let panel = ui.key("window").child("page").child("panel")
+        let .Some(error) = scene.rect_of(panel.child("section-error")) else { assert false; return }
+        let .Some(list) = scene.rect_of(next.reading_panel(0)) else { assert false; return }
+        assert error.y >= 0.0 && error.h > 0.0 && error.y + error.h <= list.y + 0.1
     }
 }
 

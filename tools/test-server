@@ -55,13 +55,19 @@ with zipfile.ZipFile('fixtures/mail.epub') as source:
                     data = data.replace(b'</dc:title>', f' {i}</dc:title>'.encode())
                     data = data.replace(b'</dc:identifier>', f'-{i}</dc:identifier>'.encode())
                     data = data.replace(b'</manifest>', b'<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>')
-                    for section in (2, 3):
+                    # Exercise both verified whole files and ranged ZIPs above
+                    # the eager markup limit without changing shelf counts.
+                    grouped = i in (52, 53)
+                    for section in range(2, 12 if grouped else 4):
                         key = f'part{section}'
                         manifest = f'<item id="{key}" href="{key}.xhtml" media-type="application/xhtml+xml"/>'
                         data = data.replace(b'</manifest>', manifest.encode() + b'</manifest>')
                         data = data.replace(b'</spine>', f'<itemref idref="{key}"/></spine>'.encode())
                         body = f'<h1>Station {section}</h1><p>The lantern is lit.</p><p>The last letter arrives.</p>'
-                        out.writestr(key + '.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + body + '</body></html>')
+                        if grouped:
+                            body += ' ' * 1760000
+                        out.writestr(key + '.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + body + '</body></html>',
+                                     compress_type=zipfile.ZIP_DEFLATED if i == 52 else zipfile.ZIP_STORED)
                 out.writestr(name, data)
             out.write('fixtures/mail.png', 'cover.png')
 PY

@@ -141,7 +141,7 @@ fn State.request_for(s: State) -> Option<Request> {
         .Ebook => {
             let .Some(track) = s.epub_track() else { return .None }
             if c.ranged is .Some(r) {
-                if !r.matches(track) { return .None }
+                if !r.matches(track) || !s.owns_turn(r) { return .None }
             } else if track.bytes > EPUB_WHOLE { return .None }
             .Some(Request { path: track.path.clone(), token: bearer.clone(), limit: track.bytes, timeout_ms: 180000 })
         }
@@ -220,6 +220,11 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = .Catalog
     } else if !s.net.decisions.checking.is_empty() && !s.net.decisions.failed && s.net.progress.pending.is_none() {
         s.net.job = .CheckDecisions
+    } else if s.current is .Some(i) && i < s.books.len() && s.books[i].next_group is .Some(n) &&
+        s.net.progress.pending.is_none() && !s.net.opening() && s.epub_track() is .Some(track) && track.bytes > EPUB_WHOLE {
+        // A queued turn takes the same priority as opening a book. Let a
+        // disposable picture or activity read yield after required saves.
+        s.server_section(n)
     } else if s.net.load_book {
         s.net.load_book = false
         s.net.ranged = .None
@@ -296,6 +301,7 @@ fn State.yield_cover(mut s: State) -> bool {
 }
 
 fn State.network_error(mut s: State, reason: str) {
+    if s.net.ranged is .Some(r) && r.turn.is_some() { s.turn_failed(false) }
     s.net.ranged = .None
     s.net.walk = CatalogWalk {}
     s.net.discard_pages()
@@ -519,7 +525,7 @@ fn State.look_result(mut s: State, job: Job, code: i32, data: str) {
     }
 }
 
-priv fn Connection.can_renew(c: Connection) -> bool {
+fn Connection.can_renew(c: Connection) -> bool {
     c.job != .Login && c.job != .Discover && c.job != .Renew && c.retry == .Idle && !c.tokens.refreshToken.is_empty()
 }
 
@@ -569,6 +575,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.net.job = .Renew
         return
     }
+    let turning = s.net.ranged is .Some(r) && r.turn.is_some()
     if job == .Ebook && code != 200 {
         if std.mem.replace(mut s.net.ranged, .None) is .Some(r) && transient_range(code) && r.retry_at == 0 {
             r.retry_at = now_ms.saturating_add(750)
@@ -577,6 +584,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         }
     }
     if job == .Renew && s.net.retry == .Ebook && code != 200 { s.net.ranged = .None }
+    if turning && code != 200 && (job == .Ebook || job == .Renew) {
+        let changed = job == .Ebook && (code == -4 || code == 412 || code == 416)
+        if changed { s.net.notice = "This edition changed. Refresh the library and try again." }
+        s.turn_failed(job == .Ebook && !changed)
+    }
     s.net.job = .Idle
     if job == .Logout || (job == .Renew && s.net.retry == .Logout && code != 200) {
         let note = if code == 200 { s.net.notice.clone() } else { "Signed out locally. The server couldn’t confirm sign-out." }
@@ -706,6 +718,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         return
     }
     if job == .Ebook {
+        if turning && code != 200 { return }
         if s.net.ranged.is_some() {
             if !s.receive_window(move bytes) { return }
         } else if code == -4 || code == 412 || code == 416 {
@@ -714,13 +727,17 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         if s.net.handoff.preparing.is_some() {
             s.panel = .Details
             if !s.net.read_error.is_empty() { s.failed_timing() }
-            else if s.current is .Some(i) && !s.books[i].unreadable.is_empty() &&
+            else if s.current is .Some(i) && (!s.books[i].unreadable.is_empty() || !s.books[i].deferred.is_empty()) &&
                 s.net.handoff.preparing is .Some(target) {
                 s.net.handoff = Handoff {}
-                if target == .Along { s.net.read_error = "Read Along needs a complete ebook. Try Read or Listen." }
-                else {
+                let large = s.books[i].unreadable.is_empty()
+                if target == .Along {
+                    s.net.read_error = if large { "This ebook is too large for Read Along. Try Read or Listen." }
+                        else { "Read Along needs a complete ebook. Try Read or Listen." }
+                } else {
                     s.enter_mode(target)
-                    s.net.notice = "Part of the ebook is unavailable. Only this edition’s place will update."
+                    s.net.notice = if large { "This ebook is too large to sync with the audiobook. Only this edition’s place will update." }
+                        else { "Part of the ebook is unavailable. Only this edition’s place will update." }
                 }
             }
         }

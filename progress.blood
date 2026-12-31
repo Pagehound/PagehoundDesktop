@@ -237,7 +237,7 @@ priv fn State.apply_receipt(mut s: State, code: i32, data: str) {
                 s.net.progress.reject(conflict)
                 return
             }
-            if mate.kind == "epub" && !s.books[i].positions.is_empty() {
+            if mate.kind == "epub" && !s.books[i].positions.is_empty() && s.books[i].deferred.is_empty() {
                 // Accept the server revision even when a damaged chapter cannot
                 // be shown. A newer local jump still owns the reader position.
                 let update = op.consent || !s.books[i].text_waiting

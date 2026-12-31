@@ -1,0 +1,113 @@
+namespace pagehound_desktop
+
+// A turn stays in the reader with the previous text mounted. Only the
+// single active .Ebook worker can supply a new group. Its owner also pins
+// the revision after any earlier paragraph saves have been acknowledged.
+@derive(Eq)
+struct ChapterTurn {
+    edition: EditionStamp
+    revision: u64
+    spine: u64
+    panel: Panel
+    user: str
+    origin: str
+    server: ServerId
+}
+
+priv fn State.chapter_owner(s: State, i: u64, spine: u64) -> Option<ChapterTurn> {
+    let .Some(a) = s.net.account else { return .None }
+    let .Some(server) = s.net.server else { return .None }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.ebook) else { return .None }
+    let ed = b.editions[j]
+    if !s.online() || !a.download || !s.net.permitted(a, ed) || s.mode != .Read ||
+        (s.panel != .None && !(s.panel == .Reading && s.reading_tab == .Contents)) ||
+        s.preview.is_some() || !b.pending_section(spine) || b.source.is_some() || s.net.busy_book(b) ||
+        s.net.progress.conflict || s.net.progress.changed || !s.net.progress.problem.is_empty() ||
+        s.net.loading() || s.net.reload || !s.net.check_media.is_empty() { return .None }
+    let stamp = ed.stamp(s.net.advertised)
+    if b.text_owner != .Some(stamp.clone()) { return .None }
+    .Some(ChapterTurn { edition: stamp, revision: ed.revision(), spine, panel: s.panel,
+        user: a.userId.clone(), origin: s.net.origin.clone(), server: server.clone() })
+}
+
+fn State.owns_turn(s: State, r: RangeBook) -> bool {
+    let .Some(turn) = r.turn else { return true }
+    let .Some(i) = s.current else { return false }
+    if i >= s.books.len() || s.books[i].next_group != .Some(turn.spine) || r.focus != .Some(turn.spine) ||
+        s.net.progress.pending.is_some() || s.books[i].text_waiting { return false }
+    s.chapter_owner(i, turn.spine) == .Some(turn.clone())
+}
+
+fn State.turn_failed(mut s: State, report: bool = true) {
+    if s.current is .Some(i) && i < s.books.len() && s.books[i].next_group.is_some() {
+        s.books[i].next_group = .None
+        s.books[i].section_error = report && s.net.progress.problem.is_empty()
+    }
+}
+
+// A reader action may reach us between completion of a range request and
+// the next poll. Honor the server's access decision before dispatching it.
+fn State.stop_turn(mut s: State) -> bool needs { HTTPS, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.job == .Ebook && s.net.request != 0 && s.net.ranged is .Some(active) && active.turn.is_some() {
+        let status = HTTPS.status(s.net.request)
+        if status == 403 || status == 404 || status == 426 || (status == 401 && !s.net.can_renew()) {
+            HTTPS.drop(std.mem.replace(mut s.net.request, 0))
+            s.checkpoint_disconnect(status)
+            if s.net.progress.dirty { s.prepare_places() }
+            s.receive(status, [])
+            return true
+        }
+    }
+    if s.net.ranged is .Some(r) && r.turn.is_some() {
+        s.net.ranged = .None
+        if s.net.job == .Ebook {
+            if s.net.request != 0 { HTTPS.drop(std.mem.replace(mut s.net.request, 0)) }
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.retry == .Ebook {
+            // Finish the token rotation without resuming the cancelled read.
+            s.net.retry = .NoResume
+        }
+    }
+    false
+}
+
+fn State.publish_turn(mut s: State, i: u64, spine: u64, move group: Book) {
+    let turning = s.panel == .None && s.books[i].blocked_section.is_none()
+    let .Some(n) = s.books[i].group_destination(move group, spine, turning) else { s.turn_failed(); return }
+    s.books[i].section_error = false
+    if n == s.books[i].sections {
+        if s.books[i].next_group == .Some(spine) { s.books[i].next_group = .None }
+        return
+    }
+    s.books[i].next_group = .None
+    let started = s.books[i].started
+    s.land_group(i, Position { spine: n, paragraph: 0 }, .None, started)
+    if s.books[i].blocked_section.is_none() { s.queue_text(i) }
+}
+
+// Pump at most one group per event, including long runs of image-only pages.
+fn State.server_section(mut s: State, spine: u64) {
+    let .Some(i) = s.current else { return }
+    if i >= s.books.len() || !s.online() || s.net.opening() || !s.books[i].pending_section(spine) { return }
+    s.flush_text_place()
+    s.books[i].next_group = .Some(spine)
+    let .Some(owner) = s.chapter_owner(i, spine) else { s.turn_failed(); return }
+    let .Some(file) = s.epub_track() else { s.turn_failed(); return }
+    if s.net.progress.pending.is_some() { return }
+    if s.books[i].text_waiting { s.turn_failed(); return }
+    if file.bytes <= EPUB_WHOLE {
+        let group = Book { title: "", author: "", ebook: "", audio: "" }
+        if s.books[i].verified_zip.len() != file.bytes ||
+            !(group.load_epub(s.books[i].verified_zip, .Some(spine)) ?? false) { s.turn_failed(); return }
+        s.publish_turn(i, spine, move group)
+        return
+    }
+    if s.net.job != .Idle { return }
+    let r = RangeBook.new(file.bytes, file.path, file.sha256)
+    r.focus = .Some(spine)
+    r.turn = .Some(move owner)
+    s.net.ranged = .Some(move r)
+    s.net.job = .Ebook
+}
