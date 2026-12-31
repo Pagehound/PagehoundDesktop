@@ -16,6 +16,7 @@ struct SystemControls {
     owner: Option<ControlOwner> = .None
     epoch: u64 = 0
     active: bool = false
+    discard: bool = false
 }
 
 fn State.control_owner(s: State) -> Option<ControlOwner> {
@@ -60,6 +61,7 @@ fn Book.chapter_steps(b: Book) -> ChapterSteps {
 }
 
 fn State.sync_controls(mut s: State) needs { Audio } {
+    let discard = std.mem.replace(mut s.controls.discard, false)
     let target = s.control_owner()
     if target != s.controls.owner {
         s.controls.owner = move target
@@ -82,12 +84,13 @@ fn State.sync_controls(mut s: State) needs { Audio } {
         if steps.previous.is_some() { flags += 4 }
         if steps.next.is_some() { flags += 8 }
     }
+    if discard { flags += 32 }
     s.controls.active = Audio.watch(s.controls.epoch, micros(frame), micros(b.duration), flags,
         s.player.quarters.to_i32()) != 0
 }
 
 fn State.media_key(s: State) -> Option<Msg> needs { Audio } {
-    if !s.controls.active { return .None }
+    if !s.controls.active || s.controls.discard { return .None }
     s.control_action(Audio.take(s.controls.epoch))
 }
 

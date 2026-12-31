@@ -100,6 +100,94 @@ API int ph_digest_finish(void *handle, const char *expected) {
     return !memcmp(hex, expected, sizeof hex);
 }
 
+// SDL's PulseAudio backend can cache the old default until a sink itself
+// changes. Subscribe to server changes as well, on the same sound server
+// SDL is already using. Dispatch only from the caller, without waiting.
+#if defined(__linux__) && __has_include(<pulse/pulseaudio.h>)
+#include <pulse/pulseaudio.h>
+#define PULSE_SYMBOLS(X) \
+    X(pa_mainloop_new) X(pa_mainloop_free) X(pa_mainloop_get_api) X(pa_mainloop_iterate) \
+    X(pa_context_new) X(pa_context_connect) X(pa_context_disconnect) X(pa_context_unref) \
+    X(pa_context_get_state) X(pa_context_set_subscribe_callback) X(pa_context_subscribe) \
+    X(pa_context_get_sink_info_by_name) X(pa_operation_unref)
+#define FIELD(sym) __typeof__(&sym) sym;
+typedef struct {
+    PULSE_SYMBOLS(FIELD)
+    void *lib;
+    pa_mainloop *loop;
+    pa_context *context;
+    const char *output;
+    int watching, changed;
+} PulseWatch;
+#undef FIELD
+
+static void close_watch(PulseWatch *w) {
+    if (w->context) {
+        w->pa_context_disconnect(w->context);
+        w->pa_context_unref(w->context);
+    }
+    if (w->loop) w->pa_mainloop_free(w->loop);
+    if (w->lib) SDL_UnloadObject(w->lib);
+    *w = (PulseWatch){0};
+}
+
+static void open_watch(PulseWatch *w, const char *output) {
+    w->lib = SDL_LoadObject("libpulse.so.0");
+    if (!w->lib) return;
+#define RESOLVE(sym) if (!(w->sym = SDL_LoadFunction(w->lib, #sym))) goto fail;
+    PULSE_SYMBOLS(RESOLVE)
+#undef RESOLVE
+    w->output = output;
+    w->loop = w->pa_mainloop_new();
+    if (!w->loop) goto fail;
+    w->context = w->pa_context_new(w->pa_mainloop_get_api(w->loop), "Pagehound");
+    if (w->context && !w->pa_context_connect(w->context, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL)) return;
+fail:
+    close_watch(w);
+}
+#undef PULSE_SYMBOLS
+
+static void sink_info(pa_context *ctx, const pa_sink_info *sink, int end, void *data) {
+    PulseWatch *w = data;
+    if (sink && sink->description && strcmp(sink->description, w->output)) w->changed = 1;
+}
+
+static void server_change(pa_context *ctx, pa_subscription_event_type_t type, uint32_t index, void *data) {
+    PulseWatch *w = data;
+    pa_operation *op = w->pa_context_get_sink_info_by_name(ctx, NULL, sink_info, w);
+    if (op) w->pa_operation_unref(op);
+}
+
+// -1 means use the SDL default query instead.
+static int output_switched(PulseWatch *w) {
+    if (!w->loop) return -1;
+    for (int i = 0; i < 8; ++i) {
+        if (w->pa_mainloop_iterate(w->loop, 0, NULL) <= 0) break;
+    }
+    pa_context_state_t state = w->pa_context_get_state(w->context);
+    if (!PA_CONTEXT_IS_GOOD(state)) {
+        int changed = w->changed;
+        close_watch(w);
+        return changed ? 1 : -1;
+    }
+    if (!w->watching && state == PA_CONTEXT_READY) {
+        w->watching = 1;
+        w->pa_context_set_subscribe_callback(w->context, server_change, w);
+        pa_operation *op = w->pa_context_subscribe(w->context, PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL);
+        if (!op) { close_watch(w); return -1; }
+        w->pa_operation_unref(op);
+        // Cover a change between opening the decoder and subscribing.
+        server_change(w->context, PA_SUBSCRIPTION_EVENT_SERVER, 0, w);
+    }
+    return w->changed;
+}
+#else
+typedef struct { int unused; } PulseWatch;
+static void close_watch(PulseWatch *w) {}
+static void open_watch(PulseWatch *w, const char *output) {}
+static int output_switched(PulseWatch *w) { return -1; }
+#endif
+
 static const char *const formats[] = {"mp3", "mov", "ogg", "flac", "wav", "aac"};
 // Only exact packet offsets and timestamps leave the worker. The Blood
 // owner keeps at most one track in memory, never compressed audio or URLs.
@@ -112,6 +200,9 @@ typedef struct {
     SDL_cond *available;
     SDL_Thread *worker;
     SDL_AudioDeviceID device;
+    char *output;
+    PulseWatch watch;
+    uint32_t checked;
     int codec, waiting, cancelled, end, tail;
     uint64_t size, cursor, start, count, wanted, queued;
     double offset, duration, speed;
@@ -417,11 +508,50 @@ API void ph_stream_close(uint64_t id, uint8_t *out, size_t len) {
     }
     SDL_free(s->anchors);
     if (s->device) SDL_CloseAudioDevice(s->device);
+    close_watch(&s->watch);
+    SDL_free(s->output);
     if (s->available) SDL_DestroyCond(s->available);
     if (s->mutex) SDL_DestroyMutex(s->mutex);
     SDL_memset(s->bytes, 0, sizeof s->bytes);
     SDL_free(s);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+// Open a known default by name. On removal the named stream stops instead
+// of following a system fallback to the speakers. Some SDL backends have
+// no named default. Keep their ordinary open path and explicit overrides.
+static char *default_output(void) {
+    SDL_AudioSpec spec = {0};
+    char *name = NULL;
+    if (SDL_GetDefaultAudioInfo(&name, &spec, 0) == 0 && name && *name) return name;
+    SDL_free(name);
+    return NULL;
+}
+
+static char *named_output(void) {
+    const char *driver = SDL_GetCurrentAudioDriver();
+    if (!driver || SDL_getenv("SDL_AUDIO_DEVICE_NAME") ||
+        (!strcmp(driver, "pulseaudio") && SDL_getenv("PULSE_SINK")) ||
+        (!strcmp(driver, "alsa") && SDL_getenv("AUDIODEV"))) return NULL;
+    char *name = default_output();
+    if (!name) return NULL;
+    int count = SDL_GetNumAudioDevices(0);
+    for (int i = 0; i < count; ++i) {
+        const char *candidate = SDL_GetAudioDeviceName(i, 0);
+        if (candidate && !strcmp(candidate, name)) return name;
+    }
+    SDL_free(name);
+    return NULL;
+}
+
+// Opaque comparison only. Neither the name nor the number is persisted.
+API uint64_t ph_stream_route(uint64_t id) {
+    Stream *s = (Stream *)(uintptr_t)id;
+    if (!s || !s->output) return 0;
+    uint64_t key = UINT64_C(14695981039346656037);
+    for (const unsigned char *p = (const unsigned char *)s->output; *p; ++p)
+        key = (key ^ *p) * UINT64_C(1099511628211);
+    return key ? key : 1;
 }
 
 API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double duration, double speed, int32_t silent,
@@ -451,8 +581,11 @@ API uint64_t ph_stream_open(uint64_t size, int32_t codec, double start, double d
     SDL_AudioSpec spec = { .freq=48000, .format=AUDIO_S16SYS, .channels=2, .samples=512 };
     if (!s->mutex || !s->available || (silent && (!SDL_GetCurrentAudioDriver() ||
         strcmp(SDL_GetCurrentAudioDriver(), "dummy")))) goto fail;
-    s->device = SDL_OpenAudioDevice(NULL, 0, &spec, NULL, 0);
+    if (!silent) s->output = named_output();
+    s->checked = SDL_GetTicks();
+    s->device = SDL_OpenAudioDevice(s->output, 0, &spec, NULL, 0);
     if (!s->device) goto fail;
+    if (s->output && !strcmp(SDL_GetCurrentAudioDriver(), "pulseaudio")) open_watch(&s->watch, s->output);
     SDL_PauseAudioDevice(s->device, 0);
     s->worker = SDL_CreateThread(worker, "audiobook", s);
     if (s->worker) return (uintptr_t)s;
@@ -484,12 +617,25 @@ API void ph_stream_feed(uint64_t id, uint64_t at, const unsigned char *buf, size
 // A stalled download cannot advance this clock. EOF waits for the device.
 API double ph_stream_clock(uint64_t id) {
     Stream *s = (Stream *)(uintptr_t)id;
+    // Ask for the system default sparingly and never under the decoder
+    // lock. A named stream may remain alive on the previous output.
+    int switched = output_switched(&s->watch);
+    if (switched > 0) return -4;
+    if (switched < 0 && s->output && SDL_GetTicks() - s->checked >= 1000) {
+        // An exclusive device can be busy while we hold it. A failed
+        // lookup is inconclusive. SDL_AUDIO_STOPPED is still definitive.
+        char *name = default_output();
+        int changed = name && strcmp(name, s->output);
+        SDL_free(name);
+        s->checked = SDL_GetTicks();
+        if (changed) return -4;
+    }
     SDL_LockMutex(s->mutex);
     uint32_t pending = SDL_GetQueuedAudioSize(s->device);
     uint64_t played = s->queued > pending ? s->queued - pending : 0;
     if (SDL_GetAudioDeviceStatus(s->device) == SDL_AUDIO_STOPPED) {
         SDL_UnlockMutex(s->mutex);
-        return -2;
+        return -4;
     }
     double time = s->end && !pending ? s->end :
         played ? s->offset + played * s->speed / 192000.0 : -1;

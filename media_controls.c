@@ -17,11 +17,12 @@
 #define PLAYER ROOT ".Player"
 #define PATH "/org/mpris/MediaPlayer2"
 #define COMMANDS 8
-enum { PLAYING = 1, SEEK = 2, BACK = 4, FORWARD = 8, DRAG = 16 };
+enum { PLAYING = 1, SEEK = 2, BACK = 4, FORWARD = 8, DRAG = 16, DISCARD = 32 };
 typedef struct {
     uint64_t id;
     int64_t at, length;
     int flags, quarters;
+    uint64_t generation;
 } Transport;
 
 static struct {
@@ -141,7 +142,7 @@ static void call(GDBusConnection *conn, const char *sender, const char *path,
     }
     pthread_mutex_lock(&host.lock);
     int live = t.id && t.id == (uintptr_t)owner && t.id == host.current.id &&
-               !((t.flags | host.current.flags) & DRAG);
+               t.generation == host.current.generation && !((t.flags | host.current.flags) & DRAG);
     int full = host.used == COMMANDS;
     if (live && action && !full) {
         host.queue[host.used].action = action;
@@ -251,8 +252,15 @@ int32_t ph_controls_watch(uint64_t id, int64_t at, int64_t length, int32_t flags
         }
     }
     Transport old = host.current;
-    if (id != old.id || (flags & DRAG) || ((flags ^ old.flags) & SEEK)) host.used = 0;
-    host.current = (Transport){id, at, length, flags, quarters};
+    // An in-flight callback may still hold a pre-interruption snapshot
+    // even when the book and all advertised capabilities stay the same.
+    uint64_t generation = old.generation;
+    if (id != old.id || (flags & (DRAG | DISCARD)) || ((flags ^ old.flags) & SEEK)) {
+        host.used = 0;
+        ++generation;
+    }
+    flags &= ~DISCARD;
+    host.current = (Transport){id, at, length, flags, quarters, generation};
     if (host.context && (id != old.id || flags != old.flags || quarters != old.quarters || length != old.length || at != old.at))
         io.g_main_context_wakeup(host.context);
     int available = host.started == 1;

@@ -506,7 +506,9 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
                 let title = type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)
                 let used: f32 = if shape { 290.0 + std.num.min<f32>(240.0, width * 0.26) } else if skip { 282.0 } else if width >= 440.0 { 170.0 } else { 122.0 }
                 v.text("title", fit_line(mut v, b.title, title, width - used), v.style(title))
-                let time = if p.changed_recording() { "Recording changed" } else if p.failed { "Playback stopped" }
+                let time = if p.changed_recording() { "Recording changed" }
+                    else if p.failed && p.failure == .Interrupted { "Output changed" }
+                    else if p.failed { "Playback stopped" }
                     else if p.reconnecting { "Reconnecting…" } else if p.buffering { "Buffering…" }
                     else { "${timestamp(b.frame)} / ${timestamp(b.duration)}" }
                 v.text("time", time, v.style(type_style(t.tint(0.74), 14.0)))

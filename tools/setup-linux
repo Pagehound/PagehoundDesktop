@@ -15,7 +15,7 @@ trap 'rm -rf "$download"' EXIT
 (
     cd "$download"
     apt-get download clang-19 lld-19 libllvm19 libclang-cpp19 libclang-common-19-dev \
-        llvm-19-linker-tools libxcb-randr0-dev libsdl2-dev libcurl4-openssl-dev
+        llvm-19-linker-tools libxcb-randr0-dev libpulse-dev libsdl2-dev libcurl4-openssl-dev
 )
 for pkg in "$download"/*.deb; do dpkg-deb -x "$pkg" .; done
 url="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-${arch%%-*}-release.zip"
@@ -24,7 +24,7 @@ echo "$sha  $download/wgpu.zip" | sha256sum -c -
 unzip -oq "$download/wgpu.zip" 'include/*' 'lib/libwgpu_native.so'
 mkdir -p include/clang
 cp -R usr/lib/llvm-19/lib/clang/19/include include/clang/
-cp -R usr/include/xcb usr/include/SDL2 usr/include/"$arch"/curl include/
+cp -R usr/include/xcb usr/include/pulse usr/include/SDL2 usr/include/"$arch"/curl include/
 cp usr/include/"$arch"/SDL2/_real_SDL_config.h include/SDL2/
 cp /usr/include/xcb/*.h include/xcb/
 for file in libSDL2-2.0.so.0 libxcb-randr.so.0 libcurl.so.4; do

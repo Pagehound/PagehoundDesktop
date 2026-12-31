@@ -7,6 +7,7 @@ extern service Media {
     fn wanted(id: u64) -> i64 = "ph_stream_wanted"
     fn feed(id: u64, offset: u64, data: [u8]) = "ph_stream_feed"
     fn clock(id: u64) -> f64 = "ph_stream_clock"
+    fn route(id: u64) -> u64 = "ph_stream_route"
     fn close(id: u64, mut index: [u8]) = "ph_stream_close"
 }
 
@@ -42,6 +43,7 @@ enum TailPolicy { Forget, Retain }
 
 struct Stream {
     handle: u64 = 0
+    route: u64 = 0
     file: u64 = 0
     item: str = ""
     generation: str = ""
@@ -190,7 +192,17 @@ fn to_frame(seconds: f64) -> u64 {
     std.f64.round(std.num.clamp<f64>(seconds, 0.0, 31536000.0) * RATE.to_f64()).to_u64()
 }
 
-fn State.play_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
+// A disconnected device can discard its whole queue. Only the previous
+// verified frame is safe to checkpoint, even when the last track was ending.
+fn State.output_changed(mut s: State) needs { HTTPS, Media } {
+    s.audio_checkpoint()
+    s.stop_stream(true, .Retain)
+    s.player.failure = .Interrupted
+    s.player.speed_menu = .None
+    s.controls.discard = true
+}
+
+fn State.play_stream(mut s: State, prior_route: u64 = 0) needs { HTTPS, Media, std.sys.Fs } {
     let tail = std.mem.replace(mut s.stream.tail, AudioTail {})
     s.stop_stream()
     let .Some(i) = s.audio_index() else { return }
@@ -238,7 +250,18 @@ fn State.play_stream(mut s: State) needs { HTTPS, Media, std.sys.Fs } {
     s.stream.generation = b.editions[j].generation.clone()
     s.stream.handle = id
     s.stream.track = index
-    if id == 0 { s.stop_stream(true); return }
+    if id == 0 {
+        s.controls.discard = true
+        s.stop_stream(true, .Retain)
+        return
+    }
+    // A seek, speed change or track transition reopens the decoder. Check
+    // the new output before supplying even the first byte of narration.
+    s.stream.route = Media.route(id)
+    if prior_route != 0 && prior_route != s.stream.route {
+        s.output_changed()
+        return
+    }
     s.player.failed = false
     s.player.playing = id != 0
     s.player.buffering = id != 0
@@ -411,6 +434,7 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
     let track = s.books[i].editions[j].tracks[s.stream.track]
     let clock = Media.clock(s.stream.handle)
     if clock == -1.0 { s.stream.sampled = .None; return }
+    if clock == -4.0 { s.output_changed(); return }
     if clock == -3.0 {
         s.stream.tail = AudioTail {}
         s.stream.replay = false
@@ -430,7 +454,7 @@ priv fn State.sample_audio(mut s: State, advance: bool) needs { HTTPS, Media, st
             if before != s.cover_rank(i) { s.queue_covers() }
         }
         s.audio_checkpoint(end)
-        if end || !advance { s.stop_stream() } else { s.play_stream() }
+        if end || !advance { s.stop_stream() } else { s.play_stream(s.stream.route) }
         return
     }
     if clock < 0.0 || !std.f64.is_finite(clock) {
@@ -529,15 +553,23 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
             if s.player.playing { s.sample_audio(true) }
             // Sampling at EOF already opened the next track at the new rate.
             // Otherwise keep an underestimated track playing until actual EOF.
-            if s.player.playing && s.stream.track == track && (s.stream.tail.clock == 0.0 || s.player.buffering) { s.play_stream() }
+            if s.player.playing && s.stream.track == track && (s.stream.tail.clock == 0.0 || s.player.buffering) { s.play_stream(s.stream.route) }
         }
         return true
     }
     // A pointer gesture owns the preview until release or cancellation.
     if s.player.drag.is_some() && (msg is .Seek || msg is .Narrate || msg is .Skip) { return true }
     let resume = s.player.playing
+    let route = s.stream.route
+    // Absolute jumps do not need the old position. Check for a reported
+    // disconnect before closing even an unnamed device, without applying EOF.
+    if resume && s.stream.handle != 0 && (msg is .Seek || msg is .Narrate) && Media.clock(s.stream.handle) == -4.0 {
+        s.output_changed()
+        return true
+    }
     if msg is .Skip || msg is .Scrub { kind: .Start, frame: _ } {
         s.sample_audio(false)
+        if resume && s.player.failed && s.player.failure == .Interrupted { return true }
         if s.player.failed { resume = false }
     }
     let frame = s.books[i].frame
@@ -545,11 +577,12 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if msg is .Scrub { kind, frame: target } {
         if kind is .Start {
             s.stop_stream(s.player.failed, .Retain)
-            s.player.drag = .Some(Scrub { origin: frame, resume })
+            s.player.drag = .Some(Scrub { origin: frame, resume, route })
         }
         let .Some(d) = s.player.drag else { return true }
         if kind is .Move || kind is .Start { s.books[i].frame = std.num.min(target, end); return true }
         resume = d.resume
+        route = d.route
         frame = if kind is .Cancel { d.origin } else { target }
         s.player.drag = .None
     } else if msg is .Narrate { item, timing, row } {
@@ -566,6 +599,6 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     s.books[i].frame = std.num.min(frame, end)
     if s.audio_mode() == .Along { s.books[i].follow_clock() }
     if !(msg is .Scrub { kind: .Cancel, frame: _ }) { s.stream.replay = false; s.audio_checkpoint() }
-    if resume && frame < end { s.play_stream() }
+    if resume && frame < end { s.play_stream(route) }
     true
 }

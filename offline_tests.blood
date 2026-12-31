@@ -491,6 +491,14 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         assert !q.player.playing && q.preview.is_some()
         q.update_client(.FinishLook { apply: false }, mut c)
         assert !q.player.playing && q.kept.index.books[0].changed
+        // An automatic decoder reopen may not send the book to a
+        // replacement output, even on a verified local download.
+        q.update_client(.Play, mut c)
+        assert q.player.playing
+        q.stream.route = 11
+        q.update_client(.Seek { frame: 2 * RATE }, mut c)
+        assert !q.player.playing && q.player.failure == .Interrupted && !q.books[0].finished
+        assert q.kept.index.books[0].sound is .Some(saved) && saved.frame == 2 * RATE && !saved.finished
         let end = q.books[0].duration
         q.update_client(.Seek { frame: end - RATE / 2 }, mut c)
         q.update_client(.Play, mut c)

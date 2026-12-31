@@ -60,7 +60,7 @@ sudo apt install build-essential bubblewrap curl dpkg-dev unzip \
   libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0 libcurl4t64 libgtk-3-0t64
 ```
 
-Run [the setup script](../tools/setup-linux) again if your SDK predates server support. It downloads Clang 19, LLD, SDL2, libcurl and RandR headers, and wgpu-native 29.0.1.1 into `.blood/linux`. The [Blood wrapper](../tools/blood-linux) uses Bubblewrap to make the headers available during compilation.
+Run [the setup script](../tools/setup-linux) again if your SDK predates the audio output checks. It downloads Clang 19, LLD, SDL2, PulseAudio, libcurl and RandR headers, and wgpu-native 29.0.1.1 into `.blood/linux`. The [Blood wrapper](../tools/blood-linux) uses Bubblewrap to make the headers available during compilation.
 
 ```sh
 tools/setup-linux
@@ -75,7 +75,7 @@ Launch `./pagehound_desktop` from the repository root so it can find `assets/` a
 
 ### Audiobook checks
 
-Run [tools/test-media-keys](../tools/test-media-keys) after building to exercise the Linux player on a private session bus and virtual display. It uses Python 3, FFmpeg, dbus-run-session, gdbus, Xvfb, xauth, xwininfo and xdotool. Both Linux AppImage jobs run the same test on the extracted executable. The app loads GIO on demand. Playback works without a session bus or with PAGEHOUND_NO_MPRIS=1.
+Run [tools/test-media-keys](../tools/test-media-keys) after building to exercise the Linux player on a private session bus and virtual display. It uses Python 3, FFmpeg, dbus-run-session, gdbus, Xvfb, xauth, xwininfo and xdotool. Use `tools/test-media-keys ./pagehound_desktop --routes` to also check output changes. This test runs a private PulseAudio daemon with two silent sinks and uses pactl. Both Linux AppImage jobs run the extended test on the extracted executable. The app loads GIO on demand. Playback works without a session bus or with PAGEHOUND_NO_MPRIS=1.
 
 After building on Linux, run `tools/test-audio-tempo` to measure pitch, duration and the playback clock. Run `tools/test-audio-seek` to check the number of reads for late MP3 seeks. Both checks use Python 3 and the FFmpeg command-line tool to generate temporary fixtures. They use SDL's disk and dummy drivers so playback stays silent.
 

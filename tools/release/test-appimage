@@ -20,7 +20,7 @@ export XDG_DATA_HOME="$tmp/data" SDL_AUDIODRIVER=dummy APPIMAGE_EXTRACT_AND_RUN=
 unset WAYLAND_DISPLAY
 timeout 30 "$app/usr/bin/Pagehound" --check-audio "$folder"
 test ! -e "$app/fixtures"
-"$media_test" "$app/usr/bin/Pagehound"
+"$media_test" "$app/usr/bin/Pagehound" --routes
 timeout 90 xvfb-run -a bash -ec '
     "$1" &
     pid=$!

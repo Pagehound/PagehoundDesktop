@@ -17,7 +17,7 @@ extern service Audio {
 const RATE: u64 = 16000
 
 @derive(Copy, Eq)
-enum AudioFailure { Output, Connection, Recording }
+enum AudioFailure { Output, Interrupted, Connection, Recording }
 
 fn Player.changed_recording(p: Player) -> bool { p.failed && p.failure == .Recording }
 
@@ -40,7 +40,7 @@ struct Player {
 }
 
 @derive(Copy)
-struct Scrub { origin: u64, resume: bool }
+struct Scrub { origin: u64, resume: bool, route: u64 = 0 }
 
 // One queue can play faster or slower than the recording. Anchor every
 // seek to its exact source frame, including a short final partial window.

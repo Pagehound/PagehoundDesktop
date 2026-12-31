@@ -7,7 +7,7 @@ dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_RUNTIME_DIR="$dir/run" XDG_CONFIG_HOME="$dir/config"
 export SDL_AUDIODRIVER=dummy
-unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY
+unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY SDL_AUDIO_DEVICE_NAME PULSE_SINK AUDIODEV
 export PAGEHOUND_NO_MPRIS=0
 mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/Pagehound/Desktop"
 cat > "$dir/private.conf" <<'EOF'
@@ -32,10 +32,35 @@ entry = dict(source=src, rating=0, frame=16000*11, paragraph=0, recent=1, added=
 (folder / "source").write_text("device")
 PY
 timeout 75 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a -s '-screen 0 1370x920x24' \
-    bash -seu -- "${1:-./pagehound_desktop}" <<'SH'
+    bash -seu -- "${1:-./pagehound_desktop}" "${2:-}" <<'SH'
+# No module probes hardware. Both test endpoints discard their samples.
+if [[ $2 == --routes ]]; then
+    export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/no-system"
+    export PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR" PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pagehound-test" PULSE_COOKIE="$HOME/pulse-cookie"
+    export PULSE_STATE_PATH="$HOME/pulse-state" SDL_AUDIODRIVER=pulseaudio
+    mkdir -p "$PULSE_STATE_PATH"
+    pulse_args=()
+    if [[ -n ${PAGEHOUND_PULSE_MODULES:-} ]]; then pulse_args=(-p "$PAGEHOUND_PULSE_MODULES"); fi
+    env -u PULSE_SERVER pulseaudio "${pulse_args[@]}" -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 --disable-shm=yes --log-level=error --log-target="file:$HOME/daemon.log" \
+        -L "module-null-sink sink_name=phones sink_properties=device.description=Headphones" \
+        -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pagehound-test" &
+    sound=$!
+    trap 'kill "$sound" 2>/dev/null || true' EXIT
+    pa() { pactl --server="$PULSE_SERVER" "$@"; }
+    for i in {1..50}; do pa info >/dev/null 2>&1 && break; sleep .1; done
+    phones=$(pa list short modules | awk '/module-null-sink/ {print $1}')
+    test -n "$phones"
+    pa load-module module-null-sink sink_name=speakers sink_properties=device.description=Speakers >/dev/null
+    pa set-default-sink phones
+    test "$(pa get-default-sink)" = phones
+fi
 "$1" &
 app=$!
-trap 'kill "$app" 2>/dev/null || true' EXIT
+cleanup() {
+    kill "$app" 2>/dev/null || true
+    if [[ -n ${sound:-} ]]; then kill "$sound" 2>/dev/null || true; wait "$sound" || true; fi
+}
+trap cleanup EXIT
 win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
 xdotool windowfocus "$win" windowsize "$win" 970 730
 sleep 2
@@ -69,16 +94,69 @@ expect PlaybackStatus Paused
 expect Position 11000000
 meta=$(prop Metadata)
 [[ "$meta" == *Pagehound* && "$meta" != *Lighthouse* && "$meta" != *Hidden* && "$meta" != *secret* && "$meta" != *file:* ]]
+first=$(prop Position)
 old=$(sed -n "s/.*objectpath '\([^']*\)'.*/\1/p" <<< "$meta")
 [[ -n "$old" ]]
 root=$(xwininfo -root | awk '/Window id:/ {print $4}')
 xdotool windowfocus "$root"
 player Play
 expect PlaybackStatus Playing
+moved() {
+    local position
+    for attempt in {1..60}; do
+        sleep .1
+        position=$(prop Position)
+        if [[ -n "$position" && "$position" != "$1" ]]; then return; fi
+    done
+    echo "Playback did not advance from $1" >&2
+    exit 1
+}
 player Play
-sleep .8
+moved "$first"
 expect PlaybackStatus Playing
-if [[ $(prop Position) == *11000000* ]]; then exit 1; fi
+if [[ $2 == --routes ]]; then
+    active_sink() { pa list short sink-inputs | awk 'NR == 1 {print $2}'; }
+    sink() { pa list short sinks | awk -v name="$1" '$2 == name {print $1}'; }
+    test "$(active_sink)" = "$(sink phones)"
+    pa set-default-sink speakers
+    expect PlaybackStatus Paused
+    test -z "$(active_sink)"
+    switched=$(prop Position)
+    player Play
+    expect PlaybackStatus Playing
+    moved "$switched"
+    expect PlaybackStatus Playing
+    test "$(active_sink)" = "$(sink speakers)"
+    pa set-default-sink phones
+    expect PlaybackStatus Paused
+    test -z "$(active_sink)"
+    player Play
+    expect PlaybackStatus Playing
+    test "$(active_sink)" = "$(sink phones)"
+    echo "Changing the default paused playback with both outputs connected."
+    pa unload-module "$phones"
+    expect PlaybackStatus Paused
+    stopped=$(prop Position)
+    sleep .5
+    [[ $(prop Position) == "$stopped" && -z $(active_sink) ]]
+    player Play
+    expect PlaybackStatus Playing
+    moved "$stopped"
+    test "$(active_sink)" = "$(sink speakers)"
+    echo "Output removed. Playback paused until Play opened the new device."
+    # Changing the output during a drag cannot resume on the new route.
+    xdotool windowfocus "$win" mousemove --window "$win" 395 525 mousedown 1
+    expect CanPlay false
+    phones=$(pa load-module module-null-sink sink_name=phones sink_properties=device.description=Headphones)
+    pa set-default-sink phones
+    xdotool mousemove --window "$win" 540 525 mouseup 1
+    expect CanPlay true
+    expect PlaybackStatus Paused
+    sleep .4
+    test -z "$(active_sink)"
+    echo "Scrubbing across an output change required a new Play."
+    xdotool windowfocus "$root"
+fi
 player Pause
 expect PlaybackStatus Paused
 player Pause
@@ -108,6 +186,13 @@ xdotool windowfocus "$win"
 click 317 39
 expect CanSeek false
 expect Metadata "$old"
+if [[ $2 == --routes ]]; then
+    test "$(active_sink)" = "$(sink phones)"
+    pa unload-module "$phones"
+    expect PlaybackStatus Paused
+    test -z "$(active_sink)"
+    echo "Compact player paused on output loss."
+fi
 player Pause
 expect PlaybackStatus Paused
 click 897 694
@@ -120,10 +205,31 @@ sleep .45
 [[ $(prop Position) == "$before" ]]
 xdotool windowfocus "$win" key ctrl+q
 wait "$app"
+if [[ $2 == --routes ]]; then
+    # An explicit application output takes precedence over the server default.
+    pa load-module module-null-sink sink_name=phones sink_properties=device.description=Headphones >/dev/null
+    pa set-default-sink speakers
+    PULSE_SINK=phones "$1" &
+    app=$!
+    win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
+    xdotool windowfocus "$win" windowsize "$win" 970 730
+    sleep 2
+    click 349 449
+    expect PlaybackStatus Paused
+    before=$(prop Position)
+    player Play
+    expect PlaybackStatus Playing
+    moved "$before"
+    test "$(pa get-default-sink)" = speakers
+    test "$(active_sink)" = "$(sink phones)"
+    xdotool windowfocus "$win" key ctrl+q
+    wait "$app"
+    echo "Playback respected the selected headphones over the system speakers."
+fi
 # A disabled desktop integration must leave ordinary playback usable.
 frames() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["entries"][0]["frame"])' "$XDG_DATA_HOME/Pagehound/Desktop/device-books.json"; }
 saved=$(frames)
-PAGEHOUND_NO_MPRIS=1 "$1" &
+SDL_AUDIODRIVER=dummy PAGEHOUND_NO_MPRIS=1 "$1" &
 app=$!
 win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
 xdotool windowfocus "$win" windowsize "$win" 970 730
@@ -137,6 +243,7 @@ sleep .4
 xdotool key ctrl+q
 wait "$app"
 (( $(frames) > saved ))
+if [[ -n ${sound:-} ]]; then kill "$sound"; wait "$sound"; fi
 trap - EXIT
 echo "Verified private media controls, unfocused play/pause, seeking, compact player, stale track rejection and opt-out."
 SH
