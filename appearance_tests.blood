@@ -254,3 +254,26 @@ test "pickers preview by keyboard, keep actions on screen and return focus on Es
         }
     }
 }
+
+test "window motion follows the device independently of fixed and automatic colors" {
+    let s = State { books: [] }
+    for bits in 0..8 {
+        s.device.observe(bits.to_i32())
+        assert s.device.system_dark == ((bits & 1) != 0)
+        assert s.device.system_contrast == ((bits & 2) != 0)
+        for mode in ["system", "light", "dark", "contrast", "day"] {
+            s.appearance.mode = mode.clone()
+            assert (s.window_spec().motion is .Reduced) == ((bits & 4) != 0)
+            assert s.dark() == (mode == "dark" || (mode == "system" && (bits & 1) != 0))
+            assert s.colors().contrast == (mode == "contrast" || (mode == "system" && (bits & 2) != 0))
+        }
+    }
+    s.device.observe(-2)
+    assert s.device.retry && s.device.reduced_motion
+    s.device.observe(8 | 32)
+    assert !s.device.retry && s.device.system_dark && !s.device.system_contrast && s.device.reduced_motion
+    s.device.observe(-1)
+    assert s.device.system_dark && s.device.reduced_motion
+    s.device.observe(16)
+    assert !s.device.system_dark && !s.device.system_contrast && !s.device.reduced_motion
+}

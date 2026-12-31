@@ -3,22 +3,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Bits 0..2 carry the preferences. Bits 3..5 mark individual fields
+// unavailable so that a partial reply cannot undo a previous observation.
+enum { DARK = 1, CONTRAST = 2, REDUCED = 4,
+       NO_SCHEME = 8, NO_CONTRAST = 16, NO_MOTION = 32 };
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-int32_t ph_system_dark(void) {
+int32_t ph_appearance(void) {
+    BOOL animate = TRUE;
+    int result = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0)
+        ? (animate ? 0 : REDUCED) : NO_MOTION;
     HIGHCONTRASTW contrast = {sizeof contrast, 0, NULL};
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
-        (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0)) {
+        result |= NO_CONTRAST;
+    } else if (contrast.dwFlags & HCF_HIGHCONTRASTON) {
         COLORREF bg = GetSysColor(COLOR_WINDOW);
-        return 2 + (299 * GetRValue(bg) + 587 * GetGValue(bg) + 114 * GetBValue(bg) < 128000);
+        return result | CONTRAST |
+            (299 * GetRValue(bg) + 587 * GetGValue(bg) + 114 * GetBValue(bg) < 128000 ? DARK : 0);
     }
     DWORD light = 1, size = sizeof light;
     LSTATUS status = RegGetValueW(HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
-    return status == ERROR_SUCCESS && !light;
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return result;
+    return result | (status == ERROR_SUCCESS ? (light ? 0 : DARK) : NO_SCHEME);
 }
 
 size_t ph_zone_name(char *out, size_t cap) {
@@ -39,14 +50,24 @@ size_t ph_zone_name(char *out, size_t cap) {
 
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#define SEND(type, obj, sel) ((type (*)(id,SEL))objc_msgSend)((id)(obj),sel_registerName(sel))
 
-int32_t ph_system_dark(void) {
-    CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+int32_t ph_appearance(void) {
+    Boolean synced = CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     CFPropertyListRef style = CFPreferencesCopyValue(CFSTR("AppleInterfaceStyle"),
         kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     int dark = style && CFEqual(style, CFSTR("Dark"));
     if (style) CFRelease(style);
-    return dark;
+    id pool = SEND(id, objc_getClass("NSAutoreleasePool"), "new");
+    id workspace = SEND(id, objc_getClass("NSWorkspace"), "sharedWorkspace");
+    int flags = synced ? (dark ? DARK : 0) : NO_SCHEME;
+    if (!workspace) flags |= NO_CONTRAST | NO_MOTION;
+    if (SEND(BOOL, workspace, "accessibilityDisplayShouldIncreaseContrast")) flags |= CONTRAST;
+    if (SEND(BOOL, workspace, "accessibilityDisplayShouldReduceMotion")) flags |= REDUCED;
+    SEND(void, pool, "drain");
+    return flags;
 }
 
 size_t ph_zone_name(char *out, size_t cap) {
@@ -77,23 +98,29 @@ static int32_t portal_preference(void) {
                   const char *, int, int, void *, void **) = dlsym(lib, "g_dbus_connection_call_sync");
     void *(*variant)(const char *, ...) = dlsym(lib, "g_variant_new");
     void (*unpack)(void *, const char *, ...) = dlsym(lib, "g_variant_get");
-    int (*matches)(void *, const char *) = dlsym(lib, "g_variant_is_of_type");
-    uint32_t (*number)(void *) = dlsym(lib, "g_variant_get_uint32");
+    int (*find)(void *, const char *, const char *, ...) = dlsym(lib, "g_variant_lookup");
     void (*release)(void *) = dlsym(lib, "g_variant_unref");
     void (*unref)(void *) = dlsym(lib, "g_object_unref");
     int32_t result = -1;
-    if (get_bus && exit_on_close && call && variant && unpack && matches && number && release && unref) {
+    if (get_bus && exit_on_close && call && variant && unpack && find && release && unref) {
         void *bus = get_bus(SESSION, NULL, NULL);
         if (bus) {
             exit_on_close(bus, 0);
-            void *args = variant("(ss)", "org.freedesktop.appearance", "color-scheme");
+            const char *names[] = {"org.freedesktop.appearance", NULL};
+            void *args = variant("(^as)", names);
             void *reply = call(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                               "org.freedesktop.portal.Settings", "ReadOne", args, "(v)", 0, 50, NULL, NULL);
+                               "org.freedesktop.portal.Settings", "ReadAll", args, "(a{sa{sv}})", 0, 750, NULL, NULL);
             if (reply) {
-                void *value;
-                unpack(reply, "(v)", &value);
-                if (matches(value, "u")) result = number(value) == 1;
-                release(value);
+                void *settings, *appearance;
+                unpack(reply, "(@a{sa{sv}})", &settings);
+                if (find(settings, names[0], "@a{sv}", &appearance)) {
+                    uint32_t value;
+                    result = find(appearance, "color-scheme", "u", &value) ? (value == 1 ? DARK : 0) : NO_SCHEME;
+                    result |= find(appearance, "contrast", "u", &value) ? (value == 1 ? CONTRAST : 0) : NO_CONTRAST;
+                    result |= find(appearance, "reduced-motion", "u", &value) ? (value == 1 ? REDUCED : 0) : NO_MOTION;
+                    release(appearance);
+                }
+                release(settings);
                 release(reply);
             }
             unref(bus);
@@ -103,11 +130,12 @@ static int32_t portal_preference(void) {
     return result;
 }
 
-// The 50 ms portal timeout only covers ReadOne. Opening the session bus
-// can also stall. Allow one outstanding lookup and no queue of retries.
+// Only startup waits (at most 75 ms) to avoid flashing the wrong theme.
+// Later refreshes start one lookup and collect its reply on the retry tick.
+// Neither a slow session bus nor a late reply can block playback or queue work.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t done = PTHREAD_COND_INITIALIZER;
-static int pending;
+static int started, pending, ready;
 static int32_t preference;
 
 static void *lookup(void *unused) {
@@ -115,13 +143,14 @@ static void *lookup(void *unused) {
     int32_t result = portal_preference();
     pthread_mutex_lock(&lock);
     preference = result;
+    ready = 1;
     pending = 0;
     pthread_cond_signal(&done);
     pthread_mutex_unlock(&lock);
     return NULL;
 }
 
-int32_t ph_system_dark(void) {
+int32_t ph_appearance(void) {
     struct timespec until;
     if (clock_gettime(CLOCK_REALTIME, &until)) return -1;
     until.tv_nsec += 75000000;
@@ -129,16 +158,24 @@ int32_t ph_system_dark(void) {
         until.tv_nsec -= 1000000000;
         ++until.tv_sec;
     }
-    int32_t result = -1;
+    int32_t result = -2;
     pthread_mutex_lock(&lock);
-    if (!pending) {
+    if (!pending && !ready) {
         pthread_t worker;
-        if (pthread_create(&worker, NULL, lookup, NULL) == 0) {
+        if (pthread_create(&worker, NULL, lookup, NULL) != 0) {
+            result = -1;
+        } else {
             pthread_detach(worker);
             pending = 1;
-            while (pending && pthread_cond_timedwait(&done, &lock, &until) == 0) {}
-            if (!pending) result = preference;
+            if (!started) {
+                started = 1;
+                while (pending && pthread_cond_timedwait(&done, &lock, &until) == 0) {}
+            }
         }
+    }
+    if (ready) {
+        result = preference;
+        ready = 0;
     }
     pthread_mutex_unlock(&lock);
     return result;

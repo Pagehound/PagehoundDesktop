@@ -139,7 +139,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 
 **Tab** and **Shift+Tab** scroll through Settings and stay inside an open Theme or Style dialog. Arrow keys preview a choice. **Escape** cancels the preview and returns to the button that opened it. The [keyboard tests](../form_focus_tests.blood) cover 20 server themes, separate light and dark choices, resizing, switching formats and canceling account changes.
 
-**System** reads the Linux desktop portal through GIO (`libgio-2.0.so.0`), macOS appearance preferences or the Windows app color preference. It starts with light colors if the preference is unavailable. On Linux a portal timeout keeps the last known choice.
+**System** follows light, dark and increased contrast preferences on Windows, macOS and Linux. If a preference is unavailable, Desktop keeps the last known value or starts in light mode. Linux reads the settings portal through optional GIO. Every style follows the device’s reduced motion preference. Blood keeps scrolling and fades while reducing layout motion.
 
 **Day & Night** estimates local sunrise and sunset from the time zone using [the same reference coordinates as Web](../fixtures/zones.json). On Windows the app uses ICU when available to map the zone name. An unknown zone falls back to light from 6 am to 6 pm local time. If the local time offset is unavailable, the app follows System.
 

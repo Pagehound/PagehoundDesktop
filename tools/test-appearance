@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Linux integration test. No service activation, saved profiles or desktop settings.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=$(realpath "${1:-./pagehound_desktop}")
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+cc -std=gnu11 -Wall -Wextra -Werror -shared -fPIC appearance.c -ldl -pthread -o "$dir/appearance.so"
+export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_RUNTIME_DIR="$dir/run"
+export SDL_AUDIODRIVER=dummy PAGEHOUND_NO_MPRIS=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$dir/no-system"
+unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY
+mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/Pagehound/Desktop"
+cat > "$dir/private.conf" <<'EOF'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+timeout 40 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a \
+    /usr/bin/python3 - "$dir/appearance.so" "$app" <<'PY'
+import ctypes, subprocess, sys, threading, time
+from gi.repository import Gio, GLib
+
+settings = 'org.freedesktop.appearance'
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+              'RequestName', GLib.Variant('(su)', ('org.freedesktop.portal.Desktop', 0)),
+              None, Gio.DBusCallFlags.NONE, 1000, None)
+node = Gio.DBusNodeInfo.new_for_xml('''<node><interface name="org.freedesktop.portal.Settings">
+  <method name="ReadAll"><arg type="as" direction="in"/><arg type="a{sa{sv}}" direction="out"/></method>
+</interface></node>''')
+requests = []
+def respond(bus, caller, path, interface, method, args, call):
+    requests.append(args.unpack())
+    delay, colors = reply
+    time.sleep(delay)
+    call.return_value(GLib.Variant('(a{sa{sv}})', ({settings: colors},)))
+
+bus.register_object('/org/freedesktop/portal/desktop', node.interfaces[0], respond)
+loop = GLib.MainLoop()
+threading.Thread(target=loop.run, daemon=True).start()
+read = ctypes.CDLL(sys.argv[1]).ph_appearance
+def flags(scheme, contrast, motion):
+    return {k: GLib.Variant('u', v) for k, v in zip(
+        ['color-scheme', 'contrast', 'reduced-motion'], [scheme, contrast, motion])}
+
+def collect(expected):
+    for _ in range(150):
+        result = read()
+        if result != -2:
+            assert result == expected, (result, expected)
+            return
+        time.sleep(.01)
+    raise AssertionError('Appearance lookup never settled')
+
+reply = .25, flags(1, 1, 1)
+assert read() == -2
+collect(7)
+reply = 0, {'color-scheme': GLib.Variant('s', 'unexpected'), 'contrast': GLib.Variant('u', 1)}
+collect(8 | 2 | 32)
+reply = 0, flags(2, 0, 0)
+collect(0)
+assert requests == [([settings],)] * 3, requests
+
+# Delay the first response beyond the startup budget. The retry must
+# consume that result and repaint this window without a second call.
+reply = .35, flags(1, 1, 1)
+app = subprocess.Popen([sys.argv[2]])
+try:
+    def xdo(*args):
+        return subprocess.check_output(['xdotool', *args], timeout=10).strip()
+    win = xdo('search', '--sync', '--onlyvisible', '--name', '^Pagehound$').splitlines()[0]
+    xdo('windowfocus', win)
+    time.sleep(2)
+    # Black background and white field labels distinguish high contrast
+    # from an unmapped or blank window as well as the regular dark theme.
+    pixels = subprocess.check_output(['import', '-window', win, '-depth', '8', 'rgb:-'])
+    assert pixels.count(b'\0\0\0') > len(pixels) // 6
+    assert pixels.count(b'\xff\xff\xff') > 50
+    assert len(requests) == 4, requests
+    xdo('key', 'ctrl+q')
+    assert app.wait(timeout=8) == 0
+finally:
+    if app.poll() is None:
+        app.kill()
+        app.wait()
+loop.quit()
+print('Partial, delayed and cleared appearance settings and native high contrast passed.')
+PY

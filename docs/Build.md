@@ -114,6 +114,7 @@ The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tes
 | macOS | Launched DMG on Intel | Launched DMG on Apple Silicon |
 | Windows | Installed and launched on Windows Server 2025 | Installed and launched on Windows 11 |
 
+- Run [tools/test-appearance](../tools/test-appearance) with a Linux build, Python 3 with PyGObject, ImageMagick, D-Bus, Xvfb and xdotool. It checks a delayed high contrast change on a private desktop and exercises missing and cleared portal keys.
 - [Window tests](../tools/test-window) resize and reopen the app on X11 using a temporary data directory. Both AppImage jobs run them on the extracted executable. The checks include moving to a smaller virtual display, restoring the previous size and recovering from damaged settings.
 - **Linux** runs used Xvfb and Mesa’s software Vulkan driver. Both architectures ran natively on Ubuntu 24.04 GitHub runners. Wayland remains untested.
 - **macOS** local tests used macOS 26.6.2 and Apple Clang 21. Both architectures opened the relocated app with the source files and build tools set aside. The deployment target is macOS 15. Earlier hosted launch tests used macOS 26 on Apple silicon and macOS 15 on Intel. Both hosted Mac targets now use macOS 15.

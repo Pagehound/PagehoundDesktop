@@ -480,11 +480,16 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, system_key: bool = false) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // Device settings apply to every window state, including modal views.
+    if msg is .RefreshLook {
+        s.device.refresh(s.style_mode(), s.zones)
+        return
+    }
     // A confirmation queued before Cancel or a screen change is obsolete.
     // Login cancellation and clean sign-out via AskSignOut stay independent.
     if msg is .SignOut && s.online() && (!s.net.confirm_logout || s.account_prompt().is_none()) { return }
     if s.current is .Some(i) && i < s.books.len() &&
-        !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
+        !(msg is .Poll || msg is .Tick || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
         if s.stop_turn() {
             if !(msg is .Quit) { return }
         } else { s.books[i].next_group = .None }
@@ -496,7 +501,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
             s.preview.is_some() || s.mode != .Listen || s.panel != .None || s.current.is_none() { return }
         msg = .Play
     }
-    if !(msg is .Poll || msg is .Tick || msg is .PollWork || msg is .RefreshLook || msg is .RefreshAccount ||
+    if !(msg is .Poll || msg is .Tick || msg is .PollWork || msg is .RefreshAccount ||
         msg is .ClearNotice || msg is .FocusControl) {
         if s.download.automatic.is_some() {
             s.interrupt_automatic()
@@ -602,7 +607,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         return
     }
     if s.kept.open && s.current.is_some() && s.mode == .Listen && !(msg is .Quit || msg is .Shelf ||
-        msg is .RefreshLook || msg is .Pick || msg is .Split || msg is .ChooseTheme ||
+        msg is .Pick || msg is .Split || msg is .ChooseTheme ||
         msg is .ChooseStyle || msg is .FinishLook || msg is .Resize) {
         // Only playback and appearance actions are available on this screen.
         if msg is .Poll || msg is .Tick || s.preview.is_none() { let _ = s.offline_player(msg, mut cmds) }
@@ -611,7 +616,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     let narration = s.mode == .Along && s.current.is_some() && (msg is .Tick || msg is .Play || msg is .Skip ||
         msg is .Seek || msg is .SpeedMenu || msg is .Speed || msg is .Scrub || msg is .BrowseText || msg is .Rejoin || msg is .Narrate)
     if s.kept.open && !(narration || msg is .Poll || msg is .Quit || msg is .Shelf || msg is .ReadingControls ||
-        msg is .OpenText || msg is .OpenFind || msg is .RefreshLook || msg is .Pick || msg is .Split ||
+        msg is .OpenText || msg is .OpenFind || msg is .Pick || msg is .Split ||
         msg is .ChooseTheme || msg is .ChooseStyle || msg is .FinishLook || msg is .ScrollText ||
         msg is .Show { panel: .Reading } || msg is .Show { panel: .None } || msg is .SectionGap || msg is .OpenSection ||
         msg is .ReadAt || msg is .ReaderTab || msg is .ContentsPage || msg is .SearchBook || msg is .Find ||
@@ -714,7 +719,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         // A deliberate scroll starts at the line visible with controls open.
         s.hide_reader_tools(msg is .Show)
     }
-    if !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount ||
+    if !(msg is .Poll || msg is .Tick || msg is .RefreshAccount ||
         msg is .PollWork || msg is .ClearNotice) { s.shelf_focus = ShelfFocus {} }
     if msg is .Inspect { index, .. } && showing_books(s.browser) && s.current.is_none() {
         s.browser.opened_position = s.browser.offset
@@ -881,12 +886,12 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     if msg is .SignOut && !s.net.saved_draft.is_empty() { let _ = s.net.record_transfer("") }
     let old = s.net.request
     let previous = s.style_mode()
-    let refresh = msg is .RefreshLook || msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
+    let refresh = msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
     let reindex = (!s.online() && (msg is .Inspect || msg is .Resume || (msg is .Save && s.current.is_none()))) || msg is .SeeAll || msg is .Navigate || msg is .Query || msg is .Group || msg is .FilterBy ||
         msg is .Progress || msg is .Order || msg is .PerPage || msg is .ClearQuery || msg is .Clear || msg is .Settings
     let cancel = msg is .FinishLook { apply: _ } && s.online() && s.net.look_supported
     let prior = if cancel { s.appearance.clone() } else { Appearance {} }
-    if !handled && !s.account_event(msg, mut cmds) && !(msg is .RefreshLook) { on(mut s, move msg, mut cmds) }
+    if !handled && !s.account_event(msg, mut cmds) { on(mut s, move msg, mut cmds) }
     if cancel { s.appearance = move prior }
     if !s.online() && s.local.loaded {
         if leaving && was_open is .Some(i) && i < s.books.len() {

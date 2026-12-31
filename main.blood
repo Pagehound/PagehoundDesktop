@@ -274,16 +274,18 @@ fn Book.matches(b: Book, filter: Filter) -> bool {
     }
 }
 
-fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
-    sh.window_with(1, "Pagehound", ui.app.WindowSpec {
+fn State.window_spec(s: State) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
         theme: if s.dark() { .Dark } else { .Light },
+        motion: if s.device.reduced_motion { .Reduced } else { .Full },
         ..ui.app.WindowSpec.standard(s.launch_size.width.to_f32(), s.launch_size.height.to_f32())
-    })
-    let mode = s.style_mode()
-    if mode == "system" || mode == "day" {
-        if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
-        else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(1, "Pagehound", s.window_spec())
+    if s.device.retry { sh.every("appearance-retry", std.time.seconds(1), .RefreshLook) }
+    else { sh.every("appearance", std.time.seconds(30), .RefreshLook) }
     if s.kept.available { sh.every("offline", std.time.millis(if s.kept.opening != 0 { 35 } else if s.flow.dirty { 120 } else { 1000 }), .Poll) }
     if s.online() && s.kept.checked && s.kept.index.automatic_on() && !s.kept.queue.done && s.download.handle == 0 &&
         s.settings == .Closed && s.current.is_none() && s.mini.is_none() && s.browser.scope.is_empty() {

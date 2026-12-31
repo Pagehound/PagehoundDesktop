@@ -2,13 +2,14 @@ namespace pagehound_desktop
 
 extern service Desktop {
     fn asset_prefix(mut out: [u8]) -> u64 = "ph_asset_prefix"
-    fn system_dark() -> i32 = "ph_system_dark"
+    fn appearance() -> i32 = "ph_appearance"
     fn zone_name(mut out: [u8]) -> u64 = "ph_zone_name"
 }
 
 struct Device {
     system_dark: bool = false
     system_contrast: bool = false
+    reduced_motion: bool = false
     checked: bool = false
     retry: bool = false
     night: bool = false
@@ -77,21 +78,24 @@ fn daylight(local: std.time.DateTime, offset: i64, zone: str, place: Option<Coor
 // A portal timeout is not a change to the light style. A cold start gets
 // one quick retry, then uses the ordinary interval even on a headless host.
 fn Device.observe(mut device: Device, preference: i32) {
+    if preference == -2 { device.retry = true; return }
     device.retry = !device.checked && preference < 0
     device.checked = true
-    if preference >= 0 { device.system_dark = preference == 1 || preference == 3; device.system_contrast = preference >= 2 }
+    if preference < 0 { return }
+    // Each missing field keeps its last value. Explicit zero clears it.
+    if (preference & 8) == 0 { device.system_dark = (preference & 1) != 0 }
+    if (preference & 16) == 0 { device.system_contrast = (preference & 2) != 0 }
+    if (preference & 32) == 0 { device.reduced_motion = (preference & 4) != 0 }
 }
 
 fn Device.refresh(mut device: Device, mode: str, zones: str) needs { Desktop, std.sys.Clock } {
-    device.retry = false
-    if mode == "system" { device.observe(Desktop.system_dark()) }
+    device.observe(Desktop.appearance())
     if mode != "day" { return }
     let bytes = Vec.filled<u8>(128, 0)
     let length = Desktop.zone_name(mut bytes)
     let zone = bytes[0..length].to_str() ?? ""
     let now = std.sys.Clock.wall()
     let .Ok(offset) = try std.sys.Clock.zone_offset(now) else {
-        device.observe(Desktop.system_dark())
         device.night = device.system_dark
         device.estimate = "Local time unavailable. Following this device."
         return
