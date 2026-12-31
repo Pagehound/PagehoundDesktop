@@ -25,7 +25,7 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
     let space: f32 = if wide { if v.height() >= 800.0 { 48.0 } else { 32.0 } } else { 24.0 }
     v.scroll("details-${b.id()}", ui.Box { h: .Fill, align: .Center,
         pad: ui.Insets { top: if wide { 24.0 } else { 8.0 }, bottom: space } }) { mut v =>
-        detail_navigation(mut v, s, b, t, width)
+        if !s.local.removing { detail_navigation(mut v, s, b, t, width) }
         v.col("body", ui.Box { w: .Fixed { pt: body }, gap: space,
             pad: ui.Insets { top: if wide { 32.0 } else { 16.0 } } }) { mut v =>
             v.col("feature", ui.Box { gap: 16.0, pad: ui.Insets.xy(inset, 0.0) }) { mut v =>
@@ -35,16 +35,21 @@ fn book_details(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
                         let size = if wide { std.num.clamp<f32>(v.width() * 0.041, 42.0, 57.0) }
                             else { std.num.clamp<f32>(room * 0.13, 26.0, 36.0) }
                         panel_title(mut v, b, t, size)
-                        if s.browser.scope.is_empty() { byline(mut v, b, t, room, wide) }
+                        if s.local.removing {
+                            if !b.author.is_empty() {
+                                v.text_box("author", b.author, .Fill, .Hug, v.style(type_style(t.tint(0.76), if wide { 23.0 } else { 17.0 })))
+                            }
+                        } else if s.browser.scope.is_empty() { byline(mut v, b, t, room, wide) }
                         else if s.current is .Some(i) && s.visible_book(i) { byline(mut v, s.net.shelf[i], t, room, wide) }
                         if wide { detail_controls(mut v, s, b, t, room, false) }
                     }
                 }
                 if !wide { detail_controls(mut v, s, b, t, inner, true) }
             }
+            if s.local.removing { return }
             v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
             book_overview(mut v, s, b, t, body)
-            if !s.net.opening() && s.net.handoff.choice.is_none() && !s.local.removing && s.edit is .None {
+            if !s.net.opening() && s.net.handoff.choice.is_none() && s.edit is .None {
                 if s.browser.scope.is_empty() { related_views(mut v, s, s.books, t, body) }
                 else if s.net.shelf.len() == s.books.len() { related_views(mut v, s, s.net.shelf, t, body) }
             }
@@ -174,6 +179,16 @@ priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool)
 
 priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32, compact: bool) {
     v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
+        if s.local.removing && b.source.is_some() && !s.online() {
+            account_text(mut v, t, "confirm", "Remove this book and its saved place? The file stays on your device.")
+            v.describe_live_polite()
+            v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
+                form_tabs(mut v)
+                action(mut v, t, "Cancel", .Cancel, true)
+                action(mut v, t, "Remove", .ConfirmRemove)
+            }
+            return
+        }
         if s.offline_row(b).is_some() {
             comparison_controls(mut v, s, b, t, width)
             if s.can_manage_book() && !s.net.busy_book(b) {
@@ -214,13 +229,6 @@ priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, widt
             for mode in [Mode.Read, .Listen, .Along] { if b.supports(mode) { modes.push(mode) } }
             if modes.is_empty() { account_text(mut v, t, "missing", "Can’t open this book. Check the original file.") }
             detail_modes(mut v, modes, s.mode, t, width, compact, false, s)
-            if b.source.is_some() && s.local.removing {
-                account_text(mut v, t, "confirm", "Remove this book and its saved place? The file stays on your device.")
-                v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
-                    action(mut v, t, "Cancel", .Cancel)
-                    action(mut v, t, "Remove", .ConfirmRemove, true)
-                }
-            }
             return
         }
         let read = s.epub_track().is_some()
@@ -314,6 +322,8 @@ priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: 
 priv fn detail_stars(mut v: ui.View<Msg>, b: Book, t: Palette, saved: bool, width: f32) {
     let side: f32 = if saved { 32.0 } else { 44.0 }
     v.row("stars", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        let ids: Vec<ui.Id> = []
+        if !saved { for n in 1..=5 { ids.push(v.scope_id().child("star-$n")) } }
         for n in 1..=5 {
             let filled = n <= b.rating
             let style = if saved { ui.StyleId.none() } else { detail_target(mut v, t) }
@@ -322,6 +332,7 @@ priv fn detail_stars(mut v: ui.View<Msg>, b: Book, t: Palette, saved: bool, widt
                 if !saved {
                     activate(mut v, .Rate { stars: n }, "Rate $n of 5")
                     v.describe_radio(n == b.rating)
+                    focus_keys(mut v, ids, n - 1)
                 }
                 rating_star(mut v, filled, if filled { t.accent } else { t.tint(0.7) })
             }

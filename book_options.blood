@@ -11,11 +11,36 @@ fn State.can_manage_book(s: State) -> bool {
 }
 
 fn State.detail_controls_id(s: State, i: u64) -> ui.Id {
+    s.detail_controls_at(i, s.window_width)
+}
+
+fn State.detail_controls_at(s: State, i: u64, width: f32) -> ui.Id {
     let feature = ui.key("window").child("page").child("details-${s.books[i].id()}").child("body").child("feature")
-    if s.window_width - 2.0 * page_margin(s.window_width) >= 736.0 {
+    if width - 2.0 * page_margin(width) >= 736.0 {
         return feature.child("summary").child("metadata").child("controls")
     }
     feature.child("controls")
+}
+
+// Narrow layouts move the controls below the jacket. Clear also wraps
+// onto its own row when there is too little room beside the five stars.
+fn State.resized_detail_control(s: State, i: u64, from: f32, to: f32, target: ui.Id, scene: ui.Scene<Msg>) -> ui.Id {
+    let old = s.detail_controls_at(i, from)
+    let next = s.detail_controls_at(i, to)
+    for label in ["Cancel", "Remove"] {
+        if target == old.child("remove").child(label) { return next.child("remove").child(label) }
+    }
+    for label in ["more", mode_name(.Read), mode_name(.Listen), mode_name(.Along)] {
+        if target == old.child("modes").child(label) { return next.child("modes").child(label) }
+    }
+    for n in 1..=5 {
+        if target == old.child("stars").child("star-$n") { return next.child("stars").child("star-$n") }
+    }
+    if target == old.child("stars").child("rate-0") || target == old.child("rate-0") {
+        let inline = next.child("stars").child("rate-0")
+        return if scene.rect_of(inline).is_some() { inline } else { next.child("rate-0") }
+    }
+    target
 }
 
 fn options_menu() -> ui.Id { ui.key("window").child("options").child("position").child("menu") }

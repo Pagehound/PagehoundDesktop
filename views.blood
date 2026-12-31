@@ -547,7 +547,7 @@ priv fn masthead(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         let icons = 2.0 * (44.0 + gap)
         let labeled = 2.0 * gap + action_width(mut v, "Theme", theme) + action_width(mut v, "Style", style)
         // Keep both pickers available even at 320pt. A book has its own Library button.
-        let quiet = (s.editing_list() && !s.collection_root().is_none()) || s.analysis_prompt()
+        let quiet = (s.editing_list() && !s.collection_root().is_none()) || s.analysis_prompt() || s.local.removing
         let show_logo = !in_book || width >= 412.0 || quiet
         let room = width - 16.0
         if show_logo {

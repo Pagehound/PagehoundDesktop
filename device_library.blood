@@ -450,7 +450,8 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
             s.queue_covers()
             return true
         }
-        if !(msg is .Tick || msg is .Poll) { s.local.removing = false }
+        if !(msg is .Tick || msg is .Poll || msg is .PollWork || msg is .ClearNotice ||
+            msg is .RefreshLook || msg is .RefreshAccount || msg is .Play || msg is .Skip) { s.local.removing = false }
     }
     false
 }

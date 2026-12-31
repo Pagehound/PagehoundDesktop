@@ -650,8 +650,11 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         return
     }
     if s.panel == .Details && s.current is .Some(i) && i < s.books.len() {
-        if msg is .RemoveLocal { cmds.focus(s.detail_controls_id(i).child("remove").child("Cancel")) }
-        if msg is .Cancel && s.local.removing { cmds.focus(s.detail_controls_id(i).child("modes").child("more")) }
+        if msg is .Rate { stars: 0 } && s.book_page == .Summary {
+            s.form_target(s.detail_controls_id(i).child("stars").child("star-1"), mut cmds)
+        }
+        if msg is .RemoveLocal { s.form_target(s.detail_controls_id(i).child("remove").child("Cancel"), mut cmds) }
+        if msg is .Cancel && s.local.removing { s.form_target(s.detail_controls_id(i).child("modes").child("more"), mut cmds) }
         if s.book_page == .Options && !(msg is .Convert) && (deliberate(msg) || msg is .RemoveLocal) { s.book_page = .Summary }
     }
     if msg is .ReadingControls { keyboard } {

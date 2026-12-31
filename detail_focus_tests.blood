@@ -1,0 +1,129 @@
+namespace pagehound_desktop
+
+test "device removal stays with the question across short layouts and cancels to More options" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for wide in [false, true] {
+            let s = State { books: [], local: DeviceShelf { active: true, loaded: true } }
+            assert s.add_device_file("fixtures/mail.epub")
+            s.prepare_device(0)
+            s.books[0].title = "A Long Night on the Northern Mail Train and the Mystery of the Missing Parcel"
+            s.window_width = if wide { 1030.0 } else { 320.0 }
+            s.inspect_book(0, ui.Id.none())
+            let scene = ui.Scene.new<Msg>(s.window_width, 360.0)
+            let shell = ui.FakeShell {}
+            let scroll = ui.key("window").child("page").child("details-${s.books[0].id()}")
+            s.form.target = s.detail_controls_id(0).child("modes").child("more")
+            settle_form(mut s, mut scene, mut shell)
+            assert s.measure_more(scene, 0)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.book_page == .Options
+            form_key(mut s, mut scene, mut shell, .Tab)
+            assert scene.focused() == options_menu().child("Remove from library")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            for resized in [false, true] {
+                if resized {
+                    // The real runner reveals pending focus before measuring the shelf.
+                    s.form = FormFocus { target: s.detail_controls_id(0).child("remove").child("Remove"), attempts: 1 }
+                    let width: f32 = if wide { 320.0 } else { 1030.0 }
+                    scene.input_with(mut s, .Resize { width, height: 390.0 }, draw_book_window, test_reader_event)
+                    settle_form(mut s, mut scene, mut shell)
+                    s.window_width = width
+                }
+                assert s.local.removing && s.books.len() == 1
+                let controls = s.detail_controls_id(0)
+                let prompt = controls.child("remove")
+                expect_in_view(scene, scroll, prompt.child(if resized { "Remove" } else { "Cancel" }))
+                let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+                let .Some(question) = scene.rect_of(controls.child("confirm")) else { assert false; return }
+                assert question.y >= view.y - 0.1 && question.y + question.h <= view.y + view.h + 0.1
+                if !resized {
+                    form_key(mut s, mut scene, mut shell, .Tab, true)
+                    expect_in_view(scene, scroll, prompt.child("Remove"))
+                }
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, scroll, prompt.child("Cancel"))
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, scroll, prompt.child("Remove"))
+            }
+            // A deferred notification must neither dismiss the prompt nor
+            // let Return activate Remove after Tab has moved away.
+            let c = ui.Cmds.new<Msg>()
+            assert !s.device_event(.ClearNotice { token: 1 }, mut c)
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Enter }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.local.removing && s.books.len() == 1
+            expect_in_view(scene, scroll, s.detail_controls_id(0).child("remove").child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert !s.local.removing && s.books.len() == 1 && s.book_page == .Summary
+            expect_in_view(scene, scroll, s.detail_controls_id(0).child("modes").child("more"))
+            scene.close()
+        }
+    }
+}
+
+test "rating arrows preview focus only and Clear stays reachable when the stars wrap" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = State { books: [], local: DeviceShelf { active: true, loaded: true }, window_width: 320.0 }
+        assert s.add_device_file("fixtures/mail.epub")
+        s.prepare_device(0)
+        s.inspect_book(0, ui.Id.none())
+        let scene = ui.Scene.new<Msg>(s.window_width, 360.0)
+        let shell = ui.FakeShell {}
+        let scroll = ui.key("window").child("page").child("details-${s.books[0].id()}")
+        let small = s.detail_controls_id(0)
+        s.form.target = small.child("stars").child("star-1")
+        settle_form(mut s, mut scene, mut shell)
+        for key in [ui.KeyIn.Left, .Down, .Up] {
+            form_key(mut s, mut scene, mut shell, key)
+            assert s.books[0].rating == 0
+        }
+        expect_in_view(scene, scroll, small.child("stars").child("star-5"))
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.books[0].rating == 5
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, scroll, small.child("rate-0"))
+        scene.input_with(mut s, .Resize { width: 1020.0, height: 400.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        s.window_width = 1020.0
+        let wide = s.detail_controls_id(0)
+        expect_in_view(scene, scroll, wide.child("stars").child("rate-0"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.books[0].rating == 0
+        expect_in_view(scene, scroll, wide.child("stars").child("star-1"))
+        form_key(mut s, mut scene, mut shell, .Right)
+        expect_in_view(scene, scroll, wide.child("stars").child("star-2"))
+        assert s.books[0].rating == 0
+        scene.close()
+    }
+}
+
+test "device removal stays focused while a system key pauses a different recording" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = State { books: [], local: DeviceShelf { loaded: true, active: true }, mode: .Listen, window_width: 820.0 }
+        defer s.stop_stream()
+        assert s.add_device_file("fixtures/audio/test.mp3")
+        assert s.add_device_file("fixtures/mail.epub")
+        s.current = .Some(0)
+        s.stream.silent = true
+        let c = ui.Cmds.new<Msg>()
+        s.update_client(.Play, mut c)
+        s.update_client(.Shelf, mut c)
+        assert s.mini.is_some() && s.player.playing
+        s.prepare_device(1)
+        s.inspect_book(1, ui.Id.none())
+        s.update_client(.RemoveLocal, mut c)
+        let scene = ui.Scene.new<Msg>(s.window_width, 530.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let cancel = s.detail_controls_id(1).child("remove").child("Cancel")
+        assert scene.focused() == cancel
+        s.controls.owner = s.control_owner()
+        let .Some(pause) = s.control_action(2) else { assert false; return }
+        s.update_client(move pause, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        assert !s.player.playing && s.mini.is_some()
+        assert s.local.removing && s.books.len() == 2 && scene.focused() == cancel
+        scene.close()
+    }
+}
