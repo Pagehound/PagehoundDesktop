@@ -601,6 +601,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             s.net.retry = .Jobs
         } else { s.net.retry = job }
         s.net.job = .Renew
+        // A rejected draft has no server ID to discard. Renew the session
+        // without replaying a manifest canceled while the POST was in flight.
+        if job == .Transfer && s.net.transfer.stage == .Start && s.net.transfer.cancel {
+            s.cancel_transfer()
+        }
         return
     }
     let turning = s.net.ranged is .Some(r) && r.turn.is_some()
@@ -628,7 +633,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     if code == 401 && s.net.verifying_signout { s.kept.purge = true }
     if job == .Renew {
         if code != 200 {
-            if s.net.restoring && code == 403 { s.disconnect("Access changed. Sign in again."); return }
+            if code == 403 || code == 426 { s.disconnect("Access changed. Sign in again."); return }
             if s.net.restoring && temporary_outage(code) {
                 s.kept.allow = s.same_restore_scope()
                 s.restore_error("Couldn’t renew your session.")
@@ -877,12 +882,14 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.work.dirty { s.prepare_work() }
     if s.net.curation.page == .Saving && !s.net.curation.ready { s.prepare_curation() }
     if s.net.request != 0 {
-        if !poll && !background_read(s.net.job) { return }
+        let pick = s.net.transfer.stage == .Picking && (s.net.job == .Activity || background_read(s.net.job))
+        if !poll && !background_read(s.net.job) && !pick { return }
         let id = s.net.request
         let status = HTTPS.status(id)
         if status == 0 {
             if !s.yield_cover() {
                 s.poll_art()
+                if pick { s.open_upload_picker() }
                 return
             }
             if s.net.request != 0 { HTTPS.drop(std.mem.replace(mut s.net.request, 0)) }
@@ -916,6 +923,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     }
     s.poll_art()
     if s.apply_denial() { return }
+    s.open_upload_picker()
     s.continue_open()
     s.complete_jump()
     s.watch_wave()

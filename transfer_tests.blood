@@ -529,3 +529,100 @@ test "unfinished upload never restores a shared selection after a private choice
         assert s.net.transfer.library == "mine" && s.net.transfer.reviewed.is_none()
     }
 }
+
+test "local upload selection waits for renewal and refuses a changed audience without touching an active report" {
+    provide { HTTPS } {
+        let s = transfer_sample()
+        s.net.job = .Activity
+        assert s.transfer_event(.Upload) && s.net.transfer.library == "mine"
+        assert s.transfer_event(.PickFiles) && s.net.transfer.stage == .Picking
+        assert s.net.current_destination()
+        s.net.job = .Renew
+        s.open_upload_picker()
+        assert s.net.transfer.stage == .Picking
+        s.net.job = .Activity
+        s.net.art_refusal = 403
+        s.open_upload_picker()
+        assert s.net.transfer.stage == .Picking
+        s.net.art_refusal = 0
+        s.net.options = .Some(UploadOptions { enabled: true, usedBytes: 0, defaultPrivate: false,
+            destinations: [Destination { id: "mine", name: "Private", visibility: "shared" }] })
+        assert !s.net.current_destination()
+        s.open_upload_picker()
+        assert s.net.transfer.stage == .Closed && s.net.reload && !s.net.feedback.is_empty()
+        assert s.net.job == .Activity && s.net.request == 1 && s.local_files.is_empty()
+    }
+}
+
+test "losing the selected destination between selection and upload never starts a draft" {
+    let s = transfer_sample()
+    assert s.transfer_event(.Upload) && s.net.transfer.library == "mine"
+    assert s.net.transfer.add_part("Voyage.epub", 52)
+    s.local_files = [1]
+    s.net.options = .Some(UploadOptions { enabled: true, usedBytes: 0, defaultPrivate: true,
+        destinations: [Destination { id: "home", name: "Household", visibility: "shared" }] })
+    assert s.transfer_event(.SendFiles)
+    assert s.net.transfer.stage == .SelectFiles && !s.net.transfer.message.is_empty()
+    assert s.net.transfer.library == "mine" && !s.net.transfer.running()
+}
+
+test "cancel before dispatch sends no filenames, while a dispatched draft still waits for its identifier" {
+    provide { HTTPS } {
+        for quit in [false, true] {
+            for job in [Job.Activity, .Renew, .Transfer] {
+                let s = transfer_sample()
+                assert s.transfer_event(.Upload)
+                assert s.net.transfer.add_part("Voyage.epub", 52)
+                s.local_files = [1]
+                s.net.job = job
+                if job == .Renew { s.net.retry = .Transfer }
+                assert s.transfer_event(.SendFiles) && s.net.transfer.stage == .Start
+                if quit { s.abandon_draft() } else { assert s.transfer_event(.CancelTransfer) }
+                assert s.net.job == job && s.net.request == 1
+                if job == .Transfer { assert s.net.transfer.stage == .Start && s.net.transfer.cancel }
+                else {
+                    assert s.net.transfer.stage == .Closed && s.net.transfer.request("unused").is_none()
+                    if job == .Renew { assert s.net.retry == .NoResume }
+                }
+            }
+        }
+    }
+}
+
+test "an activity renewal that loses access closes a pending chooser" {
+    for code in [403i32, 426] {
+        let s = transfer_sample()
+        s.net.request = 0
+        s.net.job = .Activity
+        assert s.transfer_event(.Upload) && s.transfer_event(.PickFiles)
+        reply(mut s, 401)
+        assert s.net.job == .Renew && s.net.retry == .Activity && s.net.transfer.stage == .Picking
+        reply(mut s, code)
+        assert !s.online() && s.net.transfer.stage == .Closed && !s.net.can_upload()
+    }
+}
+
+test "canceling a draft waits for its ID but a 401 never replays the canceled manifest" {
+    for code in [200i32, 401] {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page)
+        assert s.transfer_event(.Upload)
+        assert s.net.transfer.add_part("Voyage.epub", 52)
+        s.local_files = [1]
+        assert s.transfer_event(.SendFiles) && s.net.transfer.stage == .Start
+        s.net.job = .Transfer
+        s.net.request = 1
+        assert s.transfer_event(.CancelTransfer) && s.net.transfer.cancel
+        s.net.request = 0
+        reply(mut s, code, "{\"id\":\"draft\"}")
+        if code == 200 {
+            assert s.net.transfer.stage == .CancelDraft && s.net.transfer.draft == "draft"
+        } else {
+            assert s.net.job == .Renew && s.net.retry == .NoResume && s.net.transfer.stage == .Closed
+            reply(mut s, 200, page.replace("\"product\":", "\"accessToken\":\"fresh\",\"refreshToken\":\"rotated\",\"product\":"))
+            assert s.online() && s.net.tokens.accessToken == "fresh" && s.net.job == .Idle
+            assert s.net.transfer.stage == .Closed && s.net.transfer.request("fresh").is_none()
+        }
+    }
+}

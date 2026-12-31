@@ -66,11 +66,6 @@ fn State.transfer_event(mut s: State, msg: Msg) -> bool {
             s.finish_transfer("", "Check your library before starting another change.")
             return true
         }
-        if stage == .Start {
-            // Wait for the draft identifier, then cancel without sending any files.
-            s.net.transfer.cancel = true
-            return true
-        }
         s.cancel_transfer()
         return true
     }
@@ -138,8 +133,11 @@ fn State.transfer_event(mut s: State, msg: Msg) -> bool {
         return true
     }
     if stage == .SelectFiles && msg is .SendFiles {
-        if s.net.transfer.files.is_empty() || s.net.transfer.destination(s.net.transfer.library).is_none() ||
-            !s.net.can_upload() || s.net.transfer.files.len() != s.local_files.len() { return true }
+        if s.net.transfer.files.is_empty() || s.net.transfer.files.len() != s.local_files.len() { return true }
+        if !s.net.current_destination() {
+            s.net.transfer.message = "Your upload choices changed. Cancel and choose a library again."
+            return true
+        }
         s.net.transfer.stage = if s.net.transfer.draft.is_empty() { .Start } else { .Send }
         s.net.transfer.message = ""
         return true
@@ -224,6 +222,12 @@ fn Transfer.single_destination(mut u: Transfer) {
 }
 
 fn State.cancel_transfer(mut s: State) {
+    // Both Cancel and Quit must wait for the ID of an issued draft.
+    // If it is still queued, discard it without sending any filenames.
+    if s.net.transfer.stage == .Start && s.net.job == .Transfer && s.net.request != 0 {
+        s.net.transfer.cancel = true
+        return
+    }
     s.net.transfer.retry_stage = .Closed
     s.net.clear_review_art()
     if s.net.job == .Transfer { s.net.job = .Idle; s.net.request = 0 }
@@ -354,7 +358,7 @@ fn State.abandon_draft(mut s: State) needs { HTTPS } {
         s.net.parked_upload = .None
     }
     let stage = s.net.transfer.stage
-    if stage == .Start { s.net.transfer.cancel = true; return }
+    if stage == .Start { s.cancel_transfer(); return }
     if stage == .Commit || stage == .Uncertain || stage == .CancelDraft || s.net.transfer.draft.is_empty() { return }
     if s.net.saved_draft == s.net.transfer.draft {
         if s.net.job == .Transfer {

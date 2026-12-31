@@ -369,7 +369,25 @@ priv fn selected_parts(mut next: Transfer, mut handles: Vec<u64>, data: [u8]) ->
     at == data.len() && !handles.is_empty()
 }
 
-fn State.choose_files(mut s: State) needs { HTTPS } {
+fn Connection.current_destination(c: Connection) -> bool {
+    if c.grants_stale || !c.can_upload() { return false }
+    let .Some(dest) = c.transfer.destination(c.transfer.library) else { return false }
+    c.targets().contains(dest)
+}
+
+// Selecting local paths needs no server response. Keep the active HTTP
+// handle and wait for explicit Upload before creating a remote draft.
+fn State.open_upload_picker(mut s: State) needs { HTTPS } {
+    if s.net.transfer.stage != .Picking || s.net.job == .Renew || s.net.art_refusal != 0 ||
+        s.net.reauthenticate || !s.online() || !s.net.catalog_ready { return }
+    if !s.net.current_destination() {
+        s.finish_transfer("", "Your upload choices changed. Choose a library again.")
+        return
+    }
+    s.choose_files()
+}
+
+priv fn State.choose_files(mut s: State) needs { HTTPS } {
     let data = Vec.filled<u8>(4194304, 0)
     let n = HTTPS.pick(mut data)
     s.net.transfer.stage = .SelectFiles

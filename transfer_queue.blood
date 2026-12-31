@@ -143,7 +143,6 @@ fn State.prepare_transfer(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, 
         }
         return
     }
-    if stage == .Picking { s.choose_files() }
     if s.net.progress.path.is_empty() {
         if stage == .Commit || stage == .Start || stage == .Send {
             s.net.transfer.fail("No request sent. Check that Pagehound can save files on this device.")
