@@ -65,6 +65,7 @@ struct WaveQueue {
     tried: std.Set<u64> = std.Set.new<u64>()
     transient: std.Set<u64> = std.Set.new<u64>()
     retried: std.Set<u64> = std.Set.new<u64>()
+    retry_after: u64 = 0
     next: Option<WaveTarget> = .None
     received: Vec<u8> = []
 }
@@ -83,7 +84,7 @@ fn WaveQueue.reopen(mut q: WaveQueue, i: u64) {
 }
 
 fn WaveQueue.pending(q: WaveQueue) -> bool {
-    q.scan || !q.background.is_empty() || q.next.is_some() || !q.received.is_empty()
+    q.scan || !q.background.is_empty() || q.next.is_some() || !q.received.is_empty() || q.retry_after > 0
 }
 
 fn State.wave_target(s: State, i: u64) -> Option<WaveTarget> {
@@ -94,7 +95,8 @@ fn State.wave_target(s: State, i: u64) -> Option<WaveTarget> {
     let .Some(j) = b.edition_index(b.audio) else { return .None }
     let ed = b.editions[j]
     if ed.kind != "audio" || !safe_item(ed.id) || ed.waveform != .Some("/v1/waveforms/${ed.id}") || ed.generation.len() != 64 { return .None }
-    wave_identity(i, ed, s.net.origin, server.instance, server.generation, a.userId, a.privateLibrariesV1, ed.library_id(), ed.audienceRevision ?? 0)
+    let audience = if a.privateLibrariesV1 { ed.audienceRevision ?? 0 } else { 0u64 }
+    wave_identity(i, ed, s.net.origin, server.instance, server.generation, a.userId, a.privateLibrariesV1, ed.library_id(), audience)
 }
 
 fn wave_identity(i: u64, ed: Edition, origin: str, instance: str, generation: u64, user: str, private_scope: bool,
@@ -109,13 +111,32 @@ fn wave_identity(i: u64, ed: Edition, origin: str, instance: str, generation: u6
         millis: std.f64.round(seconds * 1000.0).to_u64() })
 }
 
+fn State.wants_background_wave(s: State, i: u64, item: str) -> bool {
+    if i >= s.books.len() { return false }
+    if s.books[i].edition_index(item) is .Some(j) && s.books[i].editions[j].place is .Some(p) && p.active() { return true }
+    s.kept.checked && s.kept.index.find(item).is_some()
+}
+
+fn State.queue_wave_book(mut s: State, i: u64) {
+    if i >= s.books.len() || !s.books[i].peaks.is_empty() || s.net.waves.tried.contains(i) ||
+        s.net.waves.background.contains(i) || s.wave_target(i).is_none() { return }
+    s.net.waves.background.push(i)
+}
+
+fn State.queue_kept_waves(mut s: State) {
+    if !s.kept.checked || !s.online() || !s.net.catalog_ready { return }
+    for k in s.kept.index.books {
+        if k.sound.is_some() && s.record_index(k.edition.item) is .Some(i) { s.queue_wave_book(i) }
+    }
+}
+
 fn State.reconcile_waves(mut s: State) needs { std.os.Libc, std.sys.Fs } {
     let keep = std.Set.new<str>()
     if s.net.waves.scan && !s.artwork.purge {
         for i in 0..s.books.len() {
             if s.wave_target(i) is .Some(w) {
                 let _ = keep.insert(w.key)
-                if s.books[i].edition_index(w.item) is .Some(j) && s.books[i].editions[j].place is .Some(p) && p.active() {
+                if s.wants_background_wave(i, w.item) && !s.net.waves.background.contains(i) {
                     s.net.waves.background.push(i)
                 }
             }
@@ -234,7 +255,28 @@ fn State.wave_step(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Clock 
             s.net.waves.background.push(i)
         } else { return }
     }
-    let .Some(w) = s.next_wave() else { return }
+    if s.kept.checked && s.net.waves.retry_after > 0 && std.sys.Clock.now() >= s.net.waves.retry_after {
+        s.net.waves.retry_after = 0
+        let due: Vec<u64> = []
+        for i in s.net.waves.transient.items_view() {
+            if i < s.books.len() && !s.books[i].audio.is_empty() && s.kept.index.find(s.books[i].audio).is_some() {
+                due.push(i)
+            }
+        }
+        for i in due {
+            s.net.waves.reopen(i)
+            s.queue_wave_book(i)
+        }
+    }
+    let .Some(w) = s.next_wave() else {
+        if !s.kept.checked || s.net.waves.transient.is_empty() { s.net.waves.retry_after = 0; return }
+        if s.net.waves.retry_after > 0 { return }
+        let waiting = for i in s.net.waves.transient.items_view() {
+            if i < s.books.len() && !s.books[i].audio.is_empty() && s.kept.index.find(s.books[i].audio).is_some() { break true }
+        } else { false }
+        if waiting { s.net.waves.retry_after = std.sys.Clock.now() + 5000000000 }
+        return
+    }
     if s.shapes.ready() {
         let path = "${s.shapes.root}/${w.key}"
         if (try std.sys.Fs.read_regular_bounded_nofollow(path, WAVE_MAX)) is .Ok(data) {

@@ -207,6 +207,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     }
     let w: ui.Sizing = if filter && !(msg is .Scope) && v.width() < 500.0 { .Fill } else { .Hug }
     v.button_box(key, label, w, .Fixed { pt: 44.0 }, style, msg.clone())
+    if !spoken.is_empty() { v.describe_label(spoken) }
     if msg is .ConfirmUpload { action: _ } { v.on_key(.Enter, ui.Mods {}, msg.clone()) }
     v.on_key(.Space, ui.Mods {}, msg.clone())
     if selection.is_some() { v.describe_radio(selected) }

@@ -238,6 +238,7 @@ test "theme keyboard reaches long lists, focuses Back before removal and returns
             form_key(mut s, mut scene, mut shell, .Tab)
             form_key(mut s, mut scene, mut shell, .Tab)
             expect_in_view(scene, root, root.child("Choose theme file…"))
+            expect_access_name(scene, root.child("theme-1").child("Remove…"), "Remove Theme 0", ui.engine.Role.Button)
             for i in 1..13 {
                 form_key(mut s, mut scene, mut shell, .Tab)
                 expect_in_view(scene, root, root.child("theme-$i").child("Remove…"))

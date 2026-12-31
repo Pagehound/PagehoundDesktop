@@ -194,7 +194,10 @@ fn State.wave_probe_result(mut s: State, code: i32, data: str) {
     let .Some(i) = s.record_index(item) else { return }
     let .Some(j) = s.books[i].edition_index(item) else { return }
     s.books[i].editions[j].waveform = ed.waveform.clone()
-    if s.books[i].editions[j].place is .Some(p) && p.active() { s.net.waves.background.push(i) }
+    let _ = s.net.waves.tried.remove(i)
+    let _ = s.net.waves.transient.remove(i)
+    if s.wants_background_wave(i, item) { s.queue_wave_book(i) }
+    if s.kept.checked && s.kept.index.find(item).is_some() { s.kept.sync_place = true }
 }
 
 fn State.wave_retry_allowed(s: State, item: str) -> bool {

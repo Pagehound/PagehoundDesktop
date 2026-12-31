@@ -274,3 +274,182 @@ test "mini player keeps controls at the waveform breakpoint and leaves Read Alon
         }
     }
 }
+
+test "downloaded unstarted audiobook fetches its waveform, shows it offline after restart and clears on account switch" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Audio, Desktop } {
+        let base = ".blood/wave-offline-${std.sys.Clock.wall().ns}"
+        let shapes = "$base/shapes"
+        let kept_dir = "$base/downloads"
+        std.os.mkdir(base, 448)?
+        defer { let _ = try std.os.rmdir(base) }
+        std.os.mkdir(kept_dir, 448)?
+        defer { let _ = try std.os.rmdir(kept_dir) }
+        let s = measured_book()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.download = true
+        a.privateLibrariesV1 = false
+        s.net.account = .Some(a.clone())
+        s.net.advertised = false
+        let .Some(server) = s.net.server.clone() else { assert false; return }
+        // Unstarted audiobook with non-zero audienceRevision on a non-private server.
+        s.books[0].editions[0].tracks[0].path = "/v1/files/voice/1"
+        s.books[0].editions[0].place = .None
+        s.books[0].editions[0].audienceRevision = .Some(7)
+        s.books[0].editions[0].chapters = [AudioSection { title: "Opening", start: 0.0 }, AudioSection { title: "Second", start: 15.0 }]
+        s.books[0].chapters = [Chapter { frame: 0, title: "Opening" }, Chapter { frame: 15 * RATE, title: "Second" }]
+        s.home = HomeShelf {}
+        let r = LoginRecord { install: "install-wave", origin: s.net.origin.clone(), server: server.clone(),
+            user: a.userId.clone(), private_scope: false, tokens: s.net.tokens.clone() }
+        s.login.marker = r.install.clone()
+        s.login.record = .Some(r.clone())
+        s.kept.root = kept_dir.clone()
+        s.shapes.root = shapes.clone()
+        let now = wall_ms()
+        let .Some(pick) = s.copy_candidate(0, 0) else { assert false; return }
+        assert pick.sound is .Some(snd) && snd.wave
+        let track_path = "$kept_dir/${pick.part_key(r.download_scope(), 0)}"
+        let index_path = "$kept_dir/index"
+        let access_path = "$kept_dir/access"
+        std.sys.Fs.write_atomic(track_path, Vec.filled<u8>(pick.bytes, 1))?
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(track_path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(index_path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(access_path))
+        let seed = DownloadIndex { scope: r.download_scope(), issued: now, seen: now, books: [pick.clone()] }
+        assert s.kept.store(move seed)
+        // Reconcile waves before keep_catalog finishes: unstarted book is not queued yet.
+        s.sync_art()
+        assert s.net.waves.background.is_empty()
+        // Once keep_catalog finishes, downloaded audiobooks are queued for background waveform fetch.
+        s.keep_catalog(now)
+        assert s.kept.checked && s.net.waves.background == [0u64]
+        // Also verify reconcile_waves queues downloaded audiobooks when kept.checked is already true.
+        s.net.waves.background.clear()
+        s.net.waves.scan = true
+        s.sync_art()
+        assert s.net.waves.background == [0u64]
+        let .Some(w) = s.wave_target(0) else { assert false; return }
+        let wave_path = "$shapes/${w.key}"
+        defer { let _ = try std.os.rmdir(shapes) }
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(wave_path))
+        s.wave_step()
+        s.schedule()
+        assert s.net.job == .Wave
+        reply(mut s, 200, std.json.encode(wave_fixture()))
+        s.wave_step()
+        assert s.books[0].peaks.len() == WAVE_BARS && s.shapes.bytes > 0 && (std.os.exists(wave_path)?)
+        // Cold offline restart: Open downloads -> Listen shows the real measured shape with zero network calls.
+        let fresh = cold_shelf(r, kept_dir, now)
+        fresh.shapes.root = shapes.clone()
+        fresh.decoder = true
+        fresh.stream.silent = true
+        let cmds = ui.Cmds.new<Msg>()
+        fresh.update_client(.OfflineBook { event: .Library }, mut cmds)
+        fresh.update_client(.OfflineBook { event: .Read { row: 0 } }, mut cmds)
+        defer fresh.stop_stream()
+        assert fresh.kept.open && fresh.mode == .Listen && fresh.current == .Some(0)
+        assert fresh.net.request == 0 && fresh.books[0].peaks == s.books[0].peaks
+        assert fresh.books[0].peaks.contains(1.0) && fresh.books[0].peaks.contains(0.2)
+        for size in [(320.0f32, 480.0f32), (1080.0f32, 720.0f32)] {
+            let scene = ui.Scene.new<Msg>(size.0, size.1)
+            let shell = ui.FakeShell {}
+            settle_form(mut fresh, mut scene, mut shell)
+            fresh.update_client(.Poll, mut cmds)
+            settle_form(mut fresh, mut scene, mut shell)
+            let seek = listen_scroll().child("spread").child("recording").child("player").child("timeline").child("seek")
+            assert scene.rect_of(seek.child("wave")).is_some() && scene.rect_of(seek.child("position")).is_some()
+            assert fresh.books[0].peaks == s.books[0].peaks && fresh.net.request == 0
+            scene.close()
+        }
+        // A corrupt file on disk is rejected by offline open_recording just like a network reply.
+        std.sys.Fs.write_atomic(wave_path, std.bytes.of_str("corrupt"))?
+        let broken = cold_shelf(r, kept_dir, now)
+        broken.shapes.root = shapes.clone()
+        broken.decoder = true
+        broken.stream.silent = true
+        broken.update_client(.OfflineBook { event: .Library }, mut cmds)
+        broken.update_client(.OfflineBook { event: .Read { row: 0 } }, mut cmds)
+        defer broken.stop_stream()
+        assert broken.kept.open && broken.mode == .Listen && broken.books[0].peaks.is_empty()
+        // Late-measured waveform via wave_probe_result queues background fetch and updates sound.wave on disk.
+        let late = measured_book()
+        let .Some(la) = late.net.account.clone() else { assert false; return }
+        la.download = true
+        la.privateLibrariesV1 = false
+        late.net.account = .Some(move la)
+        late.net.advertised = false
+        late.books[0].editions[0].tracks[0].path = "/v1/files/voice/1"
+        late.books[0].editions[0].place = .None
+        late.books[0].editions[0].waveform = .None
+        late.books[0].editions[0].audienceRevision = .Some(7)
+        late.login.marker = r.install.clone()
+        late.login.record = .Some(r.clone())
+        late.kept.root = kept_dir.clone()
+        late.shapes.root = shapes.clone()
+        late.kept.reconcile = true
+        let _ = late.sync_downloads(now)
+        assert late.kept.checked && late.kept.index.books[0].sound is .Some(snd0) && !snd0.wave
+        late.net.work.monitor.probes.push("voice")
+        let measured_ed = late.books[0].editions[0].clone()
+        measured_ed.waveform = .Some("/v1/waveforms/voice")
+        late.wave_probe_result(200, std.json.encode(measured_ed))
+        assert late.net.waves.background == [0u64] && late.kept.sync_place
+        // A running timing download defers index writes, while a non-timing download handle still allows sync_place.
+        late.download.timing = .Some(SavedTiming { ebook: "text", audio: "voice", text_key: "t", audio_key: "a",
+            text_pair: 1, audio_pair: 1, map: "m", profile: "p", follow: "ask", revision: 1, enabled: true })
+        let _ = late.sync_downloads(now)
+        assert late.kept.sync_place && late.kept.index.books[0].sound is .Some(snd_wait) && !snd_wait.wave
+        late.download.timing = .None
+        late.download.handle = 1
+        let _ = late.sync_downloads(now)
+        late.download.handle = 0
+        assert !late.kept.sync_place && late.kept.index.books[0].sound is .Some(snd1) && snd1.wave
+        // Completing a new download via finish_kept_copy clears prior failure state, queues the waveform,
+        // and still allows one 5-second retry after a 503 before stopping on a second 503.
+        let dl = measured_book()
+        dl.net.waves.scan = false
+        let .Some(da) = dl.net.account.clone() else { assert false; return }
+        da.download = true
+        da.privateLibrariesV1 = false
+        dl.net.account = .Some(move da)
+        dl.net.advertised = false
+        dl.books[0].editions[0].tracks[0].path = "/v1/files/voice/1"
+        dl.books[0].editions[0].place = .None
+        dl.books[0].editions[0].audienceRevision = .Some(7)
+        dl.login.marker = r.install.clone()
+        dl.login.record = .Some(r.clone())
+        dl.kept.root = kept_dir.clone()
+        dl.shapes.root = shapes.clone()
+        dl.kept.checked = true
+        let _ = dl.net.waves.tried.insert(0)
+        let _ = dl.net.waves.transient.insert(0)
+        let _ = dl.net.waves.retried.insert(0)
+        let empty_idx = DownloadIndex { scope: r.download_scope(), issued: now, seen: now, books: [] }
+        assert dl.finish_kept_copy(move empty_idx, pick, now) == 1
+        assert dl.net.waves.background == [0u64] && !dl.net.waves.tried.contains(0) &&
+            !dl.net.waves.transient.contains(0) && !dl.net.waves.retried.contains(0)
+        dl.wave_step()
+        dl.schedule()
+        assert dl.net.job == .Wave
+        reply(mut dl, 503)
+        dl.wave_step()
+        assert dl.net.waves.next.is_none() && dl.net.waves.retry_after > 0 && dl.net.waves.pending()
+        dl.net.waves.retry_after = 1
+        dl.wave_step()
+        assert dl.net.waves.next.is_some() && dl.net.waves.retry_after == 0
+        dl.schedule()
+        reply(mut dl, 503)
+        dl.wave_step()
+        assert dl.net.waves.next.is_none() && dl.net.waves.retry_after == 0 && !dl.net.waves.pending()
+        // Switching to a different account removes the prior account's cached waveform files.
+        std.sys.Fs.write_atomic(wave_path, std.bytes.of_str(std.json.encode(wave_fixture())))?
+        assert std.os.exists(wave_path)?
+        let switched = measured_book()
+        let .Some(other_user) = switched.net.account.clone() else { assert false; return }
+        other_user.userId = "different-reader"
+        switched.net.account = .Some(move other_user)
+        switched.shapes.root = shapes.clone()
+        switched.net.waves.scan = true
+        switched.sync_art()
+        assert !(std.os.exists(wave_path)?) && switched.shapes.bytes == 0
+    }
+}

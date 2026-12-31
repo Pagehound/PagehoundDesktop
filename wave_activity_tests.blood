@@ -258,3 +258,93 @@ test "waveform retries survive a simultaneous refresh and fail closed on lost pe
         } else { assert s.books.is_empty() && !s.net.catalog_ready }
     }
 }
+
+priv fn has_live_polite(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    for mk in scene.slab.v.decl.marks {
+        let idx = mk.node.to_u64()
+        if mk.extra == ui.engine.MARK_LIVE_POLITE && idx < scene.slab.v.decl.id.len() && scene.slab.v.decl.id[idx] == id {
+            return true
+        }
+    }
+    false
+}
+
+test "Activity waveform retries expose book-specific labels, live regions, keyboard activation and responsive layout" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = waiting_voice()
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.nativeManage = true
+        a.analyze = true
+        s.net.account = .Some(move a)
+        let second = catalog_edition("other", true, "")
+        second.title = "Harbor Fog"
+        second.pair = .None
+        second.waveform = .None
+        s.books.push(works(Catalog { items: [second] })[0].clone())
+        s.books[0].title = "Night Mail"
+        s.settings = .Jobs
+        s.current = .None
+        let r = report_fixture(2)
+        r.failed[1].item = "other"
+        s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(move r) }))
+        let jobs = ui.key("window").child("page").child("activity").child("jobs")
+        let first_btn = jobs.child("book-voice").child("Try again")
+        let second_btn = jobs.child("book-other").child("Try again")
+        let refresh_btn = jobs.child("top").child("Refresh")
+        let cmds = ui.Cmds.new<Msg>()
+        for size in [(320.0f32, 480.0f32), (1080.0f32, 720.0f32)] {
+            s.net.work.monitor.retry = .None
+            s.net.work.feed_error = "Couldn’t update the books in Activity."
+            s.net.work.monitor.notice = "Couldn’t confirm the retry."
+            let scene = ui.Scene.new<Msg>(size.0, size.1)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            assert has_live_polite(scene, jobs.child("error"))
+            assert has_live_polite(scene, jobs.child("wave-notice"))
+            s.net.work.feed_error = ""
+            s.net.work.monitor.notice = ""
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            expect_access_name(scene, first_btn, "Try again, waveform for Night Mail", ui.engine.Role.Button)
+            expect_access_name(scene, second_btn, "Try again, waveform for Harbor Fog", ui.engine.Role.Button)
+            s.form_target(first_btn, mut cmds)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, jobs, first_btn)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.net.work.monitor.retry == .Some("voice")
+            assert scene.focused() == refresh_btn
+            assert has_live_polite(scene, jobs.child("book-voice").child("sending"))
+            scene.close()
+        }
+        // Batch retry when more than three recordings failed.
+        s.net.work.monitor.retry = .None
+        s.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(report_fixture(4)) }))
+        let batch_scene = ui.Scene.new<Msg>(320.0, 480.0)
+        let batch_shell = ui.FakeShell {}
+        let all_btn = jobs.child("wave-failures").child("Try all again")
+        s.form_target(all_btn, mut cmds)
+        settle_form(mut s, mut batch_scene, mut batch_shell)
+        expect_access_name(batch_scene, all_btn, "Try all again, failed waveforms", ui.engine.Role.Button)
+        form_key(mut s, mut batch_scene, mut batch_shell, .Space)
+        assert s.net.work.monitor.retry == .Some("")
+        batch_scene.close()
+        // Listen caption links back to Activity across narrow and wide windows.
+        for size in [(320.0f32, 480.0f32), (1080.0f32, 720.0f32)] {
+            let p = waiting_voice()
+            p.consume_jobs(200, std.json.encode(ActivityFeed { jobs: [], waveforms: .Some(report_fixture(1)) }))
+            let ls = ui.Scene.new<Msg>(size.0, size.1)
+            let sh = ui.FakeShell {}
+            settle_form(mut p, mut ls, mut sh)
+            let player = listen_scroll().child("spread").child("recording").child("player")
+            let link_a = player.child("note").child("Activity")
+            let link_b = player.child("Activity")
+            let target = if ls.rect_of(link_a).is_some() { link_a } else { link_b }
+            assert ls.rect_of(target).is_some()
+            p.form_target(target, mut cmds)
+            settle_form(mut p, mut ls, mut sh)
+            form_key(mut p, mut ls, mut sh, .Space)
+            assert p.settings == .Jobs && p.current.is_none()
+            ls.close()
+        }
+    }
+}

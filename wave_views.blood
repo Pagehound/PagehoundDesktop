@@ -40,7 +40,7 @@ fn waveform_summary(mut v: ui.View<Msg>, t: Palette, r: WaveReport) {
     }
 }
 
-fn wave_news(mut v: ui.View<Msg>, s: State, t: Palette, item: str, status: WaveState) {
+fn wave_news(mut v: ui.View<Msg>, s: State, t: Palette, item: str, status: WaveState, title: str = "") {
     let .Some(r) = s.net.work.monitor.report else { return }
     let retry = item.is_empty() || (status == .Failed && r.failed.len() <= 3)
     let label = if item.is_empty() { "${r.failed.len()} books couldn’t be read" } else { match status {
@@ -56,8 +56,15 @@ fn wave_news(mut v: ui.View<Msg>, s: State, t: Palette, item: str, status: WaveS
     let note = r.failure_note(item, s.net.usage.now)
     v.text_box("retry-at", note, .Fill, .Hug, v.style(type_style(t.tint(0.72), 15.0)))
     if s.wave_retry_allowed(item) {
-        if s.net.work.monitor.retry == .Some(item.clone()) { account_text(mut v, t, "sending", "Requesting retry…") }
-        else if s.net.work.free() { action(mut v, t, if item.is_empty() { "Try all again" } else { "Try again" }, .RetryWave { item: item.clone() }) }
+        if s.net.work.monitor.retry == .Some(item.clone()) {
+            account_text(mut v, t, "sending", "Requesting retry…")
+            v.describe_live_polite()
+        } else if s.net.work.free() {
+            let spoken = if item.is_empty() { "Try all again, failed waveforms" }
+                else if title.is_empty() { "Try again, waveform" }
+                else { "Try again, waveform for $title" }
+            action(mut v, t, if item.is_empty() { "Try all again" } else { "Try again" }, .RetryWave { item: item.clone() }, false, .None, true, spoken)
+        }
     }
 }
 

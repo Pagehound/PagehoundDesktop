@@ -342,6 +342,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
     s.kept.grant_error = false
     s.kept.sweep()
     s.kept.checked = true
+    s.queue_kept_waves()
 }
 
 fn Book.download_mate(book: Book, ed: Edition) -> Option<DownloadMate> {
@@ -441,7 +442,7 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
         s.accept_download()
         return true
     }
-    if s.kept.sync_place && s.kept.checked && s.online() && s.net.catalog_ready && s.login.worker == 0 {
+    if s.kept.sync_place && s.kept.checked && s.download.timing.is_none() && s.online() && s.net.catalog_ready && s.login.worker == 0 {
         s.kept.sync_place = false
         if !s.kept.index.books.is_empty() && s.kept.index.scope == s.kept_scope() {
             let next = s.kept.index.clone()
@@ -451,7 +452,8 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
             let prior = std.mem.take(mut next.timings)
             let maps = Map.new<str, u64>()
             for i in 0..prior.len() { maps.insert(prior[i].ebook.clone(), i) }
-            for b in s.books {
+            for i in 0..s.books.len() {
+                let b = s.books[i]
                 for ed in b.editions {
                     let .Some(n) = ids.lookup(ed.id) else { continue }
                     if !next.books[n].matches(ed, s.net.advertised) { s.kept.invalidate(); return true }
@@ -459,8 +461,17 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
                         next.books[n].follow(ed, b)
                         changed = true
                     }
+                    if next.books[n].sound is .Some(aud) {
+                        let has_wave = s.wave_target(i).is_some()
+                        if aud.wave != has_wave {
+                            let sound = aud.clone()
+                            sound.wave = has_wave
+                            next.books[n].sound = .Some(move sound)
+                            changed = true
+                        }
+                    }
                 }
-                if maps.lookup(b.ebook) is .Some(i) { next.refresh_timing(prior[i], b, s.net.advertised) }
+                if maps.lookup(b.ebook) is .Some(m) { next.refresh_timing(prior[m], b, s.net.advertised) }
             }
             let removed = next.timings.len() < prior.len()
             if (changed || prior != next.timings) && !s.kept.store(move next) { s.storage_error(); return true }
@@ -621,6 +632,10 @@ fn State.publish_copy(mut s: State, handle: u64, now: i64, pick: KeptBook) -> i3
         HTTPS.drop(handle)
         return 2
     }
+    s.finish_kept_copy(move next, pick, now)
+}
+
+fn State.finish_kept_copy(mut s: State, move next: DownloadIndex, pick: KeptBook, now: i64) -> i32 needs { std.sys.Fs, std.os.Libc } {
     if !pick.intact(s.kept.root, next.scope) { return 0 }
     next.drop_partial(pick.edition.item)
     next.include_again(pick.edition.item)
@@ -628,6 +643,13 @@ fn State.publish_copy(mut s: State, handle: u64, now: i64, pick: KeptBook) -> i3
     if !next.valid(next.scope, now) { return 0 }
     next.seen = std.num.max(next.seen, now)
     if !s.kept.store(move next) { return 0 }
+    if pick.sound.is_some() && s.record_index(pick.edition.item) is .Some(i) &&
+        !(s.net.waves.next is .Some(w) && w.index == i) {
+        let _ = s.net.waves.tried.remove(i)
+        let _ = s.net.waves.transient.remove(i)
+        let _ = s.net.waves.retried.remove(i)
+        s.queue_wave_book(i)
+    }
     if s.download.automatic.is_none() && s.kept.queue.paused == .None && s.kept.index.automatic is .Some(p) && p.timing {
         // The other half of a pair may have been saved by hand after the
         // timing pass. Revisit only timing, never retry unrelated books.
