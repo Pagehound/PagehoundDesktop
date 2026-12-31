@@ -11,8 +11,8 @@ priv fn text_chip(mut v: ui.View<Msg>, t: Palette, label: str, change: TextChoic
     let bg = if selected { t.raised() } else { ui.Color.clear() }
     let font = ui.Font { face, explicit_face: true, size_pt: if face == ui.FACE_SEMIBOLD { 14.0 } else { 16.0 }, align: .Center }
     let style = v.style(ui.Style { color: .Some(color), bg: .Some(bg), radius: 8.0, font,
-        hover_bg: .Some(t.tint(0.13)), pressed_bg: .Some(t.tint(0.2)),
-        border_w: if selected && t.contrast { 2.0 } else { 0.0 }, border: .Some(color) })
+        hover_bg: .Some(t.surface(0.13)), pressed_bg: .Some(t.surface(0.2)),
+        border_w: if selected { t.selection_edge(bg) } else { 0.0 }, border: .Some(t.tint(0.72)) })
     let msg = Msg.Typography { change }
     v.row(label, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
         let name = match change {
@@ -30,7 +30,7 @@ priv fn text_chip(mut v: ui.View<Msg>, t: Palette, label: str, change: TextChoic
 priv fn step_type(mut v: ui.View<Msg>, t: Palette, larger: bool, size: u64) {
     let enabled = if larger { size < 32 } else { size > 10 }
     let style = if enabled { v.style(ui.Style { radius: 8.0,
-        hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) }) } else { ui.StyleId.none() }
+        hover_bg: .Some(t.surface(0.08)), pressed_bg: .Some(t.surface(0.16)) }) } else { ui.StyleId.none() }
     let key = if larger { "larger" } else { "smaller" }
     v.row(key, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
         if enabled { activate(mut v, .Resize { larger }, if larger { "Larger text" } else { "Smaller text" }) }
@@ -59,7 +59,7 @@ priv fn text_scale(mut v: ui.View<Msg>, t: Palette, size: u64, width: f32) {
         v.decorative()
         let increase = Msg.Resize { larger: true }
         v.button_box("points", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()),
-            pressed_bg: .Some(t.tint(0.05)), radius: 8.0, pad: ui.Insets.zero() }), increase.clone())
+            pressed_bg: .Some(t.surface(0.05)), radius: 8.0, pad: ui.Insets.zero() }), increase.clone())
         v.describe_label("Text size")
         v.describe_range(size.to_f32(), 10.0, 32.0, true, true)
         v.on_drag { ev =>
@@ -84,7 +84,7 @@ fn text_options(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         let height = r.leading() * 2.0
         v.col("sample", ui.Box { h: .Fixed { pt: 128.0 }, justify: .Center,
             pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { clip_children: true,
-                radius: 8.0, bg: .Some(t.tint(0.05)) }) }) { mut v =>
+                radius: 8.0, bg: .Some(t.surface(0.05)) }) }) { mut v =>
             v.text_box("excerpt", excerpt(b.text[row], 320), .Fill, .Fixed { pt: height }, v.style(font))
         }
         v.decorative()

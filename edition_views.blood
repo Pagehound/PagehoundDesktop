@@ -49,7 +49,7 @@ priv fn edition_summary(mut v: ui.View<Msg>, ed: Edition, a: Account, t: Palette
     let credit = if library.is_empty() { ed.author.clone() } else if ed.author.is_empty() { library.clone() }
         else { "${ed.author}  ·  $library" }
     v.row("item-${ed.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(if choose { 10.0 } else { 0.0 }, 9.0),
-        style: v.style(ui.Style { radius: 8.0, hover_bg: if choose { .Some(t.tint(0.07)) } else { .None } }) }) { mut v =>
+        style: v.style(ui.Style { radius: 8.0, hover_bg: if choose { .Some(t.surface(0.07)) } else { .None } }) }) { mut v =>
         if choose { activate(mut v, .Curate { event: .Choose { item: ed.id.clone() } }, "${ed.title} $credit") }
         glyph(mut v, "format", if both { .Narration } else if ed.kind == "epub" { .Book } else { .Headphones }, 22.0, t.accent)
         v.describe_label(if both { "Ebook and audiobook" } else if ed.kind == "epub" { "Ebook" } else { "Audiobook" })

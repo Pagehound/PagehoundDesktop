@@ -85,7 +85,7 @@ fn jobs_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     let analysis = row.kind == "align"
                     let link = (analysis && !row.expired && row.state != "expired") || s.job_controls(b, row)
                     v.row(row.id, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0),
-                        style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if link { t.tint(0.08) } else { t.paper }) }) }) { mut v =>
+                        style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if link { t.surface(0.08) } else { t.paper }) }) }) { mut v =>
                         if link {
                             let msg = if analysis { Msg.OpenJob { id: row.id.clone() } }
                                 else { Msg.Convert { event: .Inspect { id: row.id.clone() } } }

@@ -141,7 +141,7 @@ fn ThemeDesk.preview(mut q: ThemeDesk, form: ManageForm) -> bool {
         let .Some(paper) = rgb(install.colors[i]) else { return false }
         let .Some(ink) = rgb(install.colors[i+1]) else { return false }
         let .Some(accent) = rgb(install.colors[i+2]) else { return false }
-        pair.push(Palette { paper, ink, accent })
+        pair.push(safe_theme(paper, ink, accent))
     }
     q.colors = move pair
     q.nonce = form.revision.clone()

@@ -133,6 +133,8 @@ The [library tests](../browse_tests.blood) exercise the catalog rules without a 
 
 The palette opens **Theme** and the half-filled circle opens **Style**. Both are also under **Settings → Appearance**. The [sample preferences](../fixtures/appearance.json) use the server’s IDs. An empty theme ID follows the server default. For the dark theme, `night: "same"` follows the light selection even when it changes, while `night: ""` independently follows the server default. The [appearance tests](../appearance_tests.blood) cover preview, playback and cancellation.
 
+[Theme contrast](../contrast.blood) uses the same 4.5 to 1 text threshold as the server. Desktop adjusts muted text, tinted rows and button backgrounds when mixing the original colors would make labels hard to read. Display corrections leave saved account colors unchanged. In Listen, an outline distinguishes the selected speed from keyboard focus.
+
 **Settings → Install a theme** appears when your server grants installation rights. Search Open VSX or choose a VSIX, JSON or JSONC file. The [preview](../theme_view.blood) shows the server’s light and dark colors and identifies a generated style. Administrators can remove themes the server offers for removal. Affected readers switch to the server default. After an interrupted change, Desktop checks the list again without repeating the write.
 
 **Tab** and **Shift+Tab** scroll through Settings and stay inside an open Theme or Style dialog. Arrow keys preview a choice. **Escape** cancels the preview and returns to the button that opened it. The [keyboard tests](../form_focus_tests.blood) cover 20 server themes, separate light and dark choices, resizing, switching formats and canceling account changes.

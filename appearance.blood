@@ -67,7 +67,7 @@ fn Appearance.sample(a: Appearance, id: str, dark: bool) -> Sample {
         let .Some(paper) = rgb(swatch.background) else { break }
         let .Some(ink) = rgb(swatch.text) else { break }
         let .Some(accent) = rgb(swatch.accent) else { break }
-        return Sample { name: theme_label(theme.name), colors: Palette { paper, ink, accent }, generated: swatch.generated }
+        return Sample { name: theme_label(theme.name), colors: safe_theme(paper, ink, accent), generated: swatch.generated }
     }
     Sample { name: "Paper & Ink", colors: palette(dark) }
 }

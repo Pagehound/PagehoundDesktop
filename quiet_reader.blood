@@ -204,7 +204,7 @@ priv fn reader_caret(mut v: ui.View<Msg>, open: bool, ink: ui.Color) {
 
 priv fn turn_button(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, compact: bool, forward: bool) {
     if !compact { action(mut v, t, label, msg); return }
-    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
+    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.12)) })
     v.row(if forward { "Next" } else { "Previous" },
         ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
         activate(mut v, msg, label)
@@ -252,7 +252,7 @@ priv fn reading_footer(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width
     let next = "Next section"
     let rejoin = along && b.detached.is_some()
     let play = along && !s.transport_visible()
-    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
+    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.12)) })
     if turns.back is .Some(msg) { v.key(.Left, ui.Mods {}, msg.clone()) }
     if turns.next is .Some(msg) { v.key(.Right, ui.Mods {}, msg.clone()) }
     if open {

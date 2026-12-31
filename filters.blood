@@ -168,11 +168,11 @@ fn library_counts(books: Vec<Book>) -> Map<str, u64> {
 }
 
 priv fn library_choice(mut v: ui.View<Msg>, t: Palette, label: str, key: str, selected: bool, total: u64) {
-    let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
+    let bg = if selected { t.surface(0.12, true) } else { t.paper }
     let count = if total == 1 { "1 book" } else { "$total books" }
     let color = if selected { t.accent } else { t.ink }
     v.row("branch-$key", ui.Box { min_h: 48.0, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 7.0),
-        style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
+        style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(t.surface(0.10)) }) }) { mut v =>
         activate(mut v, .Scope { value: key.clone() }, "$label, $count")
         v.describe_radio(selected)
         glyph(mut v, "library", if key.is_empty() { .Library } else { .Volume }, 20.0, color)

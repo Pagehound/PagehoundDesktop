@@ -78,7 +78,7 @@ fn prose(mut v: ui.View<Msg>, b: Book, mode: Mode, t: Palette, options: Reading)
         else if b.supports(.Along) { passage(b.cues, b.frame) } else { .Some(b.unmapped_paragraph) }
     let selectable = mode == .Read
     let row = if selectable {
-        v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
+        v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.12)) })
     } else { ui.StyleId.none() }
     let body = v.style(reader_type(t, options, b.type_at(options, first)))
     let body_group = v.open_col("passages", ui.Box { h: .Fill })

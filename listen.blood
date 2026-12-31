@@ -25,8 +25,8 @@ priv fn chapters(mut v: ui.View<Msg>, b: Book, t: Palette, wide: bool) {
         let selected = current == .Some(i)
         let ink = if selected { t.accent } else { t.ink }
         let style = v.style(ui.Style { radius: 8.0,
-            bg: .Some(if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.11) } else { ui.Color.clear() }),
-            hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.15)) })
+            bg: .Some(if selected { t.surface(0.11, true) } else { ui.Color.clear() }),
+            hover_bg: .Some(t.surface(0.08)), pressed_bg: .Some(t.surface(0.15)) })
         v.row_ix(i, ui.Box { style, pad: ui.Insets.xy(14.0, 14.0), gap: 12.0, align: .Center, min_h: 52.0 }) { mut v =>
             v.on_click(.Seek { frame: chapter.frame })
             let jump = Msg.ChapterKey { index: i, frame: chapter.frame }

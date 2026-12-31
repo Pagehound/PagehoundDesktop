@@ -180,7 +180,7 @@ fn personal_screen(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         v.scroll(if profile { "account" } else { "defaults" }, ui.Box { h: .Fill, w: .Fixed { pt: std.num.min<f32>(width, 640.0) },
             gap: 20.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
             let back = v.style(ui.Style { font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true, size_pt: 16.0 },
-                bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 11.0), color: .Some(t.accent), hover_bg: .Some(t.tint(0.07)), radius: 8.0 })
+                bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 11.0), color: .Some(t.accent), hover_bg: .Some(t.surface(0.07)), radius: 8.0 })
             v.button_box("back", "‹ Settings", .Hug, .Fixed { pt: 44.0 }, back, .Settings { screen: .Appearance })
             v.on_key(.Space, ui.Mods {}, .Settings { screen: .Appearance })
             v.describe_label("Back to Settings")

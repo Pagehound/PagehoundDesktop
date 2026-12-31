@@ -1,0 +1,62 @@
+namespace pagehound_desktop
+
+priv fn check_control_colors(t: Palette) {
+    for ink in [t.ink, t.accent, t.tint(0.6), t.tint(0.68), t.tint(0.72), t.tint(0.8)] {
+        assert readable_on(ink, t.paper)
+        assert readable_on(ink, control_fill(t.paper, ink, 0.24))
+    }
+    for selected in [false, true] {
+        for amount in [0.06f32, 0.08, 0.12, 0.14, 0.16, 0.18, 0.20] {
+            let fill = t.surface(amount, selected)
+            assert readable_on(t.ink, fill) && readable_on(t.accent, fill)
+            for amount in [0.72f32, 0.74, 0.76, 0.78, 0.80, 0.84] { assert readable_on(t.tint(amount), fill) }
+        }
+    }
+    for filter in [false, true] {
+        let fill = if filter { t.surface(0.16, true) } else { t.raised() }
+        let track = if filter { t.paper } else { t.surface(0.08) }
+        assert readable_on(t.ink, fill)
+        assert contrast_between(fill, track) >= 3.0 ||
+            (t.selection_edge(fill, filter) >= 1.0 && contrast_between(t.tint(0.72), track) >= 3.0)
+    }
+    assert readable_on(t.paper, control_fill(t.primary(), t.paper, 0.14))
+}
+
+test "quiet labels, chapter selections and pressed controls keep text contrast in both theme variants" {
+    provide { std.sys.Host } {
+        let a = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
+        assert a.themes.len() >= 2
+        for theme in a.themes {
+            for dark in [false, true] {
+                let t = a.sample(theme.id, dark).colors
+                check_control_colors(t)
+                check_control_colors(t.for_action("withdraw"))
+                let plain = ui.Color.over_srgb(t.paper, t.ink, 0.76)
+                if readable_on(plain, t.paper) { assert t.tint(0.76) == plain }
+                assert t.tint(0.14) == ui.Color.over_srgb(t.paper, t.ink, 0.14)
+            }
+        }
+    }
+}
+
+test "server theme colors are preserved at the text threshold and unreadable swatches get a safe foreground" {
+    let gray = ui.Color.from_rgb(0x767676, 1.0)
+    let paper = ui.Color.from_rgb(0xffffff, 1.0)
+    let ink = ui.Color.from_rgb(0, 1.0)
+    assert readable_on(gray, paper) && !readable_on(ui.Color.from_rgb(0x777777, 1.0), paper)
+    for bg in [paper, gray, ink] {
+        let repaired = safe_theme(bg, bg, bg)
+        assert repaired.paper == bg && repaired.accent == repaired.ink
+        check_control_colors(repaired)
+    }
+    for n in 0..256 {
+        let ink = ui.Color.srgb(n.to_u8(), n.to_u8(), n.to_u8(), 1.0)
+        check_control_colors(safe_theme(paper, ink, ink))
+    }
+    let dark = safe_theme(ink, ui.Color.from_rgb(0x777777, 1.0), ui.Color.from_rgb(0xeeeeee, 1.0))
+    assert dark.selection_edge(dark.raised()) >= 1.0
+    check_control_colors(dark)
+    let t = safe_theme(paper, gray, gray)
+    assert t.ink == gray && t.accent == gray
+    check_control_colors(t)
+}

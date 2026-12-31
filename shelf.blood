@@ -1,8 +1,10 @@
 namespace pagehound_desktop
 
 fn field_style(mut v: ui.View<Msg>, t: Palette) -> ui.FieldSpec {
+    let fill = t.surface(0.065)
     ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(ui.Style {
-        radius: 9.0, bg: .Some(t.tint(0.065)), pad: ui.Insets.xy(14.0, 10.0),
+        border_w: if fill == t.paper || t.contrast { 1.0 } else { 0.0 }, border: .Some(t.ink),
+        radius: 9.0, bg: .Some(fill), pad: ui.Insets.xy(14.0, 10.0),
         ..type_style(t.ink, 16.0) }) }
 }
 
@@ -107,7 +109,7 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, count: u6
 
 fn row_target(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
     ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style {
-        radius: 8.0, hover_bg: .Some(t.tint(0.05)), pressed_bg: .Some(t.tint(0.11)) }) }
+        radius: 8.0, hover_bg: .Some(t.surface(0.05)), pressed_bg: .Some(t.surface(0.11)) }) }
 }
 
 fn book_status(mut v: ui.View<Msg>, b: Book, t: Palette, continuing: bool = false) {
@@ -240,7 +242,7 @@ priv fn group_tiles(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette,
                 for j in row * grid.cols..std.num.min((row + 1) * grid.cols, rows.len()) {
                     let g = groups[rows[j]]
                     v.col_ix(rows[j], ui.Box { w: .Fixed { pt: grid.width }, gap: 5.0, align: .Center,
-                        style: v.style(ui.Style { radius: 9.0, pressed_bg: .Some(t.tint(0.06)) }) }) { mut v =>
+                        style: v.style(ui.Style { radius: 9.0, pressed_bg: .Some(t.surface(0.06)) }) }) { mut v =>
                         open_group(mut v, g)
                         v.describe_label("${g.name}, ${group_count(g)}")
                         fan_view(mut v, s, t, g, books, grid.art)

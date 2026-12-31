@@ -1,0 +1,53 @@
+namespace pagehound_desktop
+
+// The renderer stores linear RGB, including colors blended in encoded sRGB.
+fn contrast_between(text: ui.Color, surface: ui.Color) -> f64 {
+    color.contrast_ratio(color.Rgb.new(text.r, text.g, text.b), color.Rgb.new(surface.r, surface.g, surface.b))
+}
+
+fn readable_on(text: ui.Color, surface: ui.Color) -> bool {
+    contrast_between(text, surface) >= 4.5
+}
+
+// Selection stays visible even when clipping a tint to protect the label
+// leaves its fill indistinguishable from the surrounding strip.
+fn Palette.selection_edge(t: Palette, fill: ui.Color, filter: bool = false) -> f32 {
+    if t.contrast { return 2.0 }
+    let track = if filter { t.paper } else { t.surface(0.08) }
+    if contrast_between(fill, track) < 3.0 { 1.0 } else { 0.0 }
+}
+
+// A custom theme can pass server validation and still lose contrast when
+// its foreground is muted or the control underneath it is highlighted.
+fn safe_theme(paper: ui.Color, ink: ui.Color, accent: ui.Color) -> Palette {
+    let text = ink
+    if !readable_on(text, paper) {
+        let black = ui.Color.from_rgb(0, 1.0)
+        text = if readable_on(black, paper) { black } else { ui.Color.from_rgb(0xffffff, 1.0) }
+    }
+    Palette { paper, ink: text, accent: if readable_on(accent, paper) { accent } else { text } }
+}
+
+// Preserve the intended hue. If the theme has little room for a tint,
+// pull the result back toward the unmodified, readable color.
+fn control_fill(base: ui.Color, label: ui.Color, amount: f32) -> ui.Color {
+    let strength = amount
+    for _ in 0..5 {
+        let fill = ui.Color.mix_srgb(base, label, strength)
+        if readable_on(label, fill) { return fill }
+        strength *= 0.5
+    }
+    base
+}
+
+// Rows can contain a title, a secondary label and an accent icon or link.
+fn Palette.surface(t: Palette, amount: f32, selected: bool = false) -> ui.Color {
+    let strength = amount
+    let muted = t.tint(0.72)
+    for _ in 0..5 {
+        let fill = ui.Color.mix_srgb(t.paper, if selected { t.accent } else { t.ink }, strength)
+        if readable_on(t.ink, fill) && readable_on(muted, fill) && readable_on(t.accent, fill) { return fill }
+        strength *= 0.5
+    }
+    t.paper
+}

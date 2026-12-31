@@ -98,7 +98,7 @@ fn sharing_book(mut v: ui.View<Msg>, t: Palette, ed: ShareEdition, jacket: Revie
                 if ed.existing is .Some(id) {
                     let msg = Msg.Existing { item: id.clone() }
                     v.row("open", ui.Box { w: .Hug, min_h: 44.0, align: .Center,
-                        style: v.style(ui.Style { hover_bg: .Some(t.tint(0.06)), radius: 6.0 }) }) { mut v =>
+                        style: v.style(ui.Style { hover_bg: .Some(t.surface(0.06)), radius: 6.0 }) }) { mut v =>
                         activate(mut v, msg, "Open shared edition")
                         v.text("link", "Open shared edition", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD)))
                         v.decorative()
@@ -112,7 +112,7 @@ fn sharing_book(mut v: ui.View<Msg>, t: Palette, ed: ShareEdition, jacket: Revie
 fn Palette.for_action(t: Palette, name: str) -> Palette {
     if t.contrast || (name != "withdraw" && name != "delete_private" && name != "revoke") { return t }
     let accent = ui.Color.from_rgb(if t.paper.g < t.ink.g { 0xffaba4 } else { 0x9d2929 }, 1.0)
-    Palette { accent, ..t }
+    safe_theme(t.paper, t.ink, accent)
 }
 
 fn review_sharing(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {

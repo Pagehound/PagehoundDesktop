@@ -45,11 +45,11 @@ priv fn destination_list(mut v: ui.View<Msg>, u: Transfer, t: Palette, sharing: 
             if sharing && d.visibility != "shared" { continue }
             let selected = current == d.id
             let label = d.label()
-            let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
+            let bg = if selected { t.surface(0.12, true) } else { t.paper }
             let option = v.open_col("library-${d.id}", ui.Box { gap: 6.0 })
             if missing && count == 0 { transfer_message(mut v, t, u.message) }
             v.row("choose", ui.Box { min_h: 44.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0),
-                style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
+                style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.surface(0.10)) }) }) { mut v =>
                 activate(mut v, .Destination { id: d.id.clone() }, label)
                 if !sharing { v.describe_radio(selected) }
                 // Browsing destinations must never change who can see the book.

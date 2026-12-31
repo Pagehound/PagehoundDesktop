@@ -19,8 +19,9 @@ priv fn speed_choices(mut v: ui.View<Msg>, p: Player, t: Palette) {
                     let quarters = rates[i]
                     let active = quarters == p.quarters
                     let style = v.style(ui.Style { radius: 8.0,
-                        bg: .Some(if active { ui.Color.mix_srgb(t.paper, t.accent, 0.14) } else { ui.Color.clear() }),
-                        hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.16)) })
+                        border: .Some(t.accent), border_w: if active { 1.5 } else { 0.0 },
+                        bg: .Some(if active { t.surface(0.14, true) } else { ui.Color.clear() }),
+                        hover_bg: .Some(t.surface(0.08)), pressed_bg: .Some(t.surface(0.16)) })
                     v.row("rate-$quarters", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style }) { mut v =>
                         activate(mut v, .Speed { quarters }, speed_label(quarters))
                         focus_keys(mut v, ids, i, 4)
@@ -81,8 +82,8 @@ fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: 
     let fg = if primary { t.paper } else { t.accent }
     let style = v.style(ui.Style {
         bg: .Some(bg), radius: if primary { size / 2.0 } else { 10.0 },
-        hover_bg: .Some(ui.Color.mix_srgb(bg, fg, 0.09)),
-        pressed_bg: .Some(ui.Color.mix_srgb(bg, fg, 0.19))
+        hover_bg: .Some(control_fill(bg, fg, 0.09)),
+        pressed_bg: .Some(control_fill(bg, fg, 0.19))
     })
     v.row(key, ui.Box { style, w: .Fixed { pt: size }, h: .Fixed { pt: if primary { size } else { 48.0 } },
         align: .Center, justify: .Center, gap: 4.0 }) { mut v =>

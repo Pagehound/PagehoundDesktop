@@ -304,7 +304,7 @@ fn download_shelf(mut v: ui.View<Msg>, d: Downloads, t: Palette, width: f32) {
                     v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
                     if !b.author.is_empty() { account_text(mut v, t, "author", b.author) }
                 }
-                if width > 540.0 { v.text("size", file_size_text(b.bytes), v.style(type_style(t.tint(0.7), 15.0))) }
+                if width > 540.0 { v.text("size", file_size_text(b.bytes), v.style(type_style(t.tint(0.72), 15.0))) }
             }
         }
     }

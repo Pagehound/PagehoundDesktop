@@ -20,12 +20,17 @@ fn palette(dark: bool) -> Palette {
 
 fn Palette.tint(t: Palette, amount: f32) -> ui.Color {
     if t.contrast && amount >= 0.5 { return t.ink }
-    ui.Color.over_srgb(t.paper, t.ink, amount)
+    let shade = ui.Color.over_srgb(t.paper, t.ink, amount)
+    // Muted labels also sit on highlighted rows. Keep their ordering
+    // consistent if the theme is too faint for secondary text.
+    if amount >= 0.6 && (!readable_on(shade, t.paper) ||
+        (amount > 0.72 && !readable_on(ui.Color.over_srgb(t.paper, t.ink, 0.72), t.paper))) { return t.ink }
+    shade
 }
 
 fn Palette.primary(t: Palette) -> ui.Color { if t.contrast { t.ink } else { t.accent } }
 
-fn Palette.raised(t: Palette) -> ui.Color { if t.paper.g < t.ink.g { t.tint(0.18) } else { t.paper } }
+fn Palette.raised(t: Palette) -> ui.Color { if t.paper.g < t.ink.g { control_fill(t.paper, t.ink, 0.18) } else { t.paper } }
 
 fn Palette.line(t: Palette, amount: f32) -> ui.Color { if t.contrast { t.ink } else { t.tint(amount) } }
 
@@ -134,16 +139,18 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
     if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut || msg is .AskSignOut))) { dims.pad = 0.0 }
     let bg = if primary { t.primary() }
-        else if selected && filter { ui.Color.mix_srgb(t.paper, t.accent, 0.16) }
+        else if selected && filter { t.surface(0.16, true) }
         else if selected { t.raised() } else { ui.Color.clear() }
     let fg = if primary { t.paper } else if selected { t.ink }
         else if selection.is_some() { t.tint(0.8) } else { t.accent }
     let base = if primary || selected { bg } else { t.paper }
+    let edge = if selected { t.selection_edge(bg, filter) } else { 0.0f32 }
     let style = v.style(ui.Style {
         pad: ui.Insets.xy(dims.pad, 11.0), radius: 8.0, bg: .Some(bg),
-        hover_bg: .Some(ui.Color.mix_srgb(base, fg, if selection.is_some() && !selected { 0.16 } else { 0.07 })),
-        pressed_bg: .Some(ui.Color.mix_srgb(base, fg, if primary { 0.14 } else { 0.24 })),
-        border_w: if primary { 2.0 } else { 0.0 }, border: .Some(ui.Color.clear()), pressed_border: .Some(t.ink),
+        hover_bg: .Some(control_fill(base, fg, if selection.is_some() && !selected { 0.16 } else { 0.07 })),
+        pressed_bg: .Some(control_fill(base, fg, if primary { 0.14 } else { 0.24 })),
+        border_w: if primary { 2.0 } else { edge },
+        border: .Some(if selected { t.tint(0.72) } else { ui.Color.clear() }), pressed_border: .Some(t.ink),
         color: .Some(fg), font: dims.font
     })
     let key = match msg {
@@ -173,7 +180,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     if (msg is .ConfirmUpload || msg is .ConfirmShare || msg is .ReviewFiles) &&
         action_width(mut v, label, msg) > std.num.min<f32>(624.0, v.width() - (if v.width() < 620.0 { 24.0 } else { 96.0 })) {
         v.row(key, ui.Box { min_h: 44.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0),
-            style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(ui.Color.mix_srgb(base, fg, 0.1)) }) }) { mut v =>
+            style: v.style(ui.Style { bg: .Some(bg), radius: 8.0, hover_bg: .Some(control_fill(base, fg, 0.1)) }) }) { mut v =>
             activate(mut v, msg, label)
             v.text_box("label", label, .Fill, .Hug, v.style(ui.Style { font: dims.font, color: .Some(fg) }))
             v.decorative()
@@ -211,7 +218,7 @@ priv fn choice(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, selected: 
 
 fn segments(mut v: ui.View<Msg>, t: Palette) -> ui.Box {
     ui.Box { w: .Hug, pad: ui.Insets.all(4.0),
-        style: v.style(ui.Style { bg: .Some(t.tint(0.08)), radius: 12.0 }) }
+        style: v.style(ui.Style { bg: .Some(t.surface(0.08)), radius: 12.0 }) }
 }
 
 fn art(mut v: ui.View<Msg>, id: ui.ImageId, width: f32, height: f32, radius: f32) {
@@ -262,7 +269,7 @@ fn jacket_row_height(books: Vec<Book>, indices: Vec<u64>, start: u64, end: u64, 
 
 priv fn jacket(mut v: ui.View<Msg>, b: Book, i: u64, width: f32, height: f32, t: Palette, related: bool = false, continuing: bool = false) {
     let muted = t.tint(0.74)
-    let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.15)) })
+    let target = v.style(ui.Style { radius: 10.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.15)) })
     v.col_ix(i, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets.all(8.0), gap: 12.0, style: target }) { mut v =>
         let visit: Msg = if related { .Related { index: i, trigger: v.scope_id() } }
             else { .Inspect { index: i, trigger: v.scope_id() } }
@@ -498,7 +505,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
     v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
         let navigate = s.net.conversion.page == .Closed && s.net.admin.page == .Closed && s.net.themes.page == .Closed && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.net.originals.files.is_empty()
         let back = navigate && s.can_return_audio()
-        let surface = v.style(if back { ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) } }
+        let surface = v.style(if back { ui.Style { radius: 8.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.14)) } }
             else { ui.Style {} })
         v.row("return", ui.Box { w: .Fill, style: surface, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
             if back {

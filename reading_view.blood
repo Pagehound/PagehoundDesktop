@@ -133,7 +133,7 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         let ink = if selected { t.accent } else { t.ink }
         let box = row_target(mut v, t)
         box.min_h = 48.0
-        if selected { box.style = v.style(ui.Style { bg: .Some(t.tint(0.08)), radius: 8.0 }) }
+        if selected { box.style = v.style(ui.Style { bg: .Some(t.surface(0.08)), radius: 8.0 }) }
         v.row_ix(n, box) { mut v =>
             let msg: Msg = if pending { .OpenSection { spine: n } } else { .Passage { paragraph: at } }
             activate(mut v, msg, if pending && !named { text.clone() } else { "Section ${n + 1}, $text" })
@@ -171,7 +171,7 @@ fn reading_tools(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
 
 priv fn paragraph_list(mut v: ui.View<Msg>, b: Book, t: Palette, options: Reading, f: ReadingFlow, along: bool, enabled: bool, width: f32) {
     let at = f.rows.shown()
-    let hover = v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.12)) })
+    let hover = v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.surface(0.06)), pressed_bg: .Some(t.surface(0.12)) })
     let marker = v.style(ui.Style { radius: 1.5, bg: .Some(t.accent) })
     let line = options.leading()
     let page = std.num.max<f32>(line, f.height - line)
