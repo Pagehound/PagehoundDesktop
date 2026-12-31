@@ -146,6 +146,41 @@ test "EPUB recovery never writes an unavailable saved place until the reader sel
     }
 }
 
+test "unavailable section recovery buttons stay reachable by Tab in a 320x300 window" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let data = section_archive(["A", "<p>Lost</p><p>", "<p>C</p><p>D</p>"])?
+        let s = reader_sample(1, 0)
+        offline_input(mut s)
+        broken_copy(mut s, data, .Some(Place { revision: 12, spine: .Some(1), paragraph: 0 }))
+        s.reader_controls = true
+        s.window_width = 320.0
+        let scene = ui.Scene.new<Msg>(320.0, 300.0)
+        let shell = ui.FakeShell {}
+        let unavailable = reading_body().child("unavailable")
+        let next = unavailable.child("choices").child("Next section")
+        let prev = unavailable.child("choices").child("Previous section")
+        s.form.target = reading_body().child("tools").child("Contents")
+        settle_form(mut s, mut scene, mut shell)
+        let reached_next = false
+        let reached_prev = false
+        for _ in 0..16 {
+            form_key(mut s, mut scene, mut shell, .Tab)
+            if scene.focused() == next {
+                expect_in_view(scene, unavailable, next)
+                reached_next = true
+            } else if scene.focused() == prev {
+                expect_in_view(scene, unavailable, prev)
+                reached_prev = true
+                break
+            }
+        }
+        assert reached_next && reached_prev
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.books[0].blocked_section.is_none() && s.net.progress.pending is .Some(op) && op.request.spine == 0
+        scene.close()
+    }
+}
+
 test "EPUB recovery prevents premature completion and exact bookmarks can bypass a damaged saved section" {
     provide { std.sys.Host } {
         let s = reader_sample(1, 0)

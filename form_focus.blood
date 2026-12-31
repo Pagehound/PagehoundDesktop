@@ -43,6 +43,10 @@ fn State.form_root(s: State) -> ui.Id {
     if s.panel == .Details && s.local.removing && s.current is .Some(i) && i < s.books.len() {
         return s.removal_controls(i).child("remove")
     }
+    if s.settings == .Closed && s.current is .Some(i) && i < s.books.len() && s.panel == .None && s.mode == .Read &&
+        s.books[i].blocked_section.is_some() {
+        return ui.key("window").child("page")
+    }
     if s.settings == .Closed && s.current.is_some() && s.panel == .None && s.mode == .Listen {
         if s.player.speed_menu is .Some(player) { return player.child("rates") }
         return ui.key("window").child("page")
