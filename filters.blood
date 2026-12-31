@@ -150,21 +150,33 @@ fn State.multiple_libraries(s: State) -> bool {
     s.online() && s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1 || !s.browser.scope.is_empty())
 }
 
-// Count works before applying search and progress. An ebook and recording
-// count once in a shared library or once in each if their libraries differ.
+// Count works before applying search and progress. An ebook, its pair and
+// its copies count once per library, or once in each if their libraries differ.
 fn library_counts(books: Vec<Book>) -> Map<str, u64> {
     let counts = Map.new<str, u64>()
+    let seen_groups = std.Set.new<str>()
     for b in books {
-        let prior = ""
+        let libs = std.Set.new<str>()
         for ed in b.editions {
             let id = ed.library_id()
-            if id.is_empty() || id == prior { continue }
+            if id.is_empty() || !libs.insert(id.clone()) { continue }
+            if b.copy_group != 0 && !seen_groups.insert("$id:${b.copy_group}") { continue }
             let count = counts.lookup(id) ?? 0
             counts.insert(id.clone(), count + 1)
-            prior = move id
         }
     }
     move counts
+}
+
+fn work_count(books: Vec<Book>) -> u64 {
+    let groups = std.Set.new<u64>()
+    let total: u64 = 0
+    for b in books {
+        if b.copy_group != 0 {
+            if groups.insert(b.copy_group) { total += 1 }
+        } else { total += 1 }
+    }
+    total
 }
 
 priv fn library_choice(mut v: ui.View<Msg>, t: Palette, label: str, key: str, selected: bool, total: u64) {
@@ -208,7 +220,7 @@ fn filter_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
             let index: u64 = 0
             if !s.net.private_enabled() {
-                library_choice(mut v, t, "All books", "", s.browser.scope.is_empty(), s.books.len())
+                library_choice(mut v, t, "All books", "", s.browser.scope.is_empty(), work_count(s.books))
                 focus_keys(mut v, branches, index)
                 index += 1
             }

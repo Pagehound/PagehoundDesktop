@@ -135,6 +135,10 @@ fn Book.project(b: Book, scope: str) -> Book {
         if ed.kind == "epub" { row.ebook = ed.id.clone() } else { row.audio = ed.id.clone() }
         row.editions.push(ed.clone())
     }
+    if !row.editions.is_empty() {
+        row.copy_group = b.copy_group
+        row.copy_key = b.copy_key.clone()
+    }
     if !row.audio.is_empty() && row.audio == b.audio { row.peaks = b.peaks.clone() }
     row.index_metadata()
     move row
@@ -224,14 +228,43 @@ fn scope_label(a: Account, scope: str) -> str {
     "All books"
 }
 
-// Coalesce exact references only within the current result, after testing the
-// query. A filter or a collection can still address either stored edition.
-// A linked work wins over a standalone copy so its other format stays visible.
-fn Group.collapse_copies(mut g: Group, books: Vec<Book>, continuing: bool) {
+@derive(Copy)
+struct CollapseOptions { continuing: bool = false, private_dedup: bool = true }
+
+// Coalesce same-text copies across all scopes, and exact cross-library
+// digest references when private libraries are enabled.
+fn Group.collapse_copies(mut g: Group, books: Vec<Book>, opts: CollapseOptions = CollapseOptions {}) {
+    let continuing = opts.continuing
+    let private_dedup = opts.private_dedup
+    let lead_for = Map.new<u64, u64>()
+    let group_members = Map.new<u64, Vec<u64>>()
+    for i in g.members {
+        let cg = books[i].copy_group
+        if cg == 0 { continue }
+        let list = group_members.remove(cg) ?? []
+        list.push(i)
+        group_members.insert(cg, move list)
+        if lead_for.lookup(cg) is .Some(prior) {
+            if !better_copy(books[i], books[prior], continuing) { continue }
+        }
+        lead_for.insert(cg, i)
+    }
+    let stage: Vec<u64> = []
+    let emitted = std.Set.new<u64>()
+    for i in g.members {
+        let cg = books[i].copy_group
+        if cg == 0 { stage.push(i); continue }
+        let .Some(lead) = lead_for.lookup(cg) else { continue }
+        if emitted.insert(cg) { stage.push(lead) }
+    }
+    if !private_dedup {
+        if stage.len() < g.members.len() { g.originals = std.mem.take(mut g.members); g.members = move stage }
+        return
+    }
     if continuing {
         // A pair is one work even if a newer copy owns just one format.
         // Claim complete works in most-recent order, never individual halves.
-        let ranked = g.members.clone()
+        let ranked = stage.clone()
         ranked.sort_by { a, b =>
             let x = books[a].active_time()
             let y = books[b].active_time()
@@ -243,40 +276,56 @@ fn Group.collapse_copies(mut g: Group, books: Vec<Book>, continuing: bool) {
         let claimed = std.Set.new<str>()
         let keep: Vec<u64> = []
         for i in ranked {
-            let duplicate = for ed in books[i].editions {
-                if ed.generation.len() == 64 && claimed.contains("${ed.kind}:${ed.generation}") { break true }
+            let cg = books[i].copy_group
+            let span: Vec<u64> = if cg != 0 { group_members.lookup(cg) ?? [i] } else { [i] }
+            let duplicate = for m in span {
+                let hit = for ed in books[m].editions {
+                    if ed.generation.len() == 64 && claimed.contains("${ed.kind}:${ed.generation}") { break true }
+                } else { false }
+                if hit { break true }
             } else { false }
             if duplicate { continue }
             keep.push(i)
-            for ed in books[i].editions {
-                if ed.generation.len() == 64 { let _ = claimed.insert("${ed.kind}:${ed.generation}") }
+            for m in span {
+                for ed in books[m].editions {
+                    if ed.generation.len() == 64 { let _ = claimed.insert("${ed.kind}:${ed.generation}") }
+                }
             }
         }
         if keep.len() < g.members.len() { g.originals = std.mem.take(mut g.members); g.members = move keep }
         return
     }
     let owners = Map.new<str, u64>()
-    for i in g.members {
-        for ed in books[i].editions {
-            if ed.generation.len() != 64 { continue }
-            let key = "${ed.kind}:${ed.generation}"
-            if owners.lookup(key) is .Some(j) {
-                let prior = books[j]
-                if prior.editions.len() > books[i].editions.len() ||
-                    (prior.editions.len() == books[i].editions.len() && prior.private_count() >= books[i].private_count()) { continue }
+    for i in stage {
+        let cg = books[i].copy_group
+        let span: Vec<u64> = if cg != 0 { group_members.lookup(cg) ?? [i] } else { [i] }
+        for m in span {
+            for ed in books[m].editions {
+                if ed.generation.len() != 64 { continue }
+                let key = "${ed.kind}:${ed.generation}"
+                if owners.lookup(key) is .Some(j) {
+                    let prior = books[j]
+                    if prior.editions.len() > books[i].editions.len() ||
+                        (prior.editions.len() == books[i].editions.len() && prior.private_count() >= books[i].private_count()) { continue }
+                }
+                owners.insert(key, i)
             }
-            owners.insert(key, i)
         }
     }
     let keep: Vec<u64> = []
-    for i in g.members {
-        for ed in books[i].editions {
-            let key = "${ed.kind}:${ed.generation}"
-            if (owners.lookup(key) ?? i) == i { keep.push(i); break }
-        }
+    for i in stage {
+        let cg = books[i].copy_group
+        let span: Vec<u64> = if cg != 0 { group_members.lookup(cg) ?? [i] } else { [i] }
+        let kept = for m in span {
+            let ok = for ed in books[m].editions {
+                let key = "${ed.kind}:${ed.generation}"
+                if (owners.lookup(key) ?? i) == i { break true }
+            } else { false }
+            if ok { break true }
+        } else { false }
+        if kept { keep.push(i) }
     }
-    if keep.len() < g.members.len() { g.originals = std.mem.take(mut g.members) }
-    g.members = move keep
+    if keep.len() < g.members.len() { g.originals = std.mem.take(mut g.members); g.members = move keep }
 }
 
 fn State.check_missing(mut s: State, move item: str) {

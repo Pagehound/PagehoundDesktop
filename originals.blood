@@ -61,7 +61,23 @@ fn State.downloadable(s: State, ed: Edition) -> bool {
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(hashes, "|")))) == ed.generation
 }
 
+fn State.original_owner(s: State, row: u64) -> Option<(u64, u64)> {
+    let .Some(i) = s.current else { return .None }
+    if row >= s.net.originals.files.len() { return .None }
+    let item = s.net.originals.files[row].edition.item
+    for k in s.copy_indices(i) {
+        if s.books[k].edition_index(item) is .Some(j) { return .Some((k, j)) }
+    }
+    .None
+}
+
 fn State.has_originals(s: State, b: Book) -> bool {
+    if s.current is .Some(i) && i < s.books.len() && s.books[i].id() == b.id() {
+        for k in s.copy_indices(i) {
+            for ed in s.books[k].editions { if s.downloadable(ed) { return true } }
+        }
+        return false
+    }
     for ed in b.editions { if s.downloadable(ed) { return true } }
     false
 }
@@ -70,25 +86,63 @@ fn State.open_originals(mut s: State) {
     let .Some(i) = s.current else { return }
     let .Some(a) = s.net.account else { return }
     if s.panel != .Details || s.book_page != .Options || !s.visible_book(i) || !s.can_manage_book() ||
-        s.net.busy_book(s.books[i]) || s.net.loading() || s.net.reload || s.net.server.is_none() ||
+        s.net.loading() || s.net.reload || s.net.server.is_none() ||
         s.net.origin.is_empty() || s.download.handle != 0 { return }
+    let indices = s.copy_indices(i)
+    for k in indices { if s.net.busy_book(s.books[k]) { return } }
+    let multi = indices.len() > 1
     let files: Vec<OriginalFile> = []
-    for ed in s.books[i].editions {
-        if !s.downloadable(ed) { continue }
-        let medium = if ed.kind == "epub" { "Ebook" } else { "Audiobook" }
-        let stem = file_stem(ed.title, medium)
-        for j in 0..ed.tracks.len() {
-            let f = ed.tracks[j]
-            let ext = original_ext(f.mime)
-            let label = medium.clone()
-            let name = "$stem.$ext"
-            if ed.tracks.len() > 1 {
-                let number = "${j+1}"
-                while number.len() < "${ed.tracks.len()}".len() { number = "0$number" }
-                name = "$stem - $number.$ext"
-                label = if f.title.trim().is_empty() { "Track ${j+1}" } else { "$number · ${f.title}" }
+    let tag_counts = Map.new<str, u64>()
+    let audio_count: u64 = 0
+    for pass in 0..2 {
+        for k in indices {
+            for ed in s.books[k].editions {
+                if (pass == 0) != (ed.kind == "epub") || !s.downloadable(ed) { continue }
+                if ed.kind == "audio" { audio_count += 1 }
+                let medium = if ed.kind == "epub" { "Ebook" } else { "Audiobook" }
+                let base = medium.clone()
+                if multi {
+                    let lib = if ed.visibility == "private" { "Private" } else { a.library_name(ed.library_id()) }
+                    if !ed.title.is_empty() && ed.title != s.books[i].title { base = "$medium · ${ed.title}" }
+                    else if !lib.is_empty() && (s.net.private_enabled() || a.libraries.len() > 1) { base = "$medium · $lib" }
+                }
+                tag_counts.insert(base.clone(), (tag_counts.lookup(base) ?? 0) + 1)
             }
-            files.push(OriginalFile { edition: ed.stamp(s.net.advertised), index: j, track: f.clone(), name, ext, label })
+        }
+    }
+    let tag_seen = Map.new<str, u64>()
+    // List EPUBs before audio tracks so extra copies stay on page one even
+    // for multi-track audiobooks, while keeping each edition's tracks contiguous.
+    for pass in 0..2 {
+        for k in indices {
+            for ed in s.books[k].editions {
+                if (pass == 0) != (ed.kind == "epub") || !s.downloadable(ed) { continue }
+                let medium = if ed.kind == "epub" { "Ebook" } else { "Audiobook" }
+                let base = medium.clone()
+                if multi {
+                    let lib = if ed.visibility == "private" { "Private" } else { a.library_name(ed.library_id()) }
+                    if !ed.title.is_empty() && ed.title != s.books[i].title { base = "$medium · ${ed.title}" }
+                    else if !lib.is_empty() && (s.net.private_enabled() || a.libraries.len() > 1) { base = "$medium · $lib" }
+                }
+                let seen = (tag_seen.lookup(base) ?? 0) + 1
+                tag_seen.insert(base.clone(), seen)
+                let tag = if (tag_counts.lookup(base) ?? 0) > 1 { "$base ($seen)" } else { base }
+                let stem = file_stem(ed.title, medium)
+                for j in 0..ed.tracks.len() {
+                    let f = ed.tracks[j]
+                    let ext = original_ext(f.mime)
+                    let label = tag.clone()
+                    let name = "$stem.$ext"
+                    if ed.tracks.len() > 1 {
+                        let number = "${j+1}"
+                        while number.len() < "${ed.tracks.len()}".len() { number = "0$number" }
+                        name = "$stem - $number.$ext"
+                        let part = if f.title.trim().is_empty() { "Track ${j+1}" } else { "$number · ${f.title}" }
+                        label = if audio_count > 1 { "$tag · $part" } else { part }
+                    }
+                    files.push(OriginalFile { edition: ed.stamp(s.net.advertised), index: j, track: f.clone(), name, ext, label })
+                }
+            }
         }
     }
     if files.is_empty() { return }
@@ -104,8 +158,8 @@ fn State.original_bound(s: State, row: u64) -> bool {
         s.net.server != q.server || s.net.origin != q.origin || a.userId != q.user || !a.download || !s.online() ||
         !s.net.catalog_ready { return false }
     let pick = q.files[row]
-    let .Some(j) = s.books[i].edition_index(pick.edition.item) else { return false }
-    let ed = s.books[i].editions[j]
+    let .Some((k, j)) = s.original_owner(row) else { return false }
+    let ed = s.books[k].editions[j]
     // Title edits and pair changes do not change the selected file.
     let snapshot = pick.edition
     if ed.generation != snapshot.generation || ed.library_id() != snapshot.library || ed.visibility != snapshot.visibility ||

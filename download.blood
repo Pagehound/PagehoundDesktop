@@ -307,7 +307,8 @@ fn save_result(code: i32, result: i32, success: str) -> str {
 fn pause_button() -> ui.Id { original_root().child("controls").child("Pause download") }
 
 fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let title = if s.download.keeping && s.current is .Some(i) { s.books[i].title.clone() }
+    let title = if s.download.keeping && s.original_owner(s.net.originals.selected) is .Some((owner, _)) { s.books[owner].title.clone() }
+        else if s.download.keeping && s.current is .Some(i) { s.books[i].title.clone() }
         else if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
         else { s.net.conversion.sections[0].title.clone() }
     v.text_box("name", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))

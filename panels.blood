@@ -74,7 +74,7 @@ fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.Sty
     v.end(move header)
     for j in 0..s.lists.len() {
         let c = s.lists[j]
-        let member = c.rank(b).is_some()
+        let member = if s.online() && s.current is .Some(i) { s.collection_has_group(c, i) } else { c.rank(b).is_some() }
         if c.shared && !member { continue }
         v.row_ix(j, ui.Box { align: .Center, gap: 12.0, min_h: 44.0,
             pad: ui.Insets { right: if c.shared { 14.0 } else { 0.0 } } }) { mut v =>

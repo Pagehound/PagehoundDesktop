@@ -54,51 +54,180 @@ priv fn edition_text(b: Book, ed: Edition) -> str {
     "${min / 60} hr ${min % 60} min"
 }
 
+priv fn edition_place(ed: Edition) -> str {
+    let .Some(p) = ed.place else { return "" }
+    let audio = ed.kind == "audio"
+    if p.finished { return if audio { "Audiobook finished" } else { "Ebook finished" } }
+    if !p.active() { return "" }
+    let place = location(audio, p.seconds, p.spine, p.paragraph)
+    if place.is_empty() { "In progress" } else { place }
+}
+
+priv fn copy_notice(s: State, copy: Book) -> str {
+    if s.offline_row(copy).is_some() { return "Review offline place" }
+    if copy.check_places { return "Check saved places" }
+    if copy.on_hold() {
+        let listening = for ed in copy.editions { if !ed.held.is_empty() { break true } } else { false }
+        return if listening { "Review listening times" } else { "Check saved places" }
+    }
+    ""
+}
+
+priv fn copy_editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
+    if !s.online() || s.net.opening() || s.net.handoff.choice.is_some() || !(s.edit is .None) { return }
+    let .Some(i) = s.current else { return }
+    let indices = s.copy_indices(i)
+    if indices.len() <= 1 { return }
+    let show_lib = s.net.account is .Some(a) && (s.net.private_enabled() || a.libraries.len() > 1)
+    let spoken_counts = Map.new<str, u64>()
+    for k in indices {
+        if k == i || s.books[k].editions.is_empty() { continue }
+        let copy = s.books[k]
+        let kind = if copy.editions[0].kind == "audio" { "Audiobook" } else { "Ebook" }
+        let base = if !copy.title.is_empty() && copy.title != b.title { "Open ${copy.title}, $kind" } else { "Open $kind" }
+        spoken_counts.insert(base.clone(), (spoken_counts.lookup(base) ?? 0) + 1)
+    }
+    let spoken_seen = Map.new<str, u64>()
+    v.col("editions", ui.Box { gap: 12.0 }) { mut v =>
+        heading(mut v, t, "Editions")
+        for k in indices {
+            let copy = s.books[k]
+            let current = k == i
+            let alert = if current { "" } else { copy_notice(s, copy) }
+            let copy_tag = ""
+            if !current && !copy.editions.is_empty() {
+                let first_kind = if copy.editions[0].kind == "audio" { "Audiobook" } else { "Ebook" }
+                let base = if !copy.title.is_empty() && copy.title != b.title { "Open ${copy.title}, $first_kind" } else { "Open $first_kind" }
+                let n = (spoken_seen.lookup(base) ?? 0) + 1
+                spoken_seen.insert(base.clone(), n)
+                if (spoken_counts.lookup(base) ?? 0) > 1 { copy_tag = "Copy $n" }
+            }
+            for j in 0..copy.editions.len() {
+                let ed = copy.editions[j]
+                let audio = ed.kind == "audio"
+                let kind = if audio { "Audiobook" } else { "Ebook" }
+                let row_key = "copy-$k-$j"
+                v.row(row_key, ui.Box { min_h: 52.0, gap: 14.0, align: .Center, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+                    glyph(mut v, "icon", if audio { .Headphones } else { .Book }, 22.0, t.accent)
+                    v.decorative()
+                    v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        let heading_text = if !ed.title.is_empty() && ed.title != b.title { "$kind · ${ed.title}" } else { kind.clone() }
+                        v.text_box("name", heading_text, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+                        let parts: Vec<str> = []
+                        if current { parts.push("Current") }
+                        else if j == 0 && !copy_tag.is_empty() { parts.push(copy_tag.clone()) }
+                        if show_lib && s.net.account is .Some(a) {
+                            let lib = if ed.visibility == "private" { "Private" } else { a.library_name(ed.library_id()) }
+                            if !lib.is_empty() { parts.push(move lib) }
+                        }
+                        let dur = edition_text(copy, ed)
+                        if !dur.is_empty() { parts.push(move dur) }
+                        let place = edition_place(ed)
+                        if !place.is_empty() { parts.push(move place) }
+                        if !parts.is_empty() {
+                            v.text_box("detail", std.text.join(parts, " · "), .Fill, .Hug, v.style(type_style(t.tint(0.74), 15.0)))
+                        }
+                        if j == 0 && !alert.is_empty() {
+                            v.text_box("alert", alert, .Fill, .Hug, v.style(type_style(t.accent, 15.0, ui.FACE_MEDIUM)))
+                        }
+                    }
+                    if !current && j == 0 {
+                        let base = if !copy.title.is_empty() && copy.title != b.title { "Open ${copy.title}, $kind" } else { "Open $kind" }
+                        let spoken = if copy_tag.is_empty() { base } else { "$base, $copy_tag" }
+                        let btn_id = v.scope_id().child("Open")
+                        action(mut v, t, "Open", .SwitchCopy { index: k, trigger: btn_id }, false, .None, true, spoken)
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) {
     v.col("editions", ui.Box { gap: 20.0 }) { mut v =>
         heading(mut v, t, "Editions")
-        let group = if room >= 408.0 && !s.net.private_enabled() { v.open_row("formats", ui.Box { gap: 32.0 }) }
+        let multi = s.online() && s.current is .Some(cur) && s.copy_indices(cur).len() > 1
+        let group = if room >= 408.0 && !s.net.private_enabled() && !multi { v.open_row("formats", ui.Box { gap: 32.0 }) }
             else { v.open_col("formats", ui.Box { gap: 16.0 }) }
-        for i in 0..b.editions.len() {
-            let ed = b.editions[i]
-            let audio = ed.kind == "audio"
-            v.row_ix(i, ui.Box { w: .Hug, min_h: 72.0, gap: 16.0, align: .Center }) { mut v =>
-                let primary = if s.online() { !ed.cover.is_empty() && ed.cover == cover_path(b) && ed.cover == "/v1/covers/${ed.id}" } else { i == 0 }
-                v.col("jacket", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
-                    let extra = s.net.companion
-                    if primary && !b.cover.is_none() {
-                        small_cover(mut v, b, 72.0, 72.0)
-                    } else if !extra.texture.is_none() && ed.id == extra.item && extra.item == b.companion_item() {
-                        fitted_art(mut v, extra.texture, extra.ratio, 72.0, 72.0)
-                    } else {
-                        v.row("format", ui.Box { w: .Fixed { pt: if audio { 72.0 } else { 48.0 } }, h: .Fixed { pt: 72.0 },
-                            align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 4.0 }) }) { mut v =>
-                            glyph(mut v, "icon", if audio { .Headphones } else { .Book }, 26.0, t.accent)
-                            v.decorative()
-                        }
-                    }
-                }
-                v.col("format-info", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    v.text("name", if audio { "Audiobook" } else { "Ebook" }, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
-                    if (s.net.private_enabled() || (ed.sharingActions is .Some(permitted) && !permitted.is_empty())) && s.net.account is .Some(a) {
-                        v.row("origin", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                            if ed.visibility == "private" {
-                                glyph(mut v, "lock", .Lock, 16.0, t.accent)
+        let owners: Vec<u64> = if multi && s.current is .Some(cur) { s.copy_indices(cur) } else { [s.current ?? 0] }
+        let spoken_counts = Map.new<str, u64>()
+        if multi {
+            for k in owners {
+                if s.current == .Some(k) || s.books[k].editions.is_empty() { continue }
+                let copy = s.books[k]
+                let kind = if copy.editions[0].kind == "audio" { "Audiobook" } else { "Ebook" }
+                let base = if !copy.title.is_empty() && copy.title != b.title { "Open ${copy.title}, $kind" } else { "Open $kind" }
+                spoken_counts.insert(base.clone(), (spoken_counts.lookup(base) ?? 0) + 1)
+            }
+        }
+        let spoken_seen = Map.new<str, u64>()
+        let slot: u64 = 0
+        for oi in 0..owners.len() {
+            let k = owners[oi]
+            let copy = if multi { s.books[k] } else { b }
+            let current = !multi || s.current == .Some(k)
+            let alert = if current { "" } else { copy_notice(s, copy) }
+            for j in 0..copy.editions.len() {
+                let ed = copy.editions[j]
+                let audio = ed.kind == "audio"
+                v.row_ix(slot, ui.Box { w: .Hug, min_h: 72.0, gap: 16.0, align: .Center }) { mut v =>
+                    let primary = if !current { false } else if s.online() { !ed.cover.is_empty() && ed.cover == cover_path(b) && ed.cover == "/v1/covers/${ed.id}" } else { j == 0 }
+                    v.col("jacket", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
+                        let extra = s.net.companion
+                        if primary && !b.cover.is_none() {
+                            small_cover(mut v, b, 72.0, 72.0)
+                        } else if current && !extra.texture.is_none() && ed.id == extra.item && extra.item == b.companion_item() {
+                            fitted_art(mut v, extra.texture, extra.ratio, 72.0, 72.0)
+                        } else {
+                            v.row("format", ui.Box { w: .Fixed { pt: if audio { 72.0 } else { 48.0 } }, h: .Fixed { pt: 72.0 },
+                                align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.tint(0.07)), radius: 4.0 }) }) { mut v =>
+                                glyph(mut v, "icon", if audio { .Headphones } else { .Book }, 26.0, t.accent)
                                 v.decorative()
                             }
-                            let name = if ed.visibility == "private" { "Private" } else { a.library_name(ed.libraryId) }
-                            v.text_box("library", name, .Fixed { pt: std.num.max<f32>(40.0, room - 122.0) }, .Hug, v.style(type_style(t.accent, 15.0)))
                         }
                     }
-                    let info = edition_text(b, ed)
-                    if !info.is_empty() { v.text("detail", info, v.style(type_style(t.tint(0.74), 15.0))) }
-                    if s.net.advertised && (ed.audienceRevision ?? 0) > 0 && s.transfer_ready() && s.net.saved_draft.is_empty() &&
-                        ed.sharingActions is .Some(actions) && !actions.is_empty() {
-                        let verb = if actions.contains("share") { "Share" } else { "Manage" }
-                        let label = if audio { "$verb audiobook" } else { "$verb ebook" }
-                        action(mut v, t, label, .ManageAccess { item: ed.id.clone() })
+                    v.col("format-info", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                        let kind = if audio { "Audiobook" } else { "Ebook" }
+                        let heading_text = if multi && !ed.title.is_empty() && ed.title != b.title { "$kind · ${ed.title}" } else { kind.clone() }
+                        v.text("name", heading_text, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
+                        if (s.net.private_enabled() || multi || (ed.sharingActions is .Some(permitted) && !permitted.is_empty())) && s.net.account is .Some(a) {
+                            let name = if ed.visibility == "private" { "Private" } else { a.library_name(ed.library_id()) }
+                            if !name.is_empty() {
+                                v.row("origin", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                    if ed.visibility == "private" {
+                                        glyph(mut v, "lock", .Lock, 16.0, t.accent)
+                                        v.decorative()
+                                    }
+                                    v.text_box("library", name, .Fixed { pt: std.num.max<f32>(40.0, room - 122.0) }, .Hug, v.style(type_style(t.accent, 15.0)))
+                                }
+                            }
+                        }
+                        let info = edition_text(copy, ed)
+                        if !info.is_empty() { v.text("detail", info, v.style(type_style(t.tint(0.74), 15.0))) }
+                        if multi {
+                            let place = edition_place(ed)
+                            if !place.is_empty() { v.text("place", place, v.style(type_style(t.tint(0.74), 15.0))) }
+                            if j == 0 && !alert.is_empty() { v.text("alert", alert, v.style(type_style(t.accent, 15.0, ui.FACE_MEDIUM))) }
+                        }
+                        if !current && j == 0 {
+                            let base = if !copy.title.is_empty() && copy.title != b.title { "Open ${copy.title}, $kind" } else { "Open $kind" }
+                            let n = (spoken_seen.lookup(base) ?? 0) + 1
+                            spoken_seen.insert(base.clone(), n)
+                            let copy_tag = if (spoken_counts.lookup(base) ?? 0) > 1 { "Copy $n" } else { "" }
+                            if !copy_tag.is_empty() { v.text("copy", copy_tag, v.style(type_style(t.tint(0.74), 15.0))) }
+                            let spoken = if copy_tag.is_empty() { base } else { "$base, $copy_tag" }
+                            let summary_btn = ui.key("window").child("page").child("details-${b.id()}").child("body").child("editions").child("copy-$k-0").child("Open")
+                            action(mut v, t, "Open", .SwitchCopy { index: k, trigger: summary_btn }, false, .None, true, spoken)
+                        }
+                        if current && s.net.advertised && (ed.audienceRevision ?? 0) > 0 && s.transfer_ready() && s.net.saved_draft.is_empty() &&
+                            ed.sharingActions is .Some(actions) && !actions.is_empty() {
+                            let verb = if actions.contains("share") { "Share" } else { "Manage" }
+                            let label = if audio { "$verb audiobook" } else { "$verb ebook" }
+                            action(mut v, t, label, .ManageAccess { item: ed.id.clone() })
+                        }
                     }
                 }
+                slot += 1
             }
         }
         v.end(move group)
@@ -126,6 +255,7 @@ fn book_information(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f
 
 fn book_overview(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     metadata(mut v, s, b, t, width)
+    copy_editions(mut v, s, b, t, width)
     if !s.online() {
         v.col("collections", ui.Box { gap: 4.0 }) { mut v =>
             memberships(mut v, s, b, t, v.style(type_style(t.tint(0.78), 16.0)))
@@ -300,7 +430,10 @@ priv fn publishing_facts(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, wid
         add_fact(mut facts, mut seen, "ASIN", ed.asin)
     }
     if s.online() {
-        for list in s.lists { if list.rank(b).is_some() { add_fact(mut facts, mut seen, "Collections", list.name) } }
+        for list in s.lists {
+            let hit = if s.current is .Some(i) { s.collection_has_group(list, i) } else { list.rank(b).is_some() }
+            if hit { add_fact(mut facts, mut seen, "Collections", list.name) }
+        }
     }
     if facts.is_empty() { return }
     v.col("metadata", ui.Box { gap: 4.0 }) { mut v =>

@@ -353,7 +353,8 @@ priv fn draw_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette
             if section == .Series && safe_item(s.browser.group) && s.transfer_ready() && s.net.saved_draft.is_empty() && s.net.private_enabled() {
                 for g in groups {
                     if g.id != s.browser.group { continue }
-                    for j in g.members {
+                    let rows = if g.originals.is_empty() { g.members } else { g.originals }
+                    for j in rows {
                         for ed in books[j].editions {
                             if ed.visibility == "private" && ed.sharingActions is .Some(actions) && actions.contains("share") { share = true }
                         }

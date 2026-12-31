@@ -182,9 +182,12 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
                     previous.migrationHold != ed.migrationHold ||
                     (ed.kind == "epub" && ed.listeningHeld != !previous.held.is_empty()) ||
                     (ed.kind == "audio" && previous.listeningHeld != !ed.held.is_empty()) { return false }
-                s.books[i].editions[j] = previous.clone()
+                let prev = previous.clone()
+                prev.copies = s.books[i].editions[j].copies.clone()
+                s.books[i].editions[j] = move prev
             } else { s.net.decisions.first = .Some(move ed); return true }
         }
+        ed.copies = s.books[i].editions[k].copies.clone()
         s.books[i].editions[k] = move ed
         s.books[i].check_places = false
         s.kept.sync_place = true

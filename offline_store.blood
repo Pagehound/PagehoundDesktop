@@ -20,6 +20,7 @@ struct KeptBook {
     revision: u64 = 0
     companion: Option<DownloadMate> = .None
     sound: Option<KeptAudio> = .None
+    group: str = ""
 }
 
 @derive(std.Json)
@@ -97,7 +98,8 @@ fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
     let total: u64 = 0
     for b in index.books {
         if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
-            !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
+            !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 ||
+            (!b.group.is_empty() && !safe_item(b.group)) { return false }
         total += b.bytes
     }
     let tails = std.Set.new<str>()
@@ -106,6 +108,7 @@ fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
         let b = p.book
         if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
             !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 ||
+            (!b.group.is_empty() && !safe_item(b.group)) ||
             b.changed || p.size() == 0 { return false }
         total += p.size()
     }
@@ -137,8 +140,21 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
     let encoded = std.json.encode(r.index)
     if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
+        let has_group = for book in r.index.books { if !book.group.is_empty() { break true } } else { false }
+        if !has_group {
+            for p in r.index.partials { if !p.book.group.is_empty() { has_group = true; break } }
+        }
+        if !has_group {
+            let no_group = encoded.replace(",\"group\":\"\"", "")
+            if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(no_group))) { return .Some(move r.index) }
+            for p in r.index.partials { if p.tail.is_some() { return .None } }
+            let no_tail_curr = encoded.replace(",\"tail\":null", "")
+            if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(no_tail_curr))) { return .Some(move r.index) }
+            encoded = no_group
+        } else {
+            for p in r.index.partials { if p.tail.is_some() { return .None } }
+        }
         // Earlier records only retained complete tracks.
-        for p in r.index.partials { if p.tail.is_some() { return .None } }
         encoded = encoded.replace(",\"tail\":null", "")
         if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) { return .Some(move r.index) }
         // Only indexes without a policy can use a pre-consent checksum.
@@ -296,6 +312,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
             if !item.changed && !item.intact(s.kept.root, next.scope) { continue }
             updated.title = ed.title.clone()
             updated.author = ed.author.clone()
+            updated.group = b.copy_key.clone()
             if updated.sound is .Some(aud) {
                 let sound = aud.clone()
                 sound.wave = s.wave_target(i).is_some()
@@ -324,6 +341,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
             }
             updated.book.title = ed.title.clone()
             updated.book.author = ed.author.clone()
+            updated.book.group = b.copy_key.clone()
             next.partials.push(move updated)
         }
         for m in prior.timings {
@@ -461,6 +479,10 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
                         next.books[n].follow(ed, b)
                         changed = true
                     }
+                    if next.books[n].group != b.copy_key {
+                        next.books[n].group = b.copy_key.clone()
+                        changed = true
+                    }
                     if next.books[n].sound is .Some(aud) {
                         let has_wave = s.wave_target(i).is_some()
                         if aud.wave != has_wave {
@@ -516,12 +538,10 @@ fn State.keep_pick(s: State, row: u64, checkpoint: bool = false) -> Option<KeptB
     }
     if !s.kept.checked || s.kept.reconcile || s.kept.access.is_empty() || !s.original_bound(row) ||
         s.kept.index.scope != s.kept_scope() { return .None }
-    let .Some(i) = s.current else { return .None }
-    let b = s.books[i]
     let pick = s.net.originals.files[row]
     if pick.index != 0 { return .None }
-    let .Some(j) = b.edition_index(pick.edition.item) else { return .None }
-    s.copy_candidate(i, j)
+    let .Some((k, j)) = s.original_owner(row) else { return .None }
+    s.copy_candidate(k, j)
 }
 
 fn State.copy_candidate(s: State, i: u64, j: u64) -> Option<KeptBook> {
@@ -530,7 +550,7 @@ fn State.copy_candidate(s: State, i: u64, j: u64) -> Option<KeptBook> {
     if ed.tracks.is_empty() { return .None }
     let track = ed.tracks[0]
     let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: track.sha256.clone(),
-        bytes: track.bytes, edition: ed.stamp(s.net.advertised) }
+        bytes: track.bytes, edition: ed.stamp(s.net.advertised), group: b.copy_key.clone() }
     if ed.kind == "audio" {
         if (!s.decoder && s.kept.index.find(ed.id).is_none()) || !s.downloadable(ed) || recording_length(ed, true) == 0 { return .None }
         next.bytes = 0
@@ -583,9 +603,8 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
     if resume is .Some(n) {
         let p = s.kept.index.partials[n]
         checking = p.count > 0
-        let .Some(i) = s.current else { return }
-        let .Some(j) = s.books[i].edition_index(pick.edition.item) else { return }
-        if !p.book.matches(s.books[i].editions[j], s.net.advertised) {
+        let .Some((k, j)) = s.original_owner(row) else { return }
+        if !p.book.matches(s.books[k].editions[j], s.net.advertised) {
             s.net.originals.message = "This recording changed. Refresh the library."
             return
         }

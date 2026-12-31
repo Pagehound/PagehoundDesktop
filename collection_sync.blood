@@ -10,6 +10,11 @@ fn ListPlan.identify(mut p: ListPlan) -> bool needs { std.sys.Random } {
         let .Ok(next) = try std.Uuid.v4() else { return false }
         p.next_id = next.text()
     }
+    p.more_ids.clear()
+    for _ in 0..p.more_members.len() {
+        let .Ok(next) = try std.Uuid.v4() else { return false }
+        p.more_ids.push(next.text())
+    }
     let .Ok(key) = try std.Uuid.v4() else { return false }
     p.op.id = key.text()
     true
@@ -24,7 +29,9 @@ fn ListPlan.explain(p: ListPlan, books: Vec<Book>) -> str {
             let format = if b.editions[j].kind == "audio" { "audiobook" } else { "ebook" }
             title = "“${b.editions[j].title}” ($format)"
             if p.op.action == "remove" && !p.next_member.is_empty() {
-                if b.is_member(p.next_member) { title = "both editions of “${b.title}”" }
+                if !p.more_members.is_empty() {
+                    title = "${2 + p.more_members.len()} editions of “${b.title}”"
+                } else if b.is_member(p.next_member) { title = "both editions of “${b.title}”" }
                 else {
                     for other in books {
                         let .Some(k) = other.edition_index(p.next_member) else { continue }
@@ -39,6 +46,7 @@ fn ListPlan.explain(p: ListPlan, books: Vec<Book>) -> str {
     }
     if p.first == "create" { return "Created “${p.label}”. Couldn’t confirm adding $title." }
     if p.first == "remove" { return "One edition removed from “${p.label}”. Couldn’t confirm removing $title." }
+    if p.first == "removed" { return "Some editions were removed from “${p.label}”. Couldn’t confirm removing $title." }
     if p.op.action == "create" && !item.is_empty() { return "Couldn’t confirm creating “${p.label}” and adding $title." }
     match p.op.action {
         "delete" => "Couldn’t confirm deletion of “${p.label}”."
@@ -155,11 +163,19 @@ fn State.collection_result(mut s: State, job: Job, code: i32, data: str) {
         if !p.next_member.is_empty() {
             let op = ListChange { id: p.next_id.clone(), item: p.op.item.clone(), generation: p.op.generation.clone(),
                 action: if p.op.action == "create" { "add" } else { "remove" }, base: r.revision, member: p.next_member.clone() }
-            s.net.collections.enqueue(ListPlan { op: move op, first: p.op.action.clone(), label: p.label.clone() })
+            let next_member = if p.more_members.is_empty() { "" } else { p.more_members[0].clone() }
+            let next_id = if p.more_ids.is_empty() { "" } else { p.more_ids[0].clone() }
+            let rest_members = if p.more_members.len() > 1 { p.more_members[1..p.more_members.len()].to_vec() } else { [] }
+            let rest_ids = if p.more_ids.len() > 1 { p.more_ids[1..p.more_ids.len()].to_vec() } else { [] }
+            let prior = if p.op.action == "remove" && (p.first == "remove" || p.first == "removed") { "removed" } else { p.op.action.clone() }
+            s.net.collections.enqueue(ListPlan { op: move op, next_member, next_id,
+                more_members: move rest_members, more_ids: move rest_ids,
+                first: prior, label: p.label.clone() })
             return
         }
     } else if code == 400 || code == 403 || code == 404 || code == 409 || code == 410 || code == 422 {
         s.net.notice = if p.first == "create" { "Collection created. The book couldn’t be added." }
+            else if p.first == "removed" { "Some editions were removed, but not all." }
             else if p.first == "remove" { "Only one edition was removed." }
             else if code == 403 || code == 404 { "The book or collection is no longer available to you." }
             else if p.op.action == "create" || p.op.action == "rename" { "That name is taken or the collection changed." }

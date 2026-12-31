@@ -1,0 +1,487 @@
+namespace pagehound_desktop
+
+priv fn copy_edition(id: str, audio: bool, title: str, lib: str = "main", pair: Option<str> = .None, copies: Vec<str> = []) -> Edition {
+    let ed = catalog_edition(id, audio, pair ?? "unused")
+    ed.pair = pair.clone()
+    ed.title = title.clone()
+    ed.author = "Sin-leqi-unninni"
+    ed.libraryId = lib.clone()
+    ed.visibility = "shared"
+    ed.copies = copies.clone()
+    ed
+}
+
+priv fn copies_state(items: Vec<Edition>, priv_libs: bool = false) -> State {
+    let s = curator(false, false)
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.download = true
+    a.privateLibrariesV1 = priv_libs
+    a.libraries = [
+        Person { id: "main", name: "Main", visibility: "shared" },
+        Person { id: "other", name: "Other", visibility: "shared" }
+    ]
+    if priv_libs {
+        a.libraries.push(Person { id: "mine", name: "Private", visibility: "private" })
+        s.net.options = .Some(UploadOptions { enabled: true, defaultPrivate: true,
+            destinations: [Destination { id: "mine", name: "Private", visibility: "private" }], usedBytes: 0 })
+    }
+    s.net.account = .Some(move a)
+    s.net.advertised = priv_libs
+    s.books = works(Catalog { items: items.clone() })
+    s.current = .None
+    s.settings = .Closed
+    s.panel = .None
+    s.browser.section = .Books
+    s.browser.scope = ""
+    move s
+}
+
+test "copies links one-way, transitive, unknown IDs, legacy absence and delta updates" {
+    // Legacy server omits copies; identical titles stay separate.
+    let raw = "{\"id\":\"t1\",\"kind\":\"epub\",\"title\":\"Gilgamesh\",\"author\":\"Anon\",\"pair\":null}"
+    let .Ok(decoded) = try std.json.decode<Edition>(raw) else { assert false; return }
+    assert decoded.copies.is_empty()
+
+    let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2", "ghost-not-in-catalog"])
+    let a1 = copy_edition("a1", true, "Gilgamesh", "main", .Some("e1"))
+    let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "main", .None, ["e3"])
+    let e3 = copy_edition("e3", false, "Gilgamesh (Paperback)", "main")
+    // Different translation with the same title and author stays separate.
+    let trans = copy_edition("t2", false, "Gilgamesh", "main")
+    let books = works(Catalog { items: [e1.clone(), a1.clone(), e2.clone(), e3.clone(), trans.clone()] })
+    assert books.len() == 4
+    assert books[0].copy_group != 0
+    assert books[0].copy_group == books[1].copy_group && books[1].copy_group == books[2].copy_group
+    assert books[0].copy_key == "a1" && books[1].copy_key == "a1" && books[2].copy_key == "a1"
+    assert books[3].copy_group == 0 && books[3].copy_key.is_empty()
+    assert books[0].same_copy(books[2]) && !books[0].same_copy(books[3])
+
+    // Copies arriving via normal /v1/changes delta collapse previously separate books.
+    let s = State { books: [] }
+    fake_login(mut s)
+    let first = copy_edition("c1", false, "Gilgamesh", "")
+    first.library = ""
+    let second = copy_edition("c2", false, "Gilgamesh", "")
+    second.library = ""
+    reply(mut s, 200, change_page([first.clone(), second.clone()], [], "snap-1"))
+    reply(mut s, 404)
+    assert s.books.len() == 2 && !s.books[0].same_copy(s.books[1])
+    s.browser.section = .Books
+    assert directory(s)[0].members.len() == 2
+    // Delta updates only c1 with copies: ["c2"] (asymmetric arrival).
+    first.copies = ["c2"]
+    refresh_request(mut s)
+    reply(mut s, 200, change_page([first], [], "snap-2"))
+    assert s.books.len() == 2 && s.books[0].same_copy(s.books[1])
+    assert directory(s)[0].members.len() == 1
+}
+
+test "copies lead by pair then recent open while Continue opens the copy actually opened" {
+    let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"])
+    let a1 = copy_edition("a1", true, "Gilgamesh", "main", .Some("e1"))
+    let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "main", .None, ["e1"])
+    e2.place = .Some(Place { spine: .Some(0), paragraph: 5, updated: 500, revision: 2 })
+    // Second group with two unpaired copies: most recently opened leads.
+    let u1 = copy_edition("u1", false, "Odyssey", "main", .None, ["u2"])
+    u1.place = .Some(Place { spine: .Some(0), paragraph: 1, updated: 100, revision: 1 })
+    let u2 = copy_edition("u2", false, "Odyssey", "main", .None, ["u1"])
+    u2.place = .Some(Place { spine: .Some(0), paragraph: 3, updated: 900, revision: 2 })
+    let s = copies_state([e1, a1, e2, u1, u2])
+
+    // Library shows 2 books: Gilgamesh led by paired e1+a1, Odyssey led by recent u2.
+    let members = directory(s)[0].members
+    assert members.len() == 2
+    assert s.books[members[0]].ebook == "e1" && s.books[members[0]].audio == "a1"
+    assert s.books[members[1]].ebook == "u2"
+
+    // Library counts and All books count both count each copy group once.
+    assert work_count(s.books) == 2
+    assert library_counts(s.books).lookup("main") == .Some(2)
+
+    // Home Continue uses e2 (actually opened), and Recently added excludes paired e1+a1.
+    let shelf = home_shelf(s, s.books)
+    assert shelf.active.len() == 2
+    assert s.books[shelf.active[0]].ebook == "u2"
+    assert s.books[shelf.active[1]].ebook == "e2"
+    assert shelf.recent.is_empty()
+
+    // Non-continuing Sort.Recent uses the group's max recent (500 for Gilgamesh).
+    let older = copy_edition("solo", false, "Beowulf", "main")
+    older.place = .Some(Place { spine: .Some(0), paragraph: 2, updated: 300, revision: 1 })
+    let s2 = copies_state([s.books[0].editions[0].clone(), s.books[0].editions[1].clone(),
+        s.books[1].editions[0].clone(), older])
+    s2.browser.order = .Recent
+    let ordered = sorted_books(s2, directory(s2)[0])
+    assert ordered.len() == 2 && s2.books[ordered[0]].ebook == "e1" && s2.books[ordered[1]].ebook == "solo"
+}
+
+test "missing-format filters, split-scope Both, search, series numbers and shared collection order" {
+    let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"])
+    let a1 = copy_edition("a1", true, "Gilgamesh", "other", .Some("e1"))
+    let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "other", .None, ["e1"])
+    e2.seriesList = [Series { id: "s1", name: "Ancient Epics", number: "1" }]
+    e2.place = .Some(Place { spine: .Some(0), paragraph: 4, updated: 250, revision: 1 })
+    let other_book = copy_edition("z1", false, "Iliad", "main")
+    other_book.seriesList = [Series { id: "s1", name: "Ancient Epics", number: "2" }]
+    let s = copies_state([e1, a1, e2, other_book])
+    s.lists = [Collection { id: "shared-1", name: "Classics", shared: true, items: ["e2", "z1", "e1"] }]
+
+    // Unscoped: Gilgamesh has audio through e1+a1, so spare copy e2 never leaks into MissingAudio or New.
+    s.filter = .MissingAudio
+    assert directory(s)[0].members.len() == 1 && s.books[directory(s)[0].members[0]].ebook == "z1"
+    s.filter = .Both
+    assert directory(s)[0].members.len() == 1 && s.books[directory(s)[0].members[0]].ebook == "e1"
+    s.filter = .All
+    s.browser.status = .New
+    assert directory(s)[0].members.len() == 1 && s.books[directory(s)[0].members[0]].ebook == "z1"
+    s.browser.status = .Any
+
+    // Search matching only the non-lead copy's title still returns the paired lead once.
+    s.browser.query = "Epic of Gilgamesh"
+    assert directory(s)[0].members.len() == 1 && s.books[directory(s)[0].members[0]].ebook == "e1"
+    s.browser.query = ""
+
+    // Series order falls back to copy e2's series number (1) before Iliad (2).
+    s.browser.section = .Series
+    s.browser.group = "s1"
+    let series_order = sorted_books(s, directory(s)[0])
+    assert series_order.len() == 2 && s.books[series_order[0]].ebook == "e2"
+    // Also test when lead is in the series without a number while copy has number 1.
+    s.books[0].editions[0].seriesList = [Series { id: "s1", name: "Ancient Epics", number: "" }]
+    let with_lead = sorted_books(s, directory(s)[0])
+    assert with_lead.len() == 2 && s.books[with_lead[0]].ebook == "e1" && s.books[with_lead[1]].ebook == "z1"
+
+    // Shared collection uses group's minimum rank (e2 at rank 0 puts Gilgamesh before Iliad at rank 1).
+    s.browser.section = .Collections
+    s.browser.group = "shared-1"
+    let col_order = sorted_books(s, directory(s)[0])
+    assert col_order.len() == 2 && s.books[col_order[0]].ebook == "e1" && s.books[col_order[1]].ebook == "z1"
+
+    // Split scope "id:other" contains a1 (from books[0]) and e2 (from books[1]), without e1.
+    // .Both MUST NOT match because no single projected book in "other" is paired.
+    s.browser.section = .Books
+    s.browser.group = ""
+    s.set_scope("id:other")
+    s.filter = .Both
+    assert directory(s)[0].members.is_empty()
+    s.filter = .MissingAudio
+    assert directory(s)[0].members.is_empty()
+    s.filter = .All
+    assert directory(s)[0].members.len() == 1
+}
+
+test "book page lists every edition, switches copies safely and isolates places, ratings and pairs" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"])
+        e1.rating = 5
+        e1.place = .Some(Place { spine: .Some(0), paragraph: 2, updated: 100, revision: 1 })
+        let a1 = copy_edition("a1", true, "Gilgamesh", "main", .Some("e1"))
+        a1.rating = 5
+        let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "other", .None, ["e1"])
+        e2.rating = 2
+        e2.place = .Some(Place { spine: .Some(0), paragraph: 9, updated: 400, revision: 1 })
+        let s = copies_state([e1, a1, e2])
+        s.decoder = true
+        s.books[0].duration = 30 * RATE
+        s.books[0].text = ["First paragraph", "Second paragraph"]
+        s.flow = ReadingFlow { item: "e1", dirty: true }
+        s.set_scope("id:main")
+        s.browser.author_ids = ["stale-author-alias"]
+        s.inspect_book(0, ui.Id.none())
+        assert s.current == .Some(0) && s.panel == .Details
+        // Mark e2 with check_places to verify sibling alert without affecting e1.
+        s.books[1].check_places = true
+
+        let cmds = ui.Cmds.new<Msg>()
+        let editions_root = ui.key("window").child("page").child("details-e1").child("body").child("editions")
+        let open_e2 = editions_root.child("copy-1-0").child("Open")
+        for size in [(320.0f32, 480.0f32), (1080.0f32, 720.0f32)] {
+            let scene = ui.Scene.new<Msg>(size.0, size.1)
+            let shell = ui.FakeShell {}
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.rect_of(editions_root.child("copy-0-0")).is_some()
+            assert scene.rect_of(editions_root.child("copy-0-1")).is_some()
+            assert scene.rect_of(editions_root.child("copy-1-0")).is_some()
+            assert scene.rect_of(editions_root.child("copy-1-0").child("info").child("alert")).is_some()
+            expect_access_name(scene, open_e2, "Open Epic of Gilgamesh, Ebook", ui.engine.Role.Button)
+            scene.close()
+        }
+
+        // Switch to out-of-scope copy e2: clears scope and author_ids, releases e1 text, isolates pair/rating.
+        s.follow_link(.SwitchCopy { index: 1, trigger: open_e2 }, mut cmds)
+        assert s.current == .Some(1) && s.panel == .Details && s.browser.scope.is_empty() && s.browser.author_ids.is_empty()
+        assert s.books[0].text.is_empty()
+        assert s.books[1].audio.is_empty() && s.books[1].rating == 2 && s.books[0].rating == 5
+        assert s.books[1].editions[0].pair.is_none()
+
+        // Back returns to e1; switching with a1 active in the mini-player keeps playback running.
+        s.follow_link(.PreviousBook, mut cmds)
+        assert s.current == .Some(0) && s.panel == .Details
+        s.books[0].duration = 30 * RATE
+        s.mini = .Some(MiniPlayer { index: 0, item: "a1", generation: s.books[0].editions[1].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        s.follow_link(.SwitchCopy { index: 1, trigger: open_e2 }, mut cmds)
+        assert s.current == .Some(1) && s.mini.is_some() && s.audio_index() == .Some(0)
+        s.follow_link(.PreviousBook, mut cmds)
+        assert s.current == .Some(0) && s.panel == .Details
+
+        // Book Information lists sibling copies with Open, never dead Share/Manage actions on siblings.
+        s.books[1].editions[0].audienceRevision = .Some(1)
+        s.books[1].editions[0].sharingActions = .Some(["share"])
+        s.net.advertised = true
+        s.book_page = .Information
+        let info_scene = ui.Scene.new<Msg>(900.0, 640.0)
+        let info_shell = ui.FakeShell {}
+        settle_form(mut s, mut info_scene, mut info_shell)
+        let info_editions = ui.key("window").child("page").child("information-e1").child("body").child("panes").child("editions").child("formats")
+        assert info_scene.rect_of(info_editions.index(2).child("format-info").child("Open")).is_some()
+        assert info_scene.rect_of(info_editions.index(2).child("format-info").child("access")).is_none()
+        info_scene.close()
+        s.book_page = .Summary
+        s.net.advertised = false
+
+        // locate_return falls back to copy_group when another copy now leads on the shelf.
+        s.shelf_focus = ShelfFocus { item: "e2", position: 0 }
+        let shelf_matches = directory(s)[0].members
+        assert shelf_matches == [0u64]
+        s.locate_return(shelf_matches)
+        assert s.shelf_focus.item == "e1" && s.shelf_focus.position == 0
+    }
+}
+
+test "collections show non-lead copy membership and remove three editions across a copy group" {
+    provide { std.sys.Host, std.os.Libc } {
+        let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"])
+        let a1 = copy_edition("a1", true, "Gilgamesh", "main", .Some("e1"))
+        let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "main", .None, ["e1"])
+        let s = copies_state([e1, a1, e2])
+        s.lists = [Collection { id: "fav", name: "Favorites", revision: 1, items: ["e2"] }]
+        s.inspect_book(0, ui.Id.none())
+        s.panel = .Collections
+        assert s.collection_has_group(s.lists[0], 0)
+
+        // Toggling membership removes e2 instead of adding a duplicate e1.
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.collection_event(.Membership { id: "fav" }, mut cmds)
+        let .Some(plan) = s.net.collections.pending.clone() else { assert false; return }
+        assert plan.op.action == "remove" && plan.op.member == "e2" && plan.next_member.is_empty()
+
+        // Removing 3 editions (e1, a1, e2) queues op.member, next_member and more_members and chains all 3 receipts.
+        s.net.collections = ListSync {}
+        s.lists[0].items = ["e1", "a1", "e2"]
+        assert s.collection_event(.Membership { id: "fav" }, mut cmds)
+        let .Some(p3) = s.net.collections.pending.clone() else { assert false; return }
+        assert p3.op.action == "remove" && p3.op.member == "e1" && p3.next_member == "a1" && p3.more_members == ["e2"]
+        assert p3.identify() && p3.valid(s)
+        s.net.collections.pending = .Some(move p3)
+        s.collection_result(.SaveCollection, 200, "{\"revision\":2}")
+        let .Some(p2) = s.net.collections.pending.clone() else { assert false; return }
+        assert p2.op.member == "a1" && p2.next_member == "e2" && p2.more_members.is_empty() && p2.valid(s)
+        s.collection_result(.SaveCollection, 200, "{\"revision\":3}")
+        let .Some(p1) = s.net.collections.pending.clone() else { assert false; return }
+        assert p1.op.member == "e2" && p1.next_member.is_empty() && p1.valid(s)
+        // Third step unconfirmed and rejected messages stay accurate for 2+ prior removals.
+        assert p1.explain(s.books).starts_with("Some editions were removed from “Favorites”.")
+        let s_err = s.clone()
+        s_err.collection_result(.SaveCollection, 409, "")
+        assert s_err.net.notice == "Some editions were removed, but not all."
+        let s_drop = s.clone()
+        s_drop.collection_result(.SaveCollection, -1, "")
+        assert s_drop.net.collections.problem.starts_with("Some editions were removed from “Favorites”.")
+        s.collection_result(.SaveCollection, 200, "{\"revision\":4}")
+        assert s.net.collections.pending.is_none() && s.net.collections.refresh
+
+        // Pre-upgrade ListPlan journal without more_members/more_ids restores cleanly and can retry.
+        let .Some(srv) = s.net.server else { assert false; return }
+        let legacy_plan = "{\"op\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"kind\":\"collection\",\"item\":\"fav\",\"generation\":\"${srv.generation}\",\"base\":1,\"action\":\"add\",\"name\":\"\",\"member\":\"e1\"},\"next_member\":\"\",\"next_id\":\"\",\"first\":\"\",\"label\":\"Favorites\"}"
+        s.net.collections = ListSync {}
+        s.restore_collection("/tmp/legacy-list", legacy_plan)
+        assert s.net.collections.pending.is_some() && !s.net.collections.problem.is_empty()
+        s.net.collections.problem = ""
+        assert s.net.collections.request("token").is_some()
+    }
+}
+
+priv fn kept_epub_copy(id: str, title: str, mate: Option<DownloadMate>, grp: str) -> KeptBook {
+    let h = test_digest(id)
+    KeptBook { title: title.clone(), author: "Anon", hash: h.clone(), bytes: 100,
+        edition: EditionStamp { item: id.clone(), generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(h))),
+            library: "main", visibility: "shared", audience: .None, metadata: 0, pair: 1 },
+        companion: mate.clone(), group: grp.clone() }
+}
+
+priv fn kept_aud_copy(id: str, title: str, mate: DownloadMate, grp: str) -> KeptBook {
+    let ed = copy_edition(id, true, title, "main")
+    KeptBook { title: title.clone(), author: "Anon", hash: ed.generation.clone(), bytes: ed.tracks[0].bytes,
+        edition: EditionStamp { item: id.clone(), generation: ed.generation.clone(), library: "main", visibility: "shared", audience: .None, metadata: 0, pair: 1 },
+        companion: .Some(mate.clone()), sound: .Some(KeptAudio { tracks: ed.tracks.clone(), chapters: [] }), group: grp.clone() }
+}
+
+test "downloads list all copy editions EPUB-first, check sibling resume and group offline copies" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let base = ".blood/copies-offline-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(base, 448)?
+        defer { let _ = try std.os.rmdir(base) }
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("$base/index"))
+        let e1 = copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"])
+        let a1 = copy_edition("a1", true, "Gilgamesh", "main", .Some("e1"))
+        let e2 = copy_edition("e2", false, "Epic of Gilgamesh", "other", .None, ["e1"])
+        // Make e1 non-downloadable while e2 is downloadable: has_originals must still return true.
+        e1.tracks[0].path = "/v1/playback/e1/1"
+        let s = copies_state([e1, a1, e2])
+        s.inspect_book(0, ui.Id.none())
+        s.book_page = .Options
+        assert s.has_originals(s.books[0])
+        s.open_originals()
+        // EPUB (e2) is listed before audiobook (a1), and original_owner resolves both.
+        assert s.net.originals.files.len() == 2
+        assert s.net.originals.files[0].edition.item == "e2" && s.net.originals.files[0].label == "Ebook · Epic of Gilgamesh"
+        assert s.net.originals.files[1].edition.item == "a1"
+        assert s.original_owner(0) == .Some((1, 0)) && s.original_owner(1) == .Some((0, 1))
+        assert s.original_bound(0) && s.original_bound(1)
+
+        // Sibling partial resume in keep_event resolves the sibling owner instead of dropping out early.
+        let now = wall_ms()
+        let .Some(sa) = s.net.account else { assert false; return }
+        let r = LoginRecord { install: "inst-copies", origin: s.net.origin.clone(),
+            server: s.net.server ?? ServerId { product: "Pagehound", version: 1, instance: "one", generation: 1 },
+            user: sa.userId.clone(), private_scope: false, tokens: s.net.tokens.clone() }
+        s.login.marker = r.install.clone()
+        s.login.record = .Some(r.clone())
+        s.kept.root = base.clone()
+        let scope = r.download_scope()
+        let stale_aud = copy_edition("a2", true, "Alt Audio", "other")
+        let e2_with_aud = copy_edition("e2", false, "Epic of Gilgamesh", "other", .Some("a2"), ["e1"])
+        stale_aud.pair = .Some("e2")
+        let sr = copies_state([copy_edition("e1", false, "Gilgamesh", "main", .Some("a1"), ["e2"]),
+            copy_edition("a1", true, "Gilgamesh", "main", .Some("e1")), e2_with_aud, stale_aud.clone()])
+        sr.decoder = true
+        sr.login.marker = r.install.clone()
+        sr.login.record = .Some(r.clone())
+        sr.kept.root = base.clone()
+        sr.kept.reconcile = false
+        sr.kept.checked = true
+        sr.kept.access = sr.access_key(scope, now)
+        let bad_part_book = KeptBook { title: "Alt Audio", author: "Anon", hash: stale_aud.generation.clone(),
+            bytes: stale_aud.tracks[0].bytes, edition: stale_aud.stamp(false),
+            sound: .Some(KeptAudio { tracks: stale_aud.tracks.clone(), chapters: [] }) }
+        bad_part_book.edition.library = "stale-lib"
+        let sr_idx = DownloadIndex { scope: scope.clone(), issued: now, seen: now,
+            partials: [SavedTracks { book: bad_part_book, count: 1 }] }
+        assert sr.kept.store(move sr_idx)
+        sr.inspect_book(0, ui.Id.none())
+        sr.book_page = .Options
+        sr.open_originals()
+        let a2_row = for row in 0..sr.net.originals.files.len() {
+            if sr.net.originals.files[row].edition.item == "a2" { break row }
+        } else { assert false; 0u64 }
+        sr.keep_event(a2_row, false, now)
+        assert sr.net.originals.message == "This recording changed. Refresh the library."
+
+        // sync_downloads refreshes KeptBook.group even when changed == true without clearing offline progress.
+        let kept_e2 = sr.copy_candidate(1, 0)
+        assert kept_e2 is .Some(ke) && ke.group == "a1"
+        if kept_e2 is .Some(ke) {
+            let dirty_book = ke.clone()
+            dirty_book.group = ""
+            dirty_book.changed = true
+            dirty_book.position = .Some(Position { spine: 1, paragraph: 4 })
+            let sync_idx = DownloadIndex { scope: scope.clone(), issued: now, seen: now, books: [move dirty_book] }
+            assert sr.kept.store(move sync_idx)
+            sr.kept.sync_place = true
+            let _ = sr.sync_downloads(now)
+            assert sr.kept.index.books[0].group == "a1" && sr.kept.index.books[0].changed
+            assert sr.kept.index.books[0].position == .Some(Position { spine: 1, paragraph: 4 })
+        }
+
+        // Legacy index with a partial tail and no "group" field remains readable via read_index.
+        let audio_ed = s.books[0].editions[1]
+        let kept_a = KeptBook { title: "Gilgamesh", author: "Anon", hash: audio_ed.generation.clone(),
+            bytes: audio_ed.tracks[0].bytes, edition: audio_ed.stamp(false),
+            sound: .Some(KeptAudio { tracks: audio_ed.tracks.clone(), chapters: [] }) }
+        let part = SavedTracks { book: kept_a.clone(), count: 0,
+            tail: .Some(TrackTail { leaf: ".pagehound-tail.part", bytes: 524288, checksum: test_digest("t") }) }
+        let old_idx = DownloadIndex { scope: scope.clone(), issued: now, seen: now, partials: [part] }
+        let legacy_json = std.json.encode(old_idx).replace(",\"group\":\"\"", "")
+        let legacy_sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(legacy_json)))
+        let rec = "{\"index\":$legacy_json,\"checksum\":\"$legacy_sum\"}"
+        std.sys.Fs.write_atomic("$base/index", std.bytes.of_str(rec))?
+        let store = Downloads { root: base.clone() }
+        assert store.read_index().is_some()
+
+        // Duplicate same-title copies in the same library get unique numbered download labels,
+        // and multi-track audiobooks get prefixed labels when more than one recording is listed.
+        let d1 = copy_edition("d1", false, "Gilgamesh", "main", .None, ["d2"])
+        let d2 = copy_edition("d2", false, "Gilgamesh", "main", .None, ["d1"])
+        let dup = copies_state([d1, d2])
+        dup.inspect_book(0, ui.Id.none())
+        dup.book_page = .Options
+        dup.open_originals()
+        assert dup.net.originals.files.len() == 2
+        assert dup.net.originals.files[0].label == "Ebook · Main (1)"
+        assert dup.net.originals.files[1].label == "Ebook · Main (2)"
+
+        // Ordinary untimed companion pair with empty group stays two separate offline rows.
+        let untimed_a = kept_aud_copy("ua1", "Solo", DownloadMate { id: "ue1", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("ue1")))) }, "")
+        let untimed_e = kept_epub_copy("ue1", "Solo", .Some(DownloadMate { id: "ua1", generation: untimed_a.edition.generation.clone() }), "")
+        let untimed_idx = DownloadIndex { scope: scope.clone(), issued: now, seen: now, books: [untimed_e, untimed_a] }
+        assert untimed_idx.offline_groups().len() == 2
+
+        // Offline shelf groups A and C even when bridge B is not downloaded, and renders two timed pairs
+        // plus an untimed third EPUB copy in one card without button ID collisions.
+        let a_a = kept_aud_copy("a1", "Gilgamesh", DownloadMate { id: "e1", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("e1")))) }, "a1")
+        let e_a = kept_epub_copy("e1", "Gilgamesh", .Some(DownloadMate { id: "a1", generation: a_a.edition.generation.clone() }), "a1")
+        let a_c = kept_aud_copy("a3", "Gilgamesh Vol", DownloadMate { id: "e3", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("e3")))) }, "a1")
+        let e_c = kept_epub_copy("e3", "Gilgamesh Vol", .Some(DownloadMate { id: "a3", generation: a_c.edition.generation.clone() }), "a1")
+        let e_extra = kept_epub_copy("e4", "Gilgamesh Extra", .None, "a1")
+        let t1 = SavedTiming { ebook: "e1", audio: "a1", text_key: e_a.key(scope), audio_key: a_a.key(scope),
+            text_pair: 1, audio_pair: 1, map: "m1", profile: "", follow: "ask", revision: 1, enabled: true, hash: test_digest("m1"), bytes: 50 }
+        let t2 = SavedTiming { ebook: "e3", audio: "a3", text_key: e_c.key(scope), audio_key: a_c.key(scope),
+            text_pair: 1, audio_pair: 1, map: "m2", profile: "", follow: "ask", revision: 1, enabled: true, hash: test_digest("m2"), bytes: 50 }
+        let idx = DownloadIndex { scope: scope.clone(), issued: now, seen: now, books: [e_a, a_a, e_c, a_c, e_extra], timings: [t1, t2] }
+        assert idx.valid(idx.scope, now)
+        let groups = idx.offline_groups()
+        assert groups.len() == 1 && groups[0].len() == 5
+        assert idx.along_rows(0) == .Some((0, 1)) && idx.along_rows(2) == .Some((2, 3)) && idx.along_rows(4).is_none()
+
+        let off = State { books: [], kept: Downloads { open: true, index: move idx } }
+        for size in [(320.0f32, 480.0f32), (1080.0f32, 720.0f32)] {
+            let scene = ui.Scene.new<Msg>(size.0, size.1)
+            let shell = ui.FakeShell {}
+            settle_form(mut off, mut scene, mut shell)
+            assert scene.rect_of(off.kept.shelf_button(0, false)).is_some()
+            assert scene.rect_of(off.kept.shelf_button(1, true)).is_some()
+            assert scene.rect_of(off.kept.shelf_button(2, false)).is_some()
+            assert scene.rect_of(off.kept.shelf_button(3, true)).is_some()
+            assert scene.rect_of(off.kept.shelf_button(4, false)).is_some()
+            scene.close()
+        }
+
+        // Same-title non-lead timed pairs and same-title untimed audiobooks get unique spoken labels.
+        let la = kept_aud_copy("la0", "Lead", DownloadMate { id: "le0", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("le0")))) }, "g2")
+        let le = kept_epub_copy("le0", "Lead", .Some(DownloadMate { id: "la0", generation: la.edition.generation.clone() }), "g2")
+        let sa1 = kept_aud_copy("sa1", "Alt", DownloadMate { id: "se1", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("se1")))) }, "g2")
+        let se1 = kept_epub_copy("se1", "Alt", .Some(DownloadMate { id: "sa1", generation: sa1.edition.generation.clone() }), "g2")
+        let sa2 = kept_aud_copy("sa2", "Alt", DownloadMate { id: "se2", generation: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(test_digest("se2")))) }, "g2")
+        let se2 = kept_epub_copy("se2", "Alt", .Some(DownloadMate { id: "sa2", generation: sa2.edition.generation.clone() }), "g2")
+        let ua_a = kept_aud_copy("uaa", "Lead", DownloadMate { id: "missing1", generation: test_digest("m1") }, "g2")
+        let ua_b = kept_aud_copy("uab", "Lead", DownloadMate { id: "missing2", generation: test_digest("m2") }, "g2")
+        let st0 = SavedTiming { ebook: "le0", audio: "la0", text_key: le.key(scope), audio_key: la.key(scope),
+            text_pair: 1, audio_pair: 1, map: "sm0", profile: "", follow: "ask", revision: 1, enabled: true, hash: test_digest("sm0"), bytes: 50 }
+        let st1 = SavedTiming { ebook: "se1", audio: "sa1", text_key: se1.key(scope), audio_key: sa1.key(scope),
+            text_pair: 1, audio_pair: 1, map: "sm1", profile: "", follow: "ask", revision: 1, enabled: true, hash: test_digest("sm1"), bytes: 50 }
+        let st2 = SavedTiming { ebook: "se2", audio: "sa2", text_key: se2.key(scope), audio_key: sa2.key(scope),
+            text_pair: 1, audio_pair: 1, map: "sm2", profile: "", follow: "ask", revision: 1, enabled: true, hash: test_digest("sm2"), bytes: 50 }
+        let same_idx = DownloadIndex { scope, issued: now, seen: now, books: [le, la, ua_a, se1, sa1, se2, sa2, ua_b], timings: [st0, st1, st2] }
+        let off2 = State { books: [], kept: Downloads { open: true, index: move same_idx } }
+        let sc2 = ui.Scene.new<Msg>(900.0, 640.0)
+        let sh2 = ui.FakeShell {}
+        settle_form(mut off2, mut sc2, mut sh2)
+        expect_access_name(sc2, off2.kept.shelf_button(0, false), "Read Lead by Anon, Lead", ui.engine.Role.Button)
+        expect_access_name(sc2, off2.kept.shelf_button(3, false), "Read Alt by Anon, Alt 1", ui.engine.Role.Button)
+        expect_access_name(sc2, off2.kept.shelf_button(5, false), "Read Alt by Anon, Alt 2", ui.engine.Role.Button)
+        expect_access_name(sc2, off2.kept.shelf_button(2, false), "Listen to Lead, Audiobook (1)", ui.engine.Role.Button)
+        expect_access_name(sc2, off2.kept.shelf_button(7, false), "Listen to Lead, Audiobook (2)", ui.engine.Role.Button)
+        sc2.close()
+    }
+}

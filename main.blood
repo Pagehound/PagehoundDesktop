@@ -11,6 +11,7 @@ enum Msg {
     OpenText
     OpenFind
     BookView { target: BookPage }
+    SwitchCopy { index: u64, trigger: ui.Id }
     Original { event: FileEvent }
     OfflineBook { event: OfflineAction }
     Storage { event: StorageAction }

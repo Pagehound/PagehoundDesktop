@@ -750,7 +750,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
         }
         return
     }
-    if msg is .Related || msg is .PreviousBook || (msg is .BrowseCredit && s.panel == .Details) {
+    if msg is .Related || msg is .SwitchCopy || msg is .PreviousBook || (msg is .BrowseCredit && s.panel == .Details) {
         s.follow_link(msg, mut cmds)
         return
     }

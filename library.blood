@@ -11,6 +11,8 @@ struct Book {
     author: str
     ebook: str
     audio: str
+    copy_group: u64 = 0
+    copy_key: str = ""
     editions: Vec<Edition> = []
     check_places: bool = false
     rating: u64 = 0
@@ -92,6 +94,7 @@ fn works(catalog: Catalog) -> Vec<Book> {
         b.index_metadata()
         books.push(move b)
     }
+    assign_copy_groups(mut books)
     move books
 }
 

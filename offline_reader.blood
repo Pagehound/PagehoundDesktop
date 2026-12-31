@@ -71,7 +71,8 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
         s.kept.device = std.mem.replace(mut s.local, DeviceShelf {})
         s.kept.open = true
         s.settings = .Closed
-        let first = if s.kept.index.along_rows(0) is .Some((e, _)) { e } else { 0u64 }
+        let groups = s.kept.index.offline_groups()
+        let first = if groups.is_empty() { 0u64 } else if s.kept.index.along_rows(groups[0][0]) is .Some((e, _)) { e } else { groups[0][0] }
         s.form_target(s.kept.shelf_button(first), mut cmds)
         return
     }
@@ -288,12 +289,17 @@ fn download_shelf(mut v: ui.View<Msg>, d: Downloads, t: Palette, width: f32) {
             account_text(mut v, t, "issue", d.message)
             v.describe_live_polite()
         }
-        for row in 0..d.index.books.len() {
-            let b = d.index.books[row]
-            if d.index.along_rows(row) is .Some((e, a)) {
-                if row == std.num.min(e, a) { downloaded_pair(mut v, d.index, t, width, e, a) }
+        for rows in d.index.offline_groups() {
+            if rows.len() == 2 && d.index.along_rows(rows[0]) is .Some((e, a)) {
+                downloaded_pair(mut v, d.index, t, width, e, a)
                 continue
             }
+            if rows.len() > 1 {
+                downloaded_group(mut v, d.index, t, width, rows)
+                continue
+            }
+            let row = rows[0]
+            let b = d.index.books[row]
             v.row("book-$row", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 14.0),
                 style: detail_target(mut v, t) }) { mut v =>
                 let mode = if b.sound.is_some() { "Listen to" } else { "Read" }

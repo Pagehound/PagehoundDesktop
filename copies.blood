@@ -1,0 +1,209 @@
+namespace pagehound_desktop
+
+// Connected components of editions holding the same text, linked by server-
+// provided `copies` IDs (undirected and transitive). Unknown IDs are ignored.
+// Each (ebook, optional reciprocal pair) stays its own Book so places,
+// bookmarks, ratings, downloads and Read Along pairs never bleed across copies.
+priv fn find_root(mut parent: Vec<u64>, x: u64) -> u64 {
+    let root = x
+    while parent[root] != root { root = parent[root] }
+    let cur = x
+    while parent[cur] != root {
+        let next = parent[cur]
+        parent[cur] = root
+        cur = next
+    }
+    root
+}
+
+fn assign_copy_groups(mut books: Vec<Book>) {
+    let n = books.len()
+    if n < 2 { return }
+    let owner = Map.new<str, u64>()
+    for i in 0..n {
+        books[i].copy_group = 0
+        books[i].copy_key = ""
+        for ed in books[i].editions {
+            if !ed.id.is_empty() { owner.insert(ed.id.clone(), i) }
+        }
+    }
+    let parent: Vec<u64> = []
+    for i in 0..n { parent.push(i) }
+    for u in 0..n {
+        for ed in books[u].editions {
+            for cid in ed.copies {
+                if cid.is_empty() || cid == ed.id { continue }
+                let .Some(v) = owner.lookup(cid) else { continue }
+                if v == u { continue }
+                let ru = find_root(mut parent, u)
+                let rv = find_root(mut parent, v)
+                if ru != rv {
+                    if ru < rv { parent[rv] = ru } else { parent[ru] = rv }
+                }
+            }
+        }
+    }
+    let counts = Vec.filled<u64>(n, 0)
+    let min_id = Vec.filled<str>(n, "")
+    for i in 0..n {
+        let r = find_root(mut parent, i)
+        counts[r] += 1
+        for ed in books[i].editions {
+            if !ed.id.is_empty() && (min_id[r].is_empty() || std.text.cmp(ed.id, min_id[r]) == .Less) {
+                min_id[r] = ed.id.clone()
+            }
+        }
+    }
+    for i in 0..n {
+        let r = find_root(mut parent, i)
+        if counts[r] > 1 {
+            books[i].copy_group = r + 1
+            books[i].copy_key = min_id[r].clone()
+        }
+    }
+}
+
+fn Book.same_copy(b: Book, other: Book) -> bool {
+    b.copy_group != 0 && b.copy_group == other.copy_group
+}
+
+fn Book.has_pair(b: Book) -> bool {
+    if !b.ebook.is_empty() && !b.audio.is_empty() { return true }
+    for ed in b.editions { if ed.pair.is_some() { return true } }
+    false
+}
+
+// Lead with the copy that has a pair, then the one opened most recently.
+// On Continue, use the copy the reader actually opened most recently.
+fn better_copy(a: Book, b: Book, continuing: bool) -> bool {
+    if continuing {
+        let x = a.active_time()
+        let y = b.active_time()
+        if x != y { return x > y }
+    }
+    let a_full = a.editions.len() > 1
+    let b_full = b.editions.len() > 1
+    if a_full != b_full { return a_full }
+    let a_pair = a.has_pair()
+    let b_pair = b.has_pair()
+    if a_pair != b_pair { return a_pair }
+    if !continuing && a.recent != b.recent { return a.recent > b.recent }
+    let ap = a.private_count()
+    let bp = b.private_count()
+    if ap != bp { return ap > bp }
+    std.text.cmp(a.id(), b.id()) == .Less
+}
+
+@derive(Copy)
+struct CopySummary {
+    has_ebook: bool = false
+    has_audio: bool = false
+    has_both: bool = false
+    finished: bool = false
+    started: bool = false
+    max_recent: u64 = 0
+    query_match: bool = false
+}
+
+fn CopySummary.matches_filter(c: CopySummary, filter: Filter) -> bool {
+    match filter {
+        .All => true
+        .Ebooks => c.has_ebook
+        .Audio => c.has_audio
+        .Both => c.has_both
+        .MissingAudio => c.has_ebook && !c.has_audio
+        .MissingText => !c.has_ebook && c.has_audio
+    }
+}
+
+fn CopySummary.matches_status(c: CopySummary, status: Status, b: Book) -> bool {
+    match status {
+        .Continuing => b.continuation().is_some()
+        .Any => true
+        .Active => c.started && !c.finished
+        .Finished => c.finished
+        .New => !c.started && !c.finished
+    }
+}
+
+fn copy_summaries(books: Vec<Book>, needle: str, lists: Vec<Collection>, scoped: bool) -> Map<u64, CopySummary> {
+    let result = Map.new<u64, CopySummary>()
+    for b in books {
+        if b.copy_group == 0 || (scoped && b.editions.is_empty()) { continue }
+        let cur = result.lookup(b.copy_group) ?? CopySummary {}
+        if !b.ebook.is_empty() { cur.has_ebook = true }
+        if !b.audio.is_empty() { cur.has_audio = true }
+        if !b.ebook.is_empty() && !b.audio.is_empty() { cur.has_both = true }
+        if b.finished { cur.finished = true }
+        if b.started || b.continuation().is_some() { cur.started = true }
+        if b.recent > cur.max_recent { cur.max_recent = b.recent }
+        if b.includes(needle, lists) { cur.query_match = true }
+        result.insert(b.copy_group, move cur)
+    }
+    move result
+}
+
+fn group_recent_map(books: Vec<Book>) -> Map<u64, u64> {
+    let best = Map.new<u64, u64>()
+    for b in books {
+        if b.copy_group == 0 || b.editions.is_empty() { continue }
+        let cur = best.lookup(b.copy_group) ?? 0
+        if b.recent > cur { best.insert(b.copy_group, b.recent) }
+    }
+    move best
+}
+
+fn group_series_map(books: Vec<Book>, series_id: str) -> Map<u64, f64> {
+    let first = Map.new<u64, f64>()
+    for b in books {
+        if b.copy_group == 0 || b.editions.is_empty() || first.lookup(b.copy_group).is_some() { continue }
+        let n = b.series_number(series_id)
+        if n < std.f64.MAX { first.insert(b.copy_group, n) }
+    }
+    move first
+}
+
+// All books sharing the same text group as `index`, with `index` first and
+// siblings ordered by lead priority (paired first, then most recently opened).
+fn State.copy_indices(s: State, index: u64) -> Vec<u64> {
+    if index >= s.books.len() { return [] }
+    let group = s.books[index].copy_group
+    if group == 0 { return [index] }
+    let siblings: Vec<u64> = []
+    for k in 0..s.books.len() {
+        if k != index && s.books[k].copy_group == group { siblings.push(k) }
+    }
+    siblings.sort_by { a, b =>
+        if a == b { .Equal } else if better_copy(s.books[a], s.books[b], false) { .Less } else { .Greater }
+    }
+    let out: Vec<u64> = [index]
+    for k in siblings { out.push(k) }
+    move out
+}
+
+priv fn edition_in_scope(ed: Edition, scope: str) -> bool {
+    if scope.is_empty() { return true }
+    if scope == "private" { return ed.visibility == "private" }
+    if scope == "shared" { return ed.visibility == "shared" }
+    if scope.starts_with("id:") { return scope == "id:${ed.library_id()}" }
+    true
+}
+
+fn State.collection_has_group(s: State, list: Collection, index: u64) -> bool {
+    if index >= s.books.len() { return false }
+    let group = s.books[index].copy_group
+    let scope = if s.online() { s.browser.scope } else { "" }
+    if group == 0 {
+        for ed in s.books[index].editions {
+            if edition_in_scope(ed, scope) && list.items.contains(ed.id) { return true }
+        }
+        return false
+    }
+    for k in 0..s.books.len() {
+        if k != index && s.books[k].copy_group != group { continue }
+        for ed in s.books[k].editions {
+            if edition_in_scope(ed, scope) && list.items.contains(ed.id) { return true }
+        }
+    }
+    false
+}

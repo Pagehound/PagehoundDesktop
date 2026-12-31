@@ -118,6 +118,7 @@ struct Edition {
     title: str
     author: str
     pair: Option<str>
+    copies: Vec<str> = []
     contributors: Vec<Person> = []
     seriesList: Vec<Series> = []
     series: str = ""

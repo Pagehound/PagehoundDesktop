@@ -37,7 +37,7 @@ fn Book.credits(b: Book, section: Section, numbered: bool = false) -> Vec<ShelfR
 }
 
 fn Book.same_work(b: Book, other: Book) -> bool {
-    if b.is_member(other.ebook) || b.is_member(other.audio) { return true }
+    if b.is_member(other.ebook) || b.is_member(other.audio) || b.same_copy(other) { return true }
     for ed in b.editions {
         if ed.generation.len() != 64 { continue }
         for copy in other.editions {
@@ -105,7 +105,7 @@ struct ReturnPoint { browser: Browser, filter: Filter, path: Vec<VisitedBook> }
 fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     if !(s.edit is .None) || s.settings != .Closed || s.local.removing || s.preview.is_some() ||
         s.net.loading() || s.net.reload || !s.net.check_media.is_empty() || s.net.transfer.stage != .Closed ||
-        ((s.net.opening() || s.net.handoff.choice.is_some()) && (msg is .Related || s.current.is_none())) || !s.local.pending.is_empty() { return }
+        ((s.net.opening() || s.net.handoff.choice.is_some()) && (msg is .Related || msg is .SwitchCopy || s.current.is_none())) || !s.local.pending.is_empty() { return }
     let path = s.history.clone()
     let restore = s.current.is_none()
     if restore {
@@ -116,6 +116,7 @@ fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTT
     let target = ""
     let focus = ui.Id.none()
     let trigger = ui.Id.none()
+    let unscope = false
     if msg is .PreviousBook {
         let .Ok(last) = try path.pop() else { return }
         target = last.id.clone()
@@ -123,7 +124,12 @@ fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTT
         focus = last.link
     } else if s.current is .Some(i) && s.visible_book(i) {
         let link = ui.Id.none()
-        if msg is .Related { index, trigger: button } {
+        if msg is .SwitchCopy { index, trigger: button } {
+            if index >= s.books.len() || index == i || !s.books[i].same_copy(s.books[index]) { return }
+            target = s.books[index].id()
+            link = button
+            unscope = !s.visible_book(index)
+        } else if msg is .Related { index, trigger: button } {
             if !s.visible_book(index) || index == i { return }
             let found = for row in s.recommendations { if row.indices.contains(index) { break true } } else { false }
             if !found { return }
@@ -140,7 +146,7 @@ fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTT
         }
     }
     for i in 0..s.books.len() {
-        if !s.books[i].is_member(target) || !s.visible_book(i) { continue }
+        if !s.books[i].is_member(target) || (!unscope && !s.visible_book(i)) { continue }
         if !restore {
             // Use the same teardown as Library, without focusing a hidden shelf.
             let prior = s.book_trigger
@@ -148,6 +154,7 @@ fn State.follow_link(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTT
             s.dispatch(.Shelf, mut cmds)
             if s.current.is_some() { s.book_trigger = prior; return }
         }
+        if unscope && !s.browser.scope.is_empty() { s.set_scope("") }
         if s.mini.is_some() && s.audio_index() == .Some(i) {
             // Ordinary shelf clicks on the playing work expand the player.
             // A link in book details stays in details, even on Back.

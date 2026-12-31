@@ -55,8 +55,11 @@ fn home_shelf(s: State, books: Vec<Book>) -> HomeShelf {
     let groups = groups_for(s, books, browser, .All)
     let limit: u64 = if active.is_empty() { 12 } else { 6 }
     for i in sorted_for(browser, groups[0], books) {
-        if !active.is_empty() && s.net.private_enabled() {
-            let duplicate = for j in active { if books[j].same_work(books[i]) { break true } } else { false }
+        if !active.is_empty() {
+            let priv_dedup = s.net.private_enabled()
+            let duplicate = for j in active {
+                if books[j].same_copy(books[i]) || (priv_dedup && books[j].same_work(books[i])) { break true }
+            } else { false }
             if duplicate { continue }
         }
         result.recent.push(i)

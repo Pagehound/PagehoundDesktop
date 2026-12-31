@@ -19,6 +19,8 @@ struct ListPlan {
     op: ListChange
     next_member: str = ""
     next_id: str = ""
+    @std.Json(omit_empty) more_members: Vec<str> = []
+    @std.Json(omit_empty) more_ids: Vec<str> = []
     first: str = ""
     label: str
 }
@@ -77,14 +79,28 @@ fn ListPlan.valid(p: ListPlan, s: State) -> bool {
     if named {
         if a.name.is_empty() || a.name != a.name.trim() || a.name.len() > 300 || a.name != p.label { return false }
     } else if !a.name.is_empty() { return false }
-    if !p.first.is_empty() && (!(p.first == "create" && a.action == "add" || p.first == "remove" && a.action == "remove") ||
-        !p.next_member.is_empty() || a.base == 0) { return false }
+    if !p.first.is_empty() && (!(p.first == "create" && a.action == "add" ||
+        ((p.first == "remove" || p.first == "removed") && a.action == "remove")) ||
+        a.base == 0 || (p.first == "create" && !p.next_member.is_empty())) { return false }
     if membership != !a.member.is_empty() || p.next_member.is_empty() != p.next_id.is_empty() { return false }
+    if p.more_members.len() != p.more_ids.len() { return false }
+    if !p.more_members.is_empty() && (a.action != "remove" || p.next_member.is_empty()) { return false }
     if !p.next_member.is_empty() && (!(a.action == "create" || a.action == "remove") ||
         (try std.Uuid.parse(p.next_id)) is .Err || a.id == p.next_id || p.next_member == a.member) { return false }
+    let seen_members = std.Set.new<str>()
+    let seen_ids = std.Set.new<str>()
+    let _ = seen_ids.insert(a.id.clone())
+    if !p.next_id.is_empty() { let _ = seen_ids.insert(p.next_id.clone()) }
     for item in [a.member.clone(), p.next_member.clone()] {
         if item.is_empty() { continue }
-        if !safe_item(item) { return false }
+        if !safe_item(item) || !seen_members.insert(item.clone()) { return false }
+        for b in s.books { if b.is_member(item) { break } } else { return false }
+    }
+    for k in 0..p.more_members.len() {
+        let item = p.more_members[k]
+        let req = p.more_ids[k]
+        if !safe_item(item) || !seen_members.insert(item.clone()) ||
+            (try std.Uuid.parse(req)) is .Err || !seen_ids.insert(req.clone()) { return false }
         for b in s.books { if b.is_member(item) { break } } else { return false }
     }
     true
@@ -141,6 +157,7 @@ fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> boo
     }
     let op = ListChange { action: "", generation: "${server.generation}" }
     let extra = ""
+    let more: Vec<str> = []
     let label = ""
     if msg is .Membership { id } {
         let .Some(i) = s.current else { return true }
@@ -152,9 +169,17 @@ fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> boo
         op.base = list.revision
         op.item = id.clone()
         op.action = "remove"
-        for key in [b.ebook.clone(), b.audio.clone()] {
-            if key.is_empty() || !list.items.contains(key) { continue }
-            if op.member.is_empty() { op.member = key.clone() } else { extra = key.clone() }
+        let found: Vec<str> = []
+        for k in s.copy_indices(i) {
+            let proj = s.books[k].project(s.browser.scope)
+            for key in [proj.ebook.clone(), proj.audio.clone()] {
+                if !key.is_empty() && list.items.contains(key) && !found.contains(key) { found.push(key.clone()) }
+            }
+        }
+        for key in found {
+            if op.member.is_empty() { op.member = key.clone() }
+            else if extra.is_empty() { extra = key.clone() }
+            else { more.push(key.clone()) }
         }
         if op.member.is_empty() { op.action = "add"; op.member = b.id() }
         if op.member.is_empty() { return true }
@@ -185,6 +210,6 @@ fn State.collection_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> boo
         s.cancel_edit()
     }
     s.net.notice = ""
-    s.net.collections.enqueue(ListPlan { op: move op, next_member: move extra, label })
+    s.net.collections.enqueue(ListPlan { op: move op, next_member: move extra, more_members: move more, label })
     true
 }

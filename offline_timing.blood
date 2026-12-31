@@ -244,14 +244,87 @@ fn DownloadIndex.along_rows(d: DownloadIndex, row: u64) -> Option<(u64, u64)> {
     .None
 }
 
+fn DownloadIndex.offline_groups(d: DownloadIndex) -> Vec<Vec<u64>> {
+    let n = d.books.len()
+    if n == 0 { return [] }
+    let parent: Vec<u64> = []
+    for i in 0..n { parent.push(i) }
+    let by_group = Map.new<str, u64>()
+    let by_item = Map.new<str, u64>()
+    for i in 0..n { by_item.insert(d.books[i].edition.item.clone(), i) }
+    for i in 0..n {
+        let g = d.books[i].group
+        if !g.is_empty() {
+            if by_group.lookup(g) is .Some(first) {
+                let ru = find_root(mut parent, first)
+                let rv = find_root(mut parent, i)
+                if ru != rv { if ru < rv { parent[rv] = ru } else { parent[ru] = rv } }
+            } else { by_group.insert(g.clone(), i) }
+        }
+        if d.books[i].companion is .Some(m) && by_item.lookup(m.id) is .Some(j) && j != i {
+            if d.books[j].companion is .Some(back) && back.id == d.books[i].edition.item &&
+                (!d.books[i].group.is_empty() || !d.books[j].group.is_empty() || d.along_rows(i).is_some()) {
+                let ru = find_root(mut parent, i)
+                let rv = find_root(mut parent, j)
+                if ru != rv { if ru < rv { parent[rv] = ru } else { parent[ru] = rv } }
+            }
+        }
+    }
+    let buckets = Map.new<u64, Vec<u64>>()
+    let order: Vec<u64> = []
+    for i in 0..n {
+        let r = find_root(mut parent, i)
+        if buckets.lookup(r).is_none() { order.push(r) }
+        let list = buckets.remove(r) ?? []
+        list.push(i)
+        buckets.insert(r, move list)
+    }
+    let out: Vec<Vec<u64>> = []
+    for r in order {
+        let rows = buckets.remove(r) ?? []
+        rows.sort_by { a, b =>
+            let pa = d.along_rows(a).is_some()
+            let pb = d.along_rows(b).is_some()
+            if pa != pb { return if pa { .Less } else { .Greater } }
+            let ca = d.books[a].companion.is_some()
+            let cb = d.books[b].companion.is_some()
+            if ca != cb { return if ca { .Less } else { .Greater } }
+            if d.books[a].changed != d.books[b].changed { return if d.books[a].changed { .Less } else { .Greater } }
+            if a < b { .Less } else if a > b { .Greater } else { .Equal }
+        }
+        out.push(move rows)
+    }
+    move out
+}
+
+fn DownloadIndex.offline_group_for(d: DownloadIndex, row: u64) -> Vec<u64> {
+    for rows in d.offline_groups() {
+        if rows.contains(row) { return rows.clone() }
+    }
+    if row < d.books.len() { [row] } else { [] }
+}
+
+fn offline_group_anchor(rows: Vec<u64>) -> u64 {
+    let best = rows[0]
+    for r in rows { if r < best { best = r } }
+    best
+}
+
 fn Downloads.shelf_button(d: Downloads, row: u64, along: bool = false) -> ui.Id {
     let root = ui.key("window").child("page").child("downloads")
-    if d.index.along_rows(row) is .Some((e, a)) {
-        let first = std.num.min(e, a)
+    let rows = d.index.offline_group_for(row)
+    if rows.len() <= 1 { return root.child("book-$row") }
+    let first = offline_group_anchor(rows)
+    if rows.len() == 2 && d.index.along_rows(row) is .Some((e, a)) {
         let action = if along { "Read Along" } else if row == a { "Listen" } else { "Read" }
         return root.child("book-$first").child("choices").child(action)
     }
-    root.child("book-$row")
+    if d.index.along_rows(row) is .Some((e, a)) {
+        let action = if along { "Read Along" } else if row == a { "Listen" } else { "Read" }
+        return root.child("book-$first").child("choices").child("pair-$e").child(action)
+    }
+    let label = if row < d.index.books.len() && d.index.books[row].sound.is_some() { "Listen" } else { "Read" }
+    root.child("book-$first").child("choices").child("copy-$row").child(label)
 }
 
 fn downloaded_pair(mut v: ui.View<Msg>, d: DownloadIndex, t: Palette, width: f32, e: u64, a: u64) {
@@ -267,6 +340,84 @@ fn downloaded_pair(mut v: ui.View<Msg>, d: DownloadIndex, t: Palette, width: f32
         action(mut v, t, "Listen", .OfflineBook { event: .Read { row: a } }, false, .None, true, "Listen to $title")
         action(mut v, t, "Read Along", .OfflineBook { event: .Along { row: a } }, false, .None, true, "Read Along with $title")
         v.end(move group)
+    }
+}
+
+fn downloaded_group(mut v: ui.View<Msg>, d: DownloadIndex, t: Palette, width: f32, rows: Vec<u64>) {
+    let first = offline_group_anchor(rows)
+    let lead = d.books[rows[0]]
+    v.col("book-$first", ui.Box { pad: ui.Insets.xy(4.0, 12.0), gap: 8.0 }) { mut v =>
+        v.text_box("name", lead.title, .Fill, .Hug, v.style(type_style(t.ink, 24.0, ui.FACE_USER)))
+        if !lead.author.is_empty() { account_text(mut v, t, "author", lead.author) }
+        v.col("choices", ui.Box { gap: 8.0 }) { mut v =>
+            let pair_count: u64 = 0
+            let pair_bases = Map.new<str, u64>()
+            let copy_bases = Map.new<str, u64>()
+            let counted = std.Set.new<u64>()
+            for r in rows {
+                if counted.contains(r) { continue }
+                if d.along_rows(r) is .Some((e, a)) && !counted.contains(e) && !counted.contains(a) {
+                    let _ = counted.insert(e)
+                    let _ = counted.insert(a)
+                    pair_count += 1
+                    let eb = d.books[e]
+                    let key = if !eb.title.is_empty() && eb.title != lead.title { eb.title.clone() } else { "Copy" }
+                    pair_bases.insert(key.clone(), (pair_bases.lookup(key) ?? 0) + 1)
+                } else {
+                    let _ = counted.insert(r)
+                    let item = d.books[r]
+                    let audio = item.sound.is_some()
+                    let key = if !item.title.is_empty() && item.title != lead.title {
+                        if audio { "Audiobook · ${item.title}" } else { item.title.clone() }
+                    } else if audio { "Audiobook" } else { "Ebook" }
+                    copy_bases.insert(key.clone(), (copy_bases.lookup(key) ?? 0) + 1)
+                }
+            }
+            let pair_seen = Map.new<str, u64>()
+            let copy_seen = Map.new<str, u64>()
+            let shown = std.Set.new<u64>()
+            for r in rows {
+                if shown.contains(r) { continue }
+                if d.along_rows(r) is .Some((e, a)) && !shown.contains(e) && !shown.contains(a) {
+                    let _ = shown.insert(e)
+                    let _ = shown.insert(a)
+                    let eb = d.books[e]
+                    let base_title = if eb.author.is_empty() { eb.title.clone() } else { "${eb.title} by ${eb.author}" }
+                    let key = if !eb.title.is_empty() && eb.title != lead.title { eb.title.clone() } else { "Copy" }
+                    let n = (pair_seen.lookup(key) ?? 0) + 1
+                    pair_seen.insert(key.clone(), n)
+                    let heading = if pair_count > 1 {
+                        if (pair_bases.lookup(key) ?? 0) > 1 { "$key $n" }
+                        else if key == "Copy" && !eb.title.is_empty() { eb.title.clone() }
+                        else { key }
+                    } else { "" }
+                    let title = if heading.is_empty() { base_title } else { "$base_title, $heading" }
+                    if !heading.is_empty() { account_text(mut v, t, "pair-label-$e", heading) }
+                    let line = ui.Box { gap: 6.0 }
+                    let box = if width >= 414.0 { v.open_row("pair-$e", line) } else { v.open_col("pair-$e", line) }
+                    action(mut v, t, "Read", .OfflineBook { event: .Read { row: e } }, false, .None, true, "Read $title")
+                    action(mut v, t, "Listen", .OfflineBook { event: .Read { row: a } }, false, .None, true, "Listen to $title")
+                    action(mut v, t, "Read Along", .OfflineBook { event: .Along { row: a } }, false, .None, true, "Read Along with $title")
+                    v.end(move box)
+                    continue
+                }
+                let _ = shown.insert(r)
+                let item = d.books[r]
+                let audio = item.sound.is_some()
+                let verb = if audio { "Listen" } else { "Read" }
+                let key = if !item.title.is_empty() && item.title != lead.title {
+                    if audio { "Audiobook · ${item.title}" } else { item.title.clone() }
+                } else if audio { "Audiobook" } else { "Ebook" }
+                let n = (copy_seen.lookup(key) ?? 0) + 1
+                copy_seen.insert(key.clone(), n)
+                let detail = if (copy_bases.lookup(key) ?? 0) > 1 { "$key ($n)" } else { key }
+                let spoken = if audio { "Listen to ${item.title}, $detail" } else { "Read ${item.title}, $detail" }
+                v.row("copy-$r", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    action(mut v, t, verb, .OfflineBook { event: .Read { row: r } }, false, .None, true, spoken)
+                    account_text(mut v, t, "detail", "$detail · ${file_size_text(item.bytes)}")
+                }
+            }
+        }
     }
 }
 

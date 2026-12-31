@@ -215,10 +215,17 @@ fn groups_for(s: State, books: Vec<Book>, browser: Browser, filter: Filter) -> V
             groups.push(Group { id: c.id.clone(), name: c.name.clone(), shared: c.shared })
         }
     }
+    let summaries = copy_summaries(books, needle, s.lists, !browser.scope.is_empty())
     for i in 0..books.len() {
         let b = books[i]
         if !browser.scope.is_empty() && b.editions.is_empty() { continue }
-        if !b.matches(filter) || !b.matches_status(browser.status) || !b.includes(needle, s.lists) { continue }
+        if b.copy_group != 0 {
+            let .Some(sum) = summaries.lookup(b.copy_group) else { continue }
+            if !sum.matches_filter(filter) || !sum.matches_status(browser.status, b) ||
+                (!needle.is_empty() && !sum.query_match) { continue }
+        } else {
+            if !b.matches(filter) || !b.matches_status(browser.status) || !b.includes(needle, s.lists) { continue }
+        }
         if section == .Books { groups[0].members.push(i) }
         else if section == .Collections {
             for j in 0..s.lists.len() {
@@ -243,16 +250,26 @@ fn groups_for(s: State, books: Vec<Book>, browser: Browser, filter: Filter) -> V
     if section == .Collections {
         for j in 0..groups.len() {
             if !groups[j].shared { continue }
+            let min_rank = Map.new<u64, u64>()
+            for idx in groups[j].members {
+                let cg = books[idx].copy_group
+                if cg == 0 { continue }
+                let r = s.lists[j].rank(books[idx]) ?? std.u64.MAX
+                let cur = min_rank.lookup(cg) ?? std.u64.MAX
+                if r < cur { min_rank.insert(cg, r) }
+            }
             groups[j].members.sort_by { a, b =>
-                let x = s.lists[j].rank(books[a]) ?? std.u64.MAX
-                let y = s.lists[j].rank(books[b]) ?? std.u64.MAX
+                let ga = books[a].copy_group
+                let gb = books[b].copy_group
+                let x = if ga != 0 { min_rank.lookup(ga) ?? std.u64.MAX } else { s.lists[j].rank(books[a]) ?? std.u64.MAX }
+                let y = if gb != 0 { min_rank.lookup(gb) ?? std.u64.MAX } else { s.lists[j].rank(books[b]) ?? std.u64.MAX }
                 if x < y { .Less } else if x > y { .Greater } else { .Equal }
             }
         }
     }
-    if browser.scope.is_empty() && s.net.private_enabled() {
-        for g in mut groups { g.collapse_copies(books, browser.status == .Continuing) }
-    }
+    let opts = CollapseOptions { continuing: browser.status == .Continuing,
+        private_dedup: browser.scope.is_empty() && s.net.private_enabled() }
+    for g in mut groups { g.collapse_copies(books, opts) }
     if section != .Books {
         for g in mut groups { g.sort_name = search_fold(g.name) }
         groups.sort_by { a, b => std.text.cmp(a.sort_name, b.sort_name) }
@@ -269,12 +286,16 @@ fn sorted_for(browser: Browser, g: Group, books: Vec<Book>) -> Vec<u64> {
     let result = g.members.clone()
     let order = browser.order
     if order == .Default && g.shared { return move result }
+    let recent_by_group = if order == .Recent && browser.status != .Continuing { group_recent_map(books) } else { Map.new<u64, u64>() }
+    let series_by_group = if order == .Default && browser.section == .Series { group_series_map(books, g.id) } else { Map.new<u64, f64>() }
     result.sort_by { a, b =>
         let x = books[a]
         let y = books[b]
         if order == .Default && browser.section == .Series {
-            let left = x.series_number(g.id)
-            let right = y.series_number(g.id)
+            let lx = x.series_number(g.id)
+            let left = if lx < std.f64.MAX { lx } else if x.copy_group != 0 { series_by_group.lookup(x.copy_group) ?? std.f64.MAX } else { std.f64.MAX }
+            let ly = y.series_number(g.id)
+            let right = if ly < std.f64.MAX { ly } else if y.copy_group != 0 { series_by_group.lookup(y.copy_group) ?? std.f64.MAX } else { std.f64.MAX }
             if left < right { return .Less }
             if left > right { return .Greater }
         }
@@ -282,8 +303,10 @@ fn sorted_for(browser: Browser, g: Group, books: Vec<Book>) -> Vec<u64> {
             if x.sort_author != y.sort_author { return std.text.cmp(x.sort_author, y.sort_author) }
         }
         if order == .Recent {
-            let left = if browser.status == .Continuing { x.active_time() } else { x.recent }
-            let right = if browser.status == .Continuing { y.active_time() } else { y.recent }
+            let left = if browser.status == .Continuing { x.active_time() }
+                else if x.copy_group != 0 { recent_by_group.lookup(x.copy_group) ?? x.recent } else { x.recent }
+            let right = if browser.status == .Continuing { y.active_time() }
+                else if y.copy_group != 0 { recent_by_group.lookup(y.copy_group) ?? y.recent } else { y.recent }
             if left != right { return if left > right { .Less } else { .Greater } }
         }
         if order == .Rating && x.rating != y.rating { return if x.rating > y.rating { .Less } else { .Greater } }
