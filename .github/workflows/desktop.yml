@@ -160,11 +160,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check GTK folder and save dialogs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev xvfb xauth
+          cc -std=gnu11 -Wall -Wextra -Werror tools/test-dialogs-gtk.c pick_files.c \
+            $(pkg-config --cflags --libs gtk+-3.0) -ldl -o "$RUNNER_TEMP/check-dialogs"
+          python3 tools/test-dialogs "$RUNNER_TEMP/check-dialogs"
       - name: Check AppKit panels and file URLs
         if: runner.os == 'macOS'
         run: |

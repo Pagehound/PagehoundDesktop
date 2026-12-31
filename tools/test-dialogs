@@ -2,6 +2,7 @@
 """Run one chooser at a time in a fresh directory on disposable runners."""
 from pathlib import Path
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,11 @@ import tempfile
 
 def architecture(exe):
     with exe.open("rb") as file:
+        if sys.platform == "linux":
+            if file.read(6) != b"\x7fELF\x02\x01":
+                raise SystemExit("Expected a 64-bit little-endian ELF executable")
+            file.seek(18)
+            return {62: "X64", 183: "ARM64"}[int.from_bytes(file.read(2), "little")]
         if sys.platform == "win32":
             file.seek(60)
             file.seek(int.from_bytes(file.read(4), "little"))
@@ -20,20 +26,43 @@ def architecture(exe):
         return {0x01000007: "X64", 0x0100000C: "ARM64"}[int.from_bytes(file.read(4), "little")]
 
 
-if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != "dialogs"
-        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-        or sys.platform not in ("darwin", "win32")):
-    raise SystemExit("Only the hosted dialog job may run this check")
+def gtk_case(binary, folder, kind, action):
+    # No session, portal, recent files or user settings from the desktop.
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(PATH=os.environ["PATH"], HOME=home, XDG_RUNTIME_DIR=home, LC_ALL="C.UTF-8",
+                   GTK_USE_PORTAL="0", GDK_BACKEND="x11", GSETTINGS_BACKEND="memory",
+                   GIO_USE_VFS="local", GIO_MODULE_DIR=f"{home}/no-modules", NO_AT_BRIDGE="1",
+                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/none",
+                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={home}/none")
+        target = Path(folder) / "Shelf 1"
+        target.mkdir()
+        subprocess.run(["xvfb-run", "-a", "timeout", "25", binary, kind, action],
+                       cwd=folder, env=env, check=True, timeout=35)
+        target.rmdir()
 
-root = Path(os.environ["RUNNER_TEMP"]).resolve()
-binary = root / ("check-dialogs.exe" if sys.platform == "win32" else "check-dialogs")
-if architecture(binary) != os.environ["RUNNER_ARCH"]:
+
+if sys.platform == "linux":
+    root = None
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    native = {"x86_64": "X64", "aarch64": "ARM64"}[platform.machine()]
+else:
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != "dialogs"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or sys.platform not in ("darwin", "win32")):
+        raise SystemExit("Only the hosted dialog job may run this check")
+    root = Path(os.environ["RUNNER_TEMP"]).resolve()
+    binary = root / ("check-dialogs.exe" if sys.platform == "win32" else "check-dialogs")
+    native = os.environ["RUNNER_ARCH"]
+if architecture(binary) != native:
     raise SystemExit("Dialog check must run at the native architecture")
 
 for kind in ("folder", "save"):
-    for action in (("cancel", "accept") if sys.platform == "win32" else ("cancel",)):
+    for action in (("cancel",) if sys.platform == "darwin" else ("cancel", "accept")):
         print(f"Testing {kind} {action}", flush=True)
         with tempfile.TemporaryDirectory(dir=root, prefix="Pagehound 本 ") as folder:
-            subprocess.run([binary, kind, action], cwd=folder, check=True, timeout=35)
+            if sys.platform == "linux":
+                gtk_case(binary, folder, kind, action)
+            else:
+                subprocess.run([binary, kind, action], cwd=folder, check=True, timeout=35)
             if any(Path(folder).iterdir()):
                 raise SystemExit("Choosing a destination should not create a file")
