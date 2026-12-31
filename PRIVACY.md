@@ -12,7 +12,7 @@ Playback uses your computer’s audio output. Pagehound can keep recording offse
 
 On Linux, other apps in your desktop session can control playback through MPRIS while the player is open. They can see the name Pagehound, a temporary track number, playback status, speed, duration, position and available controls. Pagehound keeps the book title, author, cover, file path and server details out of this interface. To turn it off, set PAGEHOUND_NO_MPRIS=1 before starting the app.
 
-Desktop saves the typeface, text size, line spacing and page width in typography.json on this computer. These settings apply across libraries and remain after sign-out. Desktop checks local EPUB styles for font names. It doesn’t load font files from books or contact font providers.
+Desktop saves the typeface, text size, line spacing and page width in typography.json on this computer. It saves the window width and height in window.json. These settings apply across libraries and remain after sign-out. Desktop checks local EPUB styles for font names. It doesn’t load font files from books or contact font providers.
 
 System style reads your computer’s light or dark preference. Day & Night uses your computer’s clock and time zone to estimate sunrise and sunset locally. Pagehound does not request location access.
 

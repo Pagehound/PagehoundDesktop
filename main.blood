@@ -182,6 +182,7 @@ enum Msg {
 }
 
 struct State {
+    launch_size: WindowSize = default_window()
     kept: Downloads = Downloads {}
     reader_controls: bool = false
     local: DeviceShelf = DeviceShelf {}
@@ -276,7 +277,7 @@ fn Book.matches(b: Book, filter: Filter) -> bool {
 fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
     sh.window_with(1, "Pagehound", ui.app.WindowSpec {
         theme: if s.dark() { .Dark } else { .Light },
-        ..ui.app.WindowSpec.standard(1080.0, 660.0)
+        ..ui.app.WindowSpec.standard(s.launch_size.width.to_f32(), s.launch_size.height.to_f32())
     })
     let mode = s.style_mode()
     if mode == "system" || mode == "day" {
@@ -581,6 +582,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         state.kept.root = "${home}downloads"
         state.login.home = home.clone()
         state.options.restore(home)
+        state.launch_size = restore_window(home)
         state.login.marker = read_journal("${home}signed-in") ?? ""
         state.decoder = Media.available() != 0
         state.settings = .Account
@@ -599,6 +601,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         defer Audio.close(state.player.device)
         shell(state, mut app.sh)
         app.reconcile_windows()
+        let window = fit_launch(mut app, state.launch_size)
         let ok = app.with_window(1) { mut w =>
             let _ = w.font(ui.FACE_USER, "${root}assets/fonts/source_serif.ttf", 2)
             let _ = w.font(ui.FACE_USER + 1, "${root}assets/fonts/literata.ttf", 0)
@@ -641,6 +644,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 app.invalidate(1)
             }
             if app.window(1) is .Some(info) {
+                window.observe(mut app, info)
                 state.measure_shelf(mut app, info.w)
                 if !state.online() { state.net.foreground = info.focused }
                 else if state.net.foreground != info.focused {
@@ -650,6 +654,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        if !window.store(home) { std.sys.Stdio.eprintln("Pagehound couldn’t save the window size.") }
         let _ = Audio.watch(0, 0, 0, 0, 0)
         state.stop_covers()
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }

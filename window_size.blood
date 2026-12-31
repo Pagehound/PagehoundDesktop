@@ -1,0 +1,117 @@
+namespace pagehound_desktop
+
+// Logical points only. Position, scale and screen selection belong to the host.
+@derive(Copy, Eq, std.Json)
+struct WindowSize { width: u32, height: u32 }
+
+fn default_window() -> WindowSize { WindowSize { width: 1080, height: 660 } }
+
+fn WindowSize.usable(size: WindowSize) -> bool {
+    size.width >= 320 && size.height >= 300 && size.width <= 4096 && size.height <= 3072
+}
+
+fn decode_window(raw: str) -> WindowSize {
+    if !raw.is_empty() && raw.len() <= 256 {
+        if (try std.json.decode<WindowSize>(raw)) is .Ok(size) && size.usable() { return size }
+    }
+    default_window()
+}
+
+fn restore_window(home: str) -> WindowSize needs { std.sys.Fs, std.os.Libc } {
+    if home.is_empty() { return default_window() }
+    decode_window(read_journal("${home}window.json") ?? "")
+}
+
+priv fn known_display(area: ui.Rect) -> bool {
+    std.f32.is_finite(area.w) && std.f32.is_finite(area.h) && area.w >= 320.0 && area.h >= 300.0 && area.w <= 65536.0 && area.h <= 65536.0
+}
+
+fn WindowSize.fit(size: WindowSize, area: ui.Rect) -> WindowSize {
+    if !known_display(area) { return size }
+    let w = std.num.max<u32>(320, area.w.to_u32() - 16)
+    let h = std.num.max<u32>(300, area.h.to_u32() - 48)
+    WindowSize { width: std.num.min(size.width, w), height: std.num.min(size.height, h) }
+}
+
+@derive(Copy)
+struct WindowMemory {
+    original: WindowSize
+    fitted: WindowSize
+    previous: WindowSize
+    assigned: Option<WindowSize> = .None
+    settle_until: u64 = 0
+    normal: Option<WindowSize> = .None
+}
+
+// Query the work area only on actual size changes. An automatically fitted
+// launch on a small screen must not replace a larger saved preference.
+fn WindowMemory.record(mut m: WindowMemory, size: WindowSize, area: ui.Rect, now: u64) {
+    if !size.usable() { return }
+    if m.settle_until == 0 { m.settle_until = now.saturating_add(250) }
+    if size == m.previous { return }
+    m.previous = size
+    // Initial configure events can include a compositor-assigned size as
+    // well as the requested and fitted sizes, in either order.
+    let full = known_display(area) && size.width.to_f32() >= area.w - 16.0 && size.height.to_f32() >= area.h * 0.85
+    if now < m.settle_until {
+        if !full && size != m.original && size != m.fitted { m.assigned = .Some(size) }
+        return
+    }
+    // The original size on a larger screen can match the full area here.
+    if full { return }
+    if size == m.fitted || size == m.original || m.assigned == .Some(size) {
+        m.normal = .None
+        return
+    }
+    m.normal = .Some(size)
+}
+
+fn WindowMemory.observe(mut m: WindowMemory, mut app: ui.app.Runner<u8, Msg>, info: ui.WindowInfo) needs { ui.WindowHost, std.sys.Clock } {
+    if !(info.w >= 320.0 && info.w <= 4096.0 && info.h >= 300.0 && info.h <= 3072.0) { return }
+    let size = WindowSize { width: (info.w + 0.5).to_u32(), height: (info.h + 0.5).to_u32() }
+    if size == m.previous && m.settle_until != 0 { return }
+    let .Some(ix) = app.find_slot(1) else { return }
+    let .Some(slot) = app.take_slot(ix) else { return }
+    defer app.restore_slot(ix, move slot)
+    let area = match slot.sh.window_display() {
+        .Some(display) => display.visible_rect()
+        .None => ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    m.record(size, area, std.sys.Clock.now() / 1000000)
+}
+
+fn WindowMemory.store(m: WindowMemory, home: str) -> bool needs { std.sys.Fs } {
+    let .Some(size) = m.normal else { return true }
+    if size == m.original { return true }
+    if home.is_empty() || !size.usable() { return false }
+    let raw = std.json.encode(size)
+    (try std.sys.Fs.write_atomic("${home}window.json", std.bytes.of_str(raw))) is .Ok
+}
+
+fn fit_launch(mut app: ui.app.Runner<u8, Msg>, original: WindowSize) -> WindowMemory needs { ui.WindowHost } {
+    let memory = WindowMemory { original, fitted: original, previous: original }
+    let .Some(ix) = app.find_slot(1) else { return memory }
+    let .Some(slot) = app.take_slot(ix) else { return memory }
+    defer app.restore_slot(ix, move slot)
+    // A Wayland compositor controls placement and can report a scaled
+    // output before it assigns the surface. X11 exposes PanelOrigin.
+    if !std.os.macos() && !std.os.windows() && !slot.sh.has_cap(ui.CAP_PANEL_ORIGIN) { return memory }
+    let .Some(display) = slot.sh.window_display() else { return memory }
+    let area = display.visible_rect()
+    let size = original.fit(area)
+    if size == original { return memory }
+    slot.sh.set_logical_size(size.width, size.height)
+    if std.os.macos() {
+        // AppKit keeps the old upper left on resize. A formerly large
+        // window could otherwise have its title bar off the screen.
+        let _ = slot.sh.set_panel_origin(area.x + (area.w - size.width.to_f32()) / 2.0,
+            area.y + (area.h - size.height.to_f32()) / 2.0)
+    }
+    // Programmatic resizes can suppress the initial native Resize event.
+    slot.session.scene.slab.v.vw = size.width.to_f32()
+    slot.session.scene.slab.v.vh = size.height.to_f32()
+    slot.session.invalidate()
+    memory.fitted = size
+    memory.previous = size
+    memory
+}

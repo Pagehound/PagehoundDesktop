@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Exercise real X11 configure events and relaunches with one isolated profile.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export app="$(realpath "${1:-./pagehound_desktop}")"
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_RUNTIME_DIR="$dir/run"
+export SDL_AUDIODRIVER=dummy PAGEHOUND_NO_MPRIS=1
+unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY
+mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/Pagehound/Desktop"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/no-session" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$dir/no-system"
+file="$XDG_DATA_HOME/Pagehound/Desktop/window.json"
+launch() {
+    timeout 35 xvfb-run -a -s "-screen 0 ${1}x24" bash -seu -- "$2" "${3:-}" <<'RUN'
+"$app" &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+win=$(xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
+xdotool windowfocus "$win"
+expect_size() {
+    for attempt in {1..50}; do
+        actual=$(xdotool getwindowgeometry "$win" | awk '/Geometry:/ {print $2}')
+        if [[ "$actual" == "$1" ]]; then sleep 0.35; return; fi
+        sleep 0.1
+    done
+    echo "Expected $1, got $actual" >&2
+    exit 1
+}
+expect_size "$1"
+# Give the first frame time to settle under software rendering.
+sleep 1
+if [[ -n "$2" ]]; then
+    xdotool windowsize "$win" "${2%x*}" "${2#*x}"
+    expect_size "$2"
+fi
+xdotool key ctrl+q
+wait "$pid"
+trap - EXIT
+RUN
+}
+launch 1440x900 1080x660 934x602
+python3 - "$file" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    assert json.load(stream) == {"width": 934, "height": 602}
+PY
+launch 800x540 784x492
+launch 1440x580 934x532
+launch 1440x900 934x602 1440x900
+launch 1440x900 934x602 320x390
+launch 1440x900 320x390
+printf '{"width":4200,"height":' > "$file"
+launch 1440x900 1080x660
+echo 'Window resize, relaunch, smaller display, full-screen bounds and corrupt preferences passed.'

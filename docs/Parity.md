@@ -123,6 +123,10 @@ The [native controls](../icons.blood) use Pagehound Mobile’s icons for Read, L
 
 The [library tests](../browse_tests.blood) exercise the catalog rules without a network connection. In a separate local check, a disposable Pagehound server supplied 13 full-catalog pages of invented data. Blood decoded 616 editions into 615 works and five collections, preserved the 64-bit generation, sorted the Salt Coast series and found a narrator across both formats. That earlier test used saved responses. The HTTPS test below exercises the live client.
 
+## Window size
+
+[Desktop](../window_size.blood) remembers normal window dimensions on clean exit. Moving to a smaller display can shrink the opening window without replacing the saved size. Placement stays with the OS. The host exposes dimensions only, so near-full-screen windows are treated as maximized. Wayland handles initial fitting itself. [X11 checks](../tools/test-window) passed locally on Linux x64. Other window systems still need verification.
+
 ## Theme and Style
 
 The palette opens **Theme** and the half-filled circle opens **Style**. Both are also under **Settings → Appearance**. The [sample preferences](../fixtures/appearance.json) use the server’s IDs. An empty theme ID follows the server default. For the dark theme, `night: "same"` follows the light selection even when it changes, while `night: ""` independently follows the server default. The [appearance tests](../appearance_tests.blood) cover preview, playback and cancellation.
@@ -234,7 +238,7 @@ The [two-client test](../client_tests.blood) signs in twice to one disposable ac
 
 The [range tests](../range_tests.blood) run against a separate [loopback fixture](../tools/range-fixture) with synthetic credentials. The player requests 256 KiB at a time and verifies the byte span, total length, entity tag and body size. A dropped connection gets one retry after a second. Pause cancels the retry. A rejected recording offers a library refresh. The server suite also expires a test access token after playback starts, checks that renewal keeps the same decoder and seeks across an MP3 track boundary in both directions. Linux runs both suites.
 
-[Standalone HTTPS tests](../tools/test-network) sign in, load the catalog, play an M4B and an MP3, seek in both directions, advance automatically and renew an expired token without losing the decoder. The fixture checks the saved times after both seeks and on pause for download and streaming-only accounts. Linux passed this sequence and the [standalone range checks](../range_tests.blood). The [native jobs](../.github/workflows/desktop.yml) run the same checks on Windows x64 and Apple silicon. Results there are pending.
+[Standalone HTTPS tests](../tools/test-network) sign in, load the catalog, play an M4B and an MP3, seek in both directions, advance automatically and renew an expired token without losing the decoder. The fixture checks the saved times after both seeks and on pause for download and streaming-only accounts. Linux passed this sequence and the [standalone range checks](../range_tests.blood). The [native jobs](https://github.com/Pagehound/PagehoundDesktop/actions/runs/52939285900) passed on Windows x64 and Apple silicon, including recovery after dropped and truncated ranges. These tests use synthetic recordings and a silent audio device.
 
 The [tempo test](../tools/test-audio-tempo) captures decoded MP3 and M4B audio on Linux with SDL’s disk driver. It compares the signal with timed reference tones at all eight speeds from 0.75× to 3×. It also checks the playback clock, three uninterrupted minutes of source audio at 3× and seeks two hours into both formats. For MP3, variable bitrate MP3 and M4B, it verifies the sound after resuming two seconds beyond a deliberately short duration estimate.
 

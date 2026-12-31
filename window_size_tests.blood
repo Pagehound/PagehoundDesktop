@@ -1,0 +1,87 @@
+namespace pagehound_desktop
+
+test "window restoration only accepts complete normal logical dimensions" {
+    for raw in ["", "{", "{}", "{\"width\":640}", "{\"height\":380}",
+        "{\"width\":-1,\"height\":460}", "{\"width\":9000,\"height\":720}",
+        "{\"width\":320,\"height\":299}", "{\"width\":319,\"height\":720}"] {
+        assert decode_window(raw) == default_window()
+    }
+    let narrow = WindowSize { width: 320, height: 390 }
+    assert decode_window(std.json.encode(narrow)) == narrow
+    let wide = WindowSize { width: 1950, height: 1090 }
+    assert decode_window(std.json.encode(wide)) == wide
+    assert wide.fit(ui.Rect.new(-2200.0, 80.0, 2200.0, 1200.0)) == wide
+    assert wide.fit(ui.Rect.new(0.0, 0.0, 0.0, 0.0)) == wide
+}
+
+test "a smaller display and maximizing do not overwrite the last resized window" {
+    let area = ui.Rect.new(0.0, 0.0, 900.0, 640.0)
+    let original = default_window()
+    let smaller = original.fit(area)
+    assert smaller.width == 884 && smaller.height == 592
+    let m = WindowMemory { original, fitted: smaller, previous: smaller }
+    m.record(smaller, area, 100)
+    assert m.normal.is_none()
+    let resized = WindowSize { width: 630, height: 418 }
+    m.record(resized, area, 500)
+    for size in [WindowSize { width: 0, height: 0 }, WindowSize { width: 304, height: 45 },
+        WindowSize { width: 900, height: 640 }, WindowSize { width: 890, height: 604 }] {
+        m.record(size, area, 500)
+        assert m.normal == .Some(resized)
+    }
+    let narrow = WindowSize { width: 450, height: 620 }
+    m.record(narrow, area, 500)
+    assert m.normal == .Some(narrow)
+}
+
+test "a one-axis fit survives stale resize events and a maximize restore cycle" {
+    let area = ui.Rect.new(0.0, 0.0, 900.0, 1100.0)
+    let original = default_window()
+    let fitted = original.fit(area)
+    assert fitted.width == 884 && fitted.height == original.height
+    let m = WindowMemory { original, fitted, previous: fitted, settle_until: 250 }
+    let configured = WindowSize { width: 700, height: 650 }
+    let full = WindowSize { width: 900, height: 1100 }
+    m.record(configured, area, 120)
+    assert m.normal.is_none()
+    for size in [original, fitted, full, fitted, full, configured] {
+        m.record(size, area, 800)
+        assert m.normal.is_none()
+    }
+    let normal = WindowSize { width: 780, height: 612 }
+    m.record(normal, area, 900)
+    m.record(full, area, 1000)
+    assert m.normal == .Some(normal)
+    m.record(fitted, area, 1200)
+    assert m.normal.is_none()
+}
+
+test "initial placement starts at the first observation even after a slow launch" {
+    let original = default_window()
+    let area = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let full = WindowSize { width: 1440, height: 900 }
+    let normal = WindowSize { width: 920, height: 530 }
+    let tile = WindowSize { width: 720, height: 900 }
+    for first in [original, full, tile] {
+        let m = WindowMemory { original, fitted: original, previous: original }
+        m.record(first, area, 900)
+        assert m.normal.is_none() && m.settle_until == 1150
+        if first == tile { assert m.assigned == .Some(tile) }
+        else { assert m.assigned.is_none() }
+        m.record(normal, area, 1200)
+        m.record(full, area, 1800)
+        assert m.normal == .Some(normal)
+    }
+}
+
+test "maximizing to an old monitor's saved dimensions preserves a manual resize" {
+    let original = WindowSize { width: 1280, height: 720 }
+    let area = ui.Rect.new(0.0, 0.0, 1280.0, 720.0)
+    let fitted = original.fit(area)
+    let m = WindowMemory { original, fitted, previous: fitted }
+    m.record(fitted, area, 50)
+    let normal = WindowSize { width: 920, height: 530 }
+    m.record(normal, area, 1200)
+    m.record(original, area, 1800)
+    assert m.normal == .Some(normal)
+}

@@ -3,6 +3,7 @@ set -euo pipefail
 image=$(realpath "$1")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+window_test="$PWD/tools/test-window"
 media_test="$PWD/tools/test-media-keys"
 folder="$PWD/fixtures/audio"
 cd "$tmp"
@@ -20,6 +21,7 @@ export XDG_DATA_HOME="$tmp/data" SDL_AUDIODRIVER=dummy APPIMAGE_EXTRACT_AND_RUN=
 unset WAYLAND_DISPLAY
 timeout 30 "$app/usr/bin/Pagehound" --check-audio "$folder"
 test ! -e "$app/fixtures"
+"$window_test" "$app/usr/bin/Pagehound"
 "$media_test" "$app/usr/bin/Pagehound" --routes
 timeout 90 xvfb-run -a bash -ec '
     "$1" &
