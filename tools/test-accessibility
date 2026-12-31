@@ -2,8 +2,14 @@
 # Linux integration test. No service activation, saved profiles or desktop settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+sandbox=()
+mode=atspi
+if [[ ${1:-} == --orca ]]; then
+    mode=orca
+    shift
+fi
 app=$(realpath "${1:-./pagehound_desktop}")
-dir=$(mktemp -d)
+dir=$(mktemp -d /tmp/pagehound-access.XXXXXXXX)
 trap 'rm -rf -- "$dir"' EXIT
 export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_RUNTIME_DIR="$dir/run"
 export SDL_AUDIODRIVER=dummy PAGEHOUND_NO_MPRIS=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$dir/no-system"
@@ -20,9 +26,26 @@ cat > "$dir/private.conf" <<'EOF'
 EOF
 export XDG_CACHE_HOME="$dir/cache" GSETTINGS_BACKEND=memory GIO_MODULE_DIR="$dir/nogio"
 unset NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
-timeout 60 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a /usr/bin/python3 - "$app" <<'PY'
+if [[ $mode == orca ]]; then
+    # Orca checks for other readers by process name. It must see only this
+    # PID namespace, display, runtime sockets, and silent output device.
+    sandbox=(bwrap --unshare-pid --unshare-net --die-with-parent --ro-bind / / --proc /proc
+             --dev /dev --tmpfs /tmp --tmpfs /run/user --bind "$dir" "$dir")
+    export LC_ALL=C.UTF-8 PULSE_SERVER="unix:$dir/no-pulse" ALSA_CONFIG_PATH="$dir/alsa.conf"
+    export SPEECHD_ADDRESS="unix_socket:$dir/voice.sock"
+    printf 'pcm.!default { type null }\n' > "$ALSA_CONFIG_PATH"
+    mkdir "$XDG_CONFIG_HOME/speech-dispatcher"
+    cat > "$XDG_CONFIG_HOME/speech-dispatcher/speechd.conf" <<'EOF'
+AddModule "dummy" "sd_dummy" ""
+AudioOutputMethod "alsa"
+DefaultModule dummy
+DisableAutoSpawn
+EOF
+fi
+"${sandbox[@]}" timeout 70 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a /usr/bin/python3 - "$app" "$mode" <<'PY'
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -42,7 +65,10 @@ book = dict(source=source, rating=0, frame=0, paragraph=0, recent=0, added=1, st
 session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 launcher = subprocess.Popen(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately",
                              "--a11y=1", "--screen-reader=1"])
-program = None
+program = reader = dispatcher = None
+orca = sys.argv[2] == 'orca'
+scratch = Path(os.environ['HOME']).parent
+debug = scratch / 'speech.log'
 events = []
 
 def wait_for(description, predicate):
@@ -103,6 +129,40 @@ def observe(event):
         except GLib.Error:
             pass  # The emitting control has already been removed.
 
+def delivered():
+    # Speech Dispatcher 0.12 records a command, then its payload. Include
+    # both text and key echo, excluding setup commands and SSML markers.
+    path = scratch / 'speech-dispatcher.log'
+    if not path.exists():
+        return []
+    commands = re.findall(r'Command sent to output module: \|([^\n]*)', path.read_text(errors='replace'))
+    return [re.sub(r'<[^>]*>', '', text[:-5]).removesuffix('.')
+            for cmd, text in zip(commands, commands[1:])
+            if cmd in ('SPEAK', 'KEY', 'CHAR') and text.endswith('| (0)')]
+
+expected = []
+
+def announced(words):
+    if orca:
+        expected.append(words)
+        def received():
+            queue = iter(delivered())
+            return all(word in queue for word in expected)
+        wait_for(words, received)
+
+def check_speech(phrases):
+    returned = expected[-1]
+    seen = [phrase for phrase in phrases if phrase in expected[:-1]]
+    assert seen == expected[:-1], seen
+    last = max(i for i, phrase in enumerate(phrases) if phrase == expected[-2])
+    assert phrases[last+1:].count(returned) == 1
+    start = phrases.index('Password password text')
+    stop = phrases.index('Privacy policy push button')
+    assert marker not in ''.join(phrases)
+    assert all(word == 'tab' for word in phrases[start+1:stop]), 'Unexpected password echo'
+    search = phrases.index('Search library entry')
+    assert phrases[search+1:search+6] == list('light'), 'Missing ordinary key echo'
+
 try:
     wait_for('private bus', lambda: status() is True)
     import pyatspi
@@ -110,36 +170,51 @@ try:
     focused = 'object:state-changed:focused'
     checked = 'object:state-changed:checked'
     pyatspi.Registry.registerEventListener(observe, focused, checked)
-    # Hold only this fixture's status service past the 1.2 s query timeout.
-    # The registry is already up. Resuming the service sends no change event.
-    launcher.send_signal(signal.SIGSTOP)
+    if orca:
+        socket = scratch / 'voice.sock'
+        dispatcher = subprocess.Popen(['speech-dispatcher', '-s', '-l', '5', '-C', str(scratch / 'config/speech-dispatcher'),
+                                       '-L', str(scratch), '-S', str(socket), '-P', str(scratch / 'voice.pid'), '-t', '0'],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait_for('private speech socket', socket.is_socket)
+        reader = subprocess.Popen(['orca', '--debug-file', str(debug), '--disable', 'braille'])
+        announced('Screen reader on')
+    else:
+        # Hold only this fixture's status service past the 1.2 s query timeout.
+        # The registry is already up. Resuming the service sends no change event.
+        launcher.send_signal(signal.SIGSTOP)
     program = subprocess.Popen([sys.argv[1]])
     wid = subprocess.check_output(['xdotool', 'search', '--sync', '--onlyvisible', '--name',
                                    '^Pagehound$'], text=True).splitlines()[0]
     key('Tab')
-    time.sleep(1.8)
-    assert application() is None
-    launcher.send_signal(signal.SIGCONT)
+    if not orca:
+        time.sleep(1.8)
+        assert application() is None
+        launcher.send_signal(signal.SIGCONT)
     app = wait_for('registration', application)
     fields = [(x.name, x.getRole()) for x in walk(app) if x.name in ('Server address', 'Username', 'Password')]
     assert fields == [('Server address', pyatspi.ROLE_ENTRY), ('Username', pyatspi.ROLE_ENTRY),
                       ('Password', pyatspi.ROLE_PASSWORD_TEXT)], fields
+    if orca:
+        wait_for('first focus', lambda: 'On this device push button' in delivered())
     clicked('Server address')
     for name in ('Server address', 'Username', 'Password'):
         wait_for(name, lambda: (focused, name) in events and find(name).getState().contains(pyatspi.STATE_FOCUSED))
+        announced(name + (' password text' if name == 'Password' else ' entry'))
         if name != 'Password':
             key('Tab')
     marker = 'fixture987654'
-    subprocess.run(['xdotool', 'type', marker], check=True)
+    subprocess.run(['xdotool', 'type', '--delay', '60', marker], check=True)
     key('Tab')
     wait_for('leave password', lambda: not find('Password').getState().contains(pyatspi.STATE_FOCUSED))
+    announced('Privacy policy push button')
     for x in walk(app):
         assert marker not in str([x.name, x.description, x.getAttributes()])
     assert marker not in str(events)
     clicked('On this device')
     clicked('Search library')
     wait_for('library search focus', lambda: (focused, 'Search library') in events)
-    subprocess.run(['xdotool', 'type', 'light'], check=True)
+    announced('Search library entry')
+    subprocess.run(['xdotool', 'type', '--delay', '90', 'light'], check=True)
     wait_for('populated search', lambda: find('Clear'))
     entries = [x for x in walk(app) if x.getRole() == pyatspi.ROLE_ENTRY]
     assert len(entries) == 1 and entries[0].name == 'Search library'
@@ -151,12 +226,27 @@ try:
     def light():
         return next((x for x in walk(app) if x.getRole() == pyatspi.ROLE_RADIO_BUTTON and x.name.startswith('Light,')), None)
     choice = wait_for('Light', light)
+    announced('Style dialog')
+    announced('System, Follow this device')
+    announced('selected radio button')
     assert not choice.getState().contains(pyatspi.STATE_CHECKED)
     key('Right')
     wait_for('selection', lambda: (checked, choice.name) in events and (focused, choice.name) in events and
              choice.getState().contains(pyatspi.STATE_CHECKED))
+    announced('Light, Always use the light style')
+    announced('selected radio button')
     key('Escape')
     wait_for('return to library', lambda: find('Add books'))
+    if orca:
+        announced('Style push button')
+        assert reader.poll() is None and dispatcher.poll() is None
+        reader.terminate()
+        reader.wait(timeout=5)
+        check_speech(delivered())
+        # Also catch any echo which Orca queued and then interrupted.
+        check_speech([line.split("SPEECH OUTPUT: '", 1)[1].split("' {", 1)[0].removesuffix('.')
+                      for line in debug.read_text(errors='replace').splitlines() if "SPEECH OUTPUT: '" in line])
+        print('Orca announced fields, search, dialog, style selection and return without password echo')
     status(False)
     wait_for('unregister', lambda: application() is None)
     status(True)
@@ -167,7 +257,7 @@ try:
     print('AT-SPI registration, field roles, library search, focus, coordinates, dialog, selection and reconnect passed')
 finally:
     launcher.send_signal(signal.SIGCONT)
-    for child in (program, launcher):
+    for child in (program, reader, dispatcher, launcher):
         if child and child.poll() is None:
             child.terminate()
             child.wait(timeout=4)

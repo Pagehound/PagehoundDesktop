@@ -21,7 +21,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 With screen reading enabled, [the Linux adapter](../accessibility.c) publishes the visible controls, labels, roles, positions and states to the desktop accessibility bus. [The native test](../tools/test-accessibility) checks keyboard focus, password roles, selection and switching the service off and on without restarting Pagehound. [Form tests](../screen_reader_tests.blood) cover the sign-in, invitation and user-management password fields.
 
-The adapter omits field and slider values. It supports inspection and focus events. Remote actions and caret navigation are unsupported. Spoken output still needs testing with Orca, VoiceOver and Narrator.
+The adapter omits field and slider values. It supports inspection and focus events. Remote actions and caret navigation are unsupported. On Linux x64, Orca 46.1 announced the focused sign-in fields and their roles without reading the test password. VoiceOver and Narrator still need verification.
 
 ## Server administration
 
@@ -218,7 +218,7 @@ The [disposable HTTPS check](../tools/test-server) opens a 25 MiB book with a da
 
 In [Listen](../listen_focus_tests.blood), wide windows scroll the chapter list independently of the player. Narrow windows use one column. Tab reaches controls and chapters below the visible area. Arrow keys on a chapter move focus without seeking. Enter or Space jumps to that chapter. On the waveform, Left and Right seek one second. Tab stays inside the speed picker until you choose a speed or press Escape.
 
-[Screen reader tests](../screen_reader_tests.blood) check that each field has one accessible name, including populated library search and server settings. Uploads, metadata, bookmarks and collection edits keep their visible labels without announcing them twice. Delete questions and editing hints stay in the accessibility tree. Find announces the current scope, including when the query is filled in. A large book with an unavailable saved location needs an open section before the Find shortcut can focus a field. The [private Linux test](../tools/test-accessibility) checks the published search entry and keyboard focus after typing. It does not check spoken output.
+[Screen reader tests](../screen_reader_tests.blood) check that each field has one accessible name, including populated library search and server settings. Uploads, metadata, bookmarks and collection edits keep their visible labels without announcing them twice. Delete questions and editing hints stay in the accessibility tree. Find announces the current scope, including when the query is filled in. A large book with an unavailable saved location needs an open section before the Find shortcut can focus a field. The [private Linux test](../tools/test-accessibility) checks the published search entry and keyboard focus after typing. Its optional `--orca` mode checks Orca’s speech log and Speech Dispatcher’s output for the search field, Style dialog, selected options and return to the Style button. The test uses silent output and does not assess pronunciation.
 
 [Keyboard navigation](../keyboard_tests.blood) scrolls to the focused filter, chapter, passage or text setting. Arrow keys move between choices. Enter or Space applies the focused filter, reading mode or playback speed. Ctrl+F or ⌘F opens Find in an EPUB, including when the controls are hidden. Pressing it again keeps the query and results page. Read Along keeps playing while Find is open. Selecting a passage takes you to that text.
 
