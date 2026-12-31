@@ -277,6 +277,9 @@ end:
 #else
 #include <curl/curl.h>
 #include <pthread.h>
+#ifdef PH_TEST_CA_FILE
+#include <unistd.h>
+#endif
 
 // Cancelled workers can outlive their UI handles. Initialize once before
 // starting any of them, and keep libcurl alive until process exit.
@@ -366,6 +369,11 @@ static int fetch(Transfer *r) {
         headers = next;
     }
 #define SET(k,v) do { if (curl_easy_setopt(c, CURLOPT_##k, v) != CURLE_OK) goto end; } while (0)
+#ifdef PH_TEST_CA_FILE
+    // Only the transport test compiler defines this fixed path. Verify the
+    // peer and hostname as usual, with system trust before and after the test.
+    if (access(PH_TEST_CA_FILE, F_OK) == 0) SET(CAINFO, PH_TEST_CA_FILE);
+#endif
     if (*r->range) {
         char h[96];
         snprintf(h, sizeof h, "If-Range: %s", r->tag);

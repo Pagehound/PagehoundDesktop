@@ -104,7 +104,7 @@ Only a pushed version tag publishes a release. Match the version in [package.blo
 
 The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. Include `-lwinhttp` when linking manually with LLVM-MinGW. The server integration test runs on Linux. The window and playback checks below also include earlier builds.
 
-The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tests on disposable GitHub-hosted Apple silicon and Windows x64 machines. Each job generates its own one-day certificate for localhost and checks rejection before installing it. The [test helper](../tools/hosted_https.py) adds it to the system trust store for the job. The client must accept localhost and reject the numeric address. The job removes the certificate by identity, checks rejection again and runs cleanup on failure. The keys stay on that runner. The jobs use a silent output and synthetic accounts.
+The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tests on disposable GitHub-hosted Apple silicon and Windows x64 machines. Each job generates its own one-day certificate for localhost and checks rejection before installing it. The [macOS test compiler](../tools/transport-clang) supplies a temporary certificate file to libcurl for this job only. It leaves the system keychain untouched. On Windows, the [test helper](../tools/hosted_https.py) adds the certificate to the disposable runner’s trust store and removes it by fingerprint. The client must accept localhost and reject the numeric address. Both jobs check rejection again after removal and run cleanup on failure. The keys stay on that runner. The jobs use a silent output and synthetic accounts.
 
 | Platform | x86-64 | ARM64 |
 | --- | --- | --- |

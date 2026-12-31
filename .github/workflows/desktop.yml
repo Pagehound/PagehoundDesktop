@@ -175,17 +175,21 @@ jobs:
           tar -xf .blood/network-macos/sdk.tar
           tools/release/blood
       - if: runner.os == 'macOS'
-        run: BLOOD_CC="$PWD/tools/macos-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
+        timeout-minutes: 12
+        run: BLOOD_CC="$PWD/tools/transport-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: runner.os == 'Windows'
         with:
           name: audio-x64
           path: .blood/release/windows-x64
       - if: runner.os == 'Windows'
+        timeout-minutes: 12
         run: ./tools/release/windows-x64.ps1 -NetworkTest
       - if: always() && runner.os == 'macOS'
+        timeout-minutes: 1
         run: python3 tools/hosted_https.py
       - if: always() && runner.os == 'Windows'
+        timeout-minutes: 1
         run: python tools/hosted_https.py
 
   verify:

@@ -303,11 +303,12 @@ class Server(BaseHTTPRequestHandler):
 
 
 def run_probe(command, env, expectation):
+    print(f"Testing TLS trust ({expectation})", flush=True)
     before = hits["/probe", None]
     handshakes.clear()
     output = subprocess.check_output([*command[:-1], "--json", "test", "-k", "disposable HTTPS trust probe",
                                       "--timeout", "30"],
-                                     env=dict(env, PAGEHOUND_NETWORK_TRUST=expectation))
+                                     env=dict(env, PAGEHOUND_NETWORK_TRUST=expectation), timeout=180)
     report = json.loads(output)
     assert report["executed"] == report["passed"] == 1 and not report["cached"], report
     assert handshakes, "No TLS ClientHello reached the fixture"
@@ -373,7 +374,8 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
                 hosted_https.install(cert)
             run_probe(command, env, "yes")
             run_probe(command, env, "mismatch")
-            subprocess.run(tests, env=env, check=True)
+            print("Running native HTTPS transfers", flush=True)
+            subprocess.run(tests, env=env, check=True, timeout=420)
         finally:
             done.set()
             if hosted:

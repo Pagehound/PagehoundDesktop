@@ -23,38 +23,20 @@ def install(leaf):
     staging = folder / "new.pem"
     shutil.copyfile(leaf, staging)
     staging.replace(cert)
-    if sys.platform == "darwin":
-        subprocess.run(["sudo", "-n", "/usr/bin/security", "add-trusted-cert", "-d", "-r", "trustRoot",
-                        "-p", "ssl", "-s", "localhost", "-k", "/Library/Keychains/System.keychain", cert], check=True)
+    if sys.platform == "win32":
+        print("Installing the Windows loopback certificate", flush=True)
+        subprocess.run(["certutil.exe", "-addstore", "Root", cert], check=True, timeout=30)
     else:
-        subprocess.run(["certutil.exe", "-addstore", "Root", cert], check=True)
-    (folder / "installed").touch()
+        print("Staged the macOS test certificate for libcurl", flush=True)
 
 
 def cleanup():
     folder = checked_folder()
     cert = folder / "cert.pem"
-    marker = folder / "installed"
     if cert.exists():
-        der = ssl.PEM_cert_to_DER_cert(cert.read_text("ascii"))
-        if sys.platform == "darwin":
-            security = ["sudo", "-n", "/usr/bin/security"]
-            store = "/Library/Keychains/System.keychain"
-            digest = hashlib.sha256(der).hexdigest().upper()
-
-            def present():
-                listing = subprocess.check_output(security + ["find-certificate", "-a", "-Z", store])
-                return digest.encode() in listing.upper()
-
-            # A failed installation may leave a certificate without a trust
-            # setting. Remember removal if the keychain delete needs a retry.
-            subprocess.run(security + ["remove-trusted-cert", "-d", cert], check=marker.exists())
-            marker.unlink(missing_ok=True)
-            if present():
-                subprocess.run(security + ["delete-certificate", "-Z", digest, store], check=True)
-            if present():
-                raise RuntimeError("Temporary localhost certificate still installed")
-        else:
+        print("Removing the loopback certificate", flush=True)
+        if sys.platform == "win32":
+            der = ssl.PEM_cert_to_DER_cert(cert.read_text("ascii"))
             # Match the exact Windows certificate store identifier.
             thumb = hashlib.sha1(der, usedforsecurity=False).hexdigest()
             subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
@@ -62,10 +44,9 @@ def cleanup():
                             f"$leaf='Cert:\\LocalMachine\\Root\\{thumb}'; "
                             "if (Test-Path -LiteralPath $leaf) { Remove-Item -LiteralPath $leaf }; "
                             "if (Test-Path -LiteralPath $leaf) { throw 'Temporary certificate still installed' }"],
-                           check=True)
+                           check=True, timeout=30)
         cert.unlink()
     if folder.exists():
-        marker.unlink(missing_ok=True)
         (folder / "new.pem").unlink(missing_ok=True)
         folder.rmdir()
 

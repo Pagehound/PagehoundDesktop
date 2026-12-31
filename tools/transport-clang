@@ -1,0 +1,11 @@
+#!/bin/sh
+# Only the macOS loopback job uses this compiler. Never change the keychain.
+set -eu
+test "${GITHUB_ACTIONS:-}" = true
+test "${GITHUB_JOB:-}" = transport
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "${RUNNER_OS:-}" = macOS
+test "${RUNNER_ARCH:-}" = ARM64
+cc="$(dirname "$0")/macos-clang"
+if [ "${1:-}" = "-v" ]; then exec "$cc" "$@"; fi
+exec "$cc" "-DPH_TEST_CA_FILE=\"${RUNNER_TEMP:?}/pagehound-localhost/cert.pem\"" "$@"
