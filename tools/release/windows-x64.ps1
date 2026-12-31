@@ -33,6 +33,9 @@ blood pkg fetch
 git diff --exit-code HEAD -- package.lock
 blood --frozen check
 if ($NetworkTest) {
+    python -c "import sys; sys.path.insert(0, 'tools'); import hosted_https; hosted_https.checked_folder()"
+    & $env:BLOOD_CC -std=c11 tools/test-transport.c -o "$build\test-transport.exe" -lruntimeobject -luuid -luser32
+    & "$build\test-transport.exe"
     $env:Path = "$app;$sdl\lib\x64;$env:Path"
     python tools/test-network --hosted
     exit $LASTEXITCODE

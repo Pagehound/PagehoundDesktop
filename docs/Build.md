@@ -102,7 +102,9 @@ Only a pushed version tag publishes a release. Match the version in [package.blo
 
 ## Platform checks
 
-The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. Include `-lwinhttp` when linking manually with LLVM-MinGW. The server integration test runs on Linux. The window and playback checks below also include earlier builds.
+The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. Include `-lwinhttp` for networking and `-lruntimeobject` for media commands when linking manually with LLVM-MinGW. The server integration test runs on Linux. The window and playback checks below also include earlier builds.
+
+[Media control tests](../tools/test-transport.c) exercise stale commands and unavailable services on Linux. The Apple silicon and Windows x64 jobs register controls with the system and check playback state, chapter availability and release. They simulate commands. Physical media keys and headset buttons still need device tests.
 
 The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tests on disposable GitHub-hosted Apple silicon and Windows x64 machines. Each job generates its own one-day certificate for localhost and checks rejection before installing it. The [macOS test compiler](../tools/transport-clang) supplies a temporary certificate file to libcurl for this job only. It leaves the system keychain untouched. On Windows, the [test helper](../tools/hosted_https.py) adds the certificate to the disposable runner’s trust store and removes it by fingerprint. The client must accept localhost and reject the numeric address. Both jobs check rejection again after removal and run cleanup on failure. The keys stay on that runner. The jobs use a silent output and synthetic accounts.
 

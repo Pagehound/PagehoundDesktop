@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <stdint.h>
 
-#if defined(__linux__)
+#if defined(__APPLE__) || defined(_WIN32) || defined(PH_TEST_TRANSPORT)
+#include "native_transport.h"
+#elif defined(__linux__)
 #include <dlfcn.h>
 #include <gio/gio.h>
 #include <pthread.h>

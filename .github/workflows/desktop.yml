@@ -68,6 +68,11 @@ jobs:
       - name: Verify Blood and fetch locked packages
         if: runner.os != 'Windows'
         run: tools/release/blood
+      - name: Test media button delivery and service failure
+        if: startsWith(matrix.package, 'Linux-')
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pthread tools/test-transport.c -o "$RUNNER_TEMP/check-controls"
+          "$RUNNER_TEMP/check-controls"
       - name: Build and exercise the AppImage
         if: startsWith(matrix.package, 'Linux-')
         run: tools/release/linux
@@ -174,6 +179,12 @@ jobs:
         run: |
           tar -xf .blood/network-macos/sdk.tar
           tools/release/blood
+      - name: Test Now Playing registration and cleanup
+        if: runner.os == 'macOS'
+        run: |
+          clang -std=c11 -fblocks tools/test-transport.c -o "$RUNNER_TEMP/check-controls" \
+            -framework AppKit -framework MediaPlayer -framework CoreFoundation -lobjc
+          "$RUNNER_TEMP/check-controls"
       - if: runner.os == 'macOS'
         timeout-minutes: 12
         run: BLOOD_CC="$PWD/tools/transport-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
