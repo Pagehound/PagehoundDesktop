@@ -28,6 +28,8 @@ test "disposable Pagehound library filters" {
         assert !s.net.allows_scope("id:unavailable") && !s.net.allows_scope("private")
         let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
         if std.sys.Env.var("PAGEHOUND_TEST_REJECT").is_some() { return }
+        let .Some(clients) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { assert false; return }
+        s.login.home = "$clients/branches/"
         let n = std.num.parse_u64(port)?
         assert n >= 1024 && n <= 65535
         defer HTTPS.drop(s.net.request)

@@ -133,7 +133,7 @@ The [library tests](../browse_tests.blood) exercise the catalog rules without a 
 
 ## Window size
 
-[Desktop](../window_size.blood) remembers normal window dimensions on clean exit. Moving to a smaller display can shrink the opening window without replacing the saved size. Placement stays with the OS. The host exposes dimensions only, so near-full-screen windows are treated as maximized. Wayland handles initial fitting itself. [X11 checks](../tools/test-window) passed locally on Linux x64. Other window systems still need verification.
+[Desktop](../window_size.blood) remembers normal window dimensions on clean exit. Moving to a smaller display can shrink the opening window without replacing the saved size. Placement stays with the OS. The host exposes dimensions only, so near-full-screen windows are treated as maximized. Wayland handles initial fitting itself. [X11 checks](../tools/test-window) passed locally on Linux x64 and in [both AppImage jobs](https://github.com/Pagehound/PagehoundDesktop/actions/runs/52958122549). The [Windows installer test](../tools/release/test-windows.ps1) changes the client size, closes normally, checks the saved dimensions and measures the next launch. The [DMG test](../tools/release/test-window.m) compares window bounds at two preset sizes. It cannot verify saving a user resize on macOS. Wayland still needs verification.
 
 ## Theme and Style
 

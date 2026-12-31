@@ -85,6 +85,7 @@ test "publisher hints honor section precedence and local stylesheet limits" {
 test "changing type from Text preserves the within-paragraph anchor and sends no progress" {
     provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
         let s = reader_sample(8, 3)
+        offline_input(mut s)
         s.books[0].text[3] = std.text.repeat("The station is dark. ", 300)
         let scene = ui.Scene.new<Msg>(1150.0, 640.0)
         layout_text(mut s, mut scene)

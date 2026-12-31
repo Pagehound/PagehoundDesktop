@@ -183,7 +183,7 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         signed_in_audio(origin, "files", home)
         signed_in_audio(origin, "playback", home)
         check_error_cases(origin)
-        check_turn_denials(origin)?
+        check_turn_denials(origin, home)?
         early_cover(origin)
         slow_metadata(origin)
         slow_previews(origin)

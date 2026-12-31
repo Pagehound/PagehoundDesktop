@@ -14,7 +14,7 @@ cleanup() {
     rm -rf -- "$dir"
 }
 trap cleanup EXIT
-mkdir "$dir/shared" "$dir/pick"
+mkdir "$dir/shared" "$dir/pick" "$dir/reader" "$dir/reader/peer" "$dir/reader/other" "$dir/reader/third"
 cp fixtures/mail.epub "$dir/pick/Night Mail.epub"
 ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 46 -b:a 128k \
     -metadata title="Night Mail" -metadata artist="Ellis North" "$dir/shared/mail.mp3"
@@ -58,7 +58,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 serve
 export XDG_DATA_HOME="$dir/storage"
-export PAGEHOUND_UPLOAD_PORT="$port" PAGEHOUND_UPLOAD_DIR="$dir/pick"
+export PAGEHOUND_UPLOAD_PORT="$port" PAGEHOUND_UPLOAD_DIR="$dir/pick" PAGEHOUND_UPLOAD_HOME="$dir/reader/"
 export BLOOD_NO_VERDICT_CACHE=1
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound upload server' \

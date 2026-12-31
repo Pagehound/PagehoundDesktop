@@ -327,7 +327,7 @@ fn connected_analysis(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, st
     exchange(mut s)
     let .Some(own) = s.books[0].editions[owner].analysis.clone() else { assert false; return }
     assert own.id != end.id && own.canCancel == .Some(true) && own.state == "requested"
-    let peer = State { books: [] }
+    let peer = State { books: [], login: LoginStore { home: "${s.login.home}peer/" } }
     peer.net.origin = s.net.origin.clone()
     upload_login(mut peer, "peer")
     let .Some(a) = peer.net.account else { assert false; return }

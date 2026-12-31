@@ -190,7 +190,7 @@ test "malformed fields or unknown consent cannot create an account command" {
 fn connected_preferences(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let c = ui.Cmds.new<Msg>()
     assert s.net.managed_settings()
-    let other = State { books: [] }
+    let other = State { books: [], login: LoginStore { home: "${s.login.home}other/" } }
     other.net.origin = s.net.origin.clone()
     upload_login(mut other, "alice")
     assert s.account_event(.Settings { screen: .Defaults }, mut c)
@@ -226,7 +226,7 @@ fn connected_preferences(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs,
     exchange(mut s)
     assert s.account_event(.AskRevoke, mut c)
     let .Some(before) = s.net.personal.page.clone() else { assert false; return }
-    let third = State { books: [] }
+    let third = State { books: [], login: LoginStore { home: "${s.login.home}third/" } }
     third.net.origin = s.net.origin.clone()
     upload_login(mut third, "alice")
     assert s.account_event(.RevokeOthers { revision: before.revision.clone(), sessions: before.sessions.clone() }, mut c)

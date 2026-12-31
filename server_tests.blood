@@ -347,6 +347,10 @@ test "disposable Pagehound HTTPS server" {
         let n = std.num.parse_u64(port)?
         assert n >= 1024 && n <= 65535
         let s = State { books: [], settings: .Account }
+        if std.sys.Env.var("PAGEHOUND_TEST_REJECT").is_none() {
+            let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { assert false; return }
+            s.login.home = "$root/reader/"
+        }
         defer HTTPS.drop(s.net.request)
         s.net.origin = "https://127.0.0.1:$n"
         s.net.username = "reader"

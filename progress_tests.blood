@@ -116,3 +116,12 @@ test "restart after a natural finish preserves a later rewind in Ask and Keep ap
         assert next.request.seconds == 8.0 && next.request.base == 4 && next.request.mapId.is_empty() && !next.request.finished
     }
 }
+
+test "progress needs an explicit profile even for a signed-in reader" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = reader_sample(8, 3)
+        assert s.online() && s.net.catalog_ready && s.login.home.is_empty()
+        s.prepare_places()
+        assert s.net.progress.path.is_empty() && !s.net.progress.problem.is_empty()
+    }
+}

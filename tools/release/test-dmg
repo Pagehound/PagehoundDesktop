@@ -18,6 +18,14 @@ if [[ ${3:-} == launch ]]; then
     test "$(uname -m)" = "$2"
     "$app/Contents/MacOS/Pagehound" --check-audio "$PWD/fixtures/audio"
     test ! -e "$app/Contents/Resources/fixtures"
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        probe="$RUNNER_TEMP/test-window-$2"
+        clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+            tools/release/test-window.m -o "$probe"
+        "$probe" "$app/Contents/MacOS/Pagehound"
+        rm -f "$probe"
+        exit 0
+    fi
     cd /tmp
     "$app/Contents/MacOS/Pagehound" &
     pid=$!

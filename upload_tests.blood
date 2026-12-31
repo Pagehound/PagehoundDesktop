@@ -12,6 +12,7 @@ priv fn upload_login(mut s: State, user: str) needs { HTTPS, std.sys.Clock, std.
     s.begin_login()
     exchange(mut s)
     assert s.online() && s.net.private_enabled() && s.net.catalog_ready
+    assert !s.login.home.is_empty() && s.net.progress.path.starts_with(s.login.home)
 }
 
 // Forget everything except the same authenticated account and its files on
@@ -154,7 +155,8 @@ test "disposable Pagehound upload server" {
         let .Some(dir) = std.sys.Env.var("PAGEHOUND_UPLOAD_DIR") else { assert false; return }
         let n = std.num.parse_u64(port)?
         assert n >= 1024 && n <= 65535
-        let s = State { books: [], settings: .Account }
+        let .Some(home) = std.sys.Env.var("PAGEHOUND_UPLOAD_HOME") else { assert false; return }
+        let s = State { books: [], settings: .Account, login: LoginStore { home: home.clone() } }
         defer HTTPS.drop(s.net.request)
         defer s.close_files()
         s.net.origin = "https://localhost:$n"

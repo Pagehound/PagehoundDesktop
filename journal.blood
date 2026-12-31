@@ -98,11 +98,13 @@ priv fn valid_pending(books: Vec<Book>, pending: Pending) -> bool {
     false
 }
 
-fn State.prepare_places(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, std.sys.Random } {
+fn State.prepare_places(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
     if !s.online() || !s.net.catalog_ready { return }
     let failed = "Couldn’t store your place on this device. Check disk space and close other Pagehound windows."
     if s.net.progress.path.is_empty() && s.net.progress.problem.is_empty() {
-        let path = journal_path(s.net, if s.login.home.is_empty() { data_folder() } else { s.login.home.clone() })
+        // Only startup chooses a profile. A state without one must never
+        // read or write a different profile's saved position.
+        let path = journal_path(s.net, s.login.home)
         if path.is_empty() { s.net.progress.problem = failed; return }
         let .Some(text) = read_journal(path) else {
             s.net.progress.problem = "Can’t read the pending place file. Check its size and permissions in the Pagehound data folder."

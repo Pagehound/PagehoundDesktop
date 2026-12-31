@@ -225,7 +225,7 @@ test "chapter window keeps the last saved place when a selected section has no t
 
 // A key can arrive after TLS completion but before .Poll. The denial must
 // win even when the key normally drops the chapter response.
-fn check_turn_denials(origin: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, Media } fails { zip.Error } {
+fn check_turn_denials(origin: str, home: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, Media } fails { zip.Error } {
     let pad = std.text.repeat(" ", 1760000)
     let bodies: Vec<str> = []
     for n in 0..10 { bodies.push("<p>Chapter $n</p><p>End $n</p>$pad") }
@@ -237,6 +237,7 @@ fn check_turn_denials(origin: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std
         feed_sections(mut s, data)
         s.net.origin = origin.clone()
         s.net.tokens.accessToken = "chapter-$code"
+        s.login.home = "${home}chapters/"
         assert s.account_event(.OpenSection { spine: 2 }, mut c)
         s.pump(false)
         assert s.net.request != 0 && s.net.job == .Ebook

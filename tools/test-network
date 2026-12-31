@@ -441,7 +441,7 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
     recordings = [(Path("fixtures/audio/test.m4b").read_bytes(), "audio/mp4", 2, 0),
                   ((media / "recording.mp3").read_bytes(), "audio/mpeg", 20, 2)]
     (root / "selection.mp3").write_bytes(selection)
-    for name in (*parallel, *held, "upload", "profile-403", "profile-426", "voice-files", "voice-playback"):
+    for name in (*parallel, *held, "upload", "chapters", "profile-403", "profile-426", "voice-files", "voice-playback"):
         (root / name).mkdir()
     with loopback(root, Server, handshakes) as port:
         env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
