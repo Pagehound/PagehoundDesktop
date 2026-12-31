@@ -20,7 +20,9 @@ metadata = {"reading": "/v1/reading", "appearance": "/v1/appearance",
             "author": "/v1/authors/north", "review": "/v1/sharing/cover/one"}
 previews = ("theme-save", "epub-save", "theme-expired", "epub-expired", "theme-403", "theme-426", "theme-back", "theme-quit",
             "theme-cancel401", "theme-old401", "theme-missing", "theme-denied426", "theme-revoked426", "theme-quit426")
-held = {key: (Event(), Event()) for key in (*metadata, *previews)}
+held = {key: (Event(), Event()) for key in (*metadata, *previews, "binary")}
+chunk = 8 * 1024 * 1024
+selection = bytes(range(256)) * (chunk // 256) + bytes(range(256)) + b"!"
 late = {"rating", "collection", "jobs"}
 parallel = {key: (Event(), Event()) for key in
             ("early", "full", "forbidden", "upgrade", "expired", "scope", "logout", "changed", "both",
@@ -217,6 +219,26 @@ class Server(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if auth == "Bearer binary":
+            assert self.path.startswith("/v1/uploads")
+            if self.path == "/v1/uploads":
+                assert json.loads(body) == dict(library="mine", review=True,
+                                                files=[dict(name="selection.mp3", size=len(selection))])
+                return self.reply(200, dict(id="draft"))
+            if self.path == "/v1/uploads/draft/cancel":
+                assert not body and held["binary"][0].is_set()
+                held["binary"][1].set()
+                return self.reply(204)
+            assert self.headers.get_content_type() == "application/octet-stream"
+            if self.path == "/v1/uploads/draft/chunk/0":
+                assert body == selection[:chunk]
+                return self.reply(204)
+            assert self.path == f"/v1/uploads/draft/chunk/{chunk}" and body == selection[chunk:]
+            held["binary"][0].set()
+            if not held["binary"][1].wait(8):
+                failures.append("cancel did not interrupt the last chunk")
+            # The client has abandoned this connection by design.
+            return
         if self.path == "/v1/session":
             login = json.loads(body)
             grant = login["username"]
@@ -418,7 +440,8 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
     assert 0 < len(audio) < 262144
     recordings = [(Path("fixtures/audio/test.m4b").read_bytes(), "audio/mp4", 2, 0),
                   ((media / "recording.mp3").read_bytes(), "audio/mpeg", 20, 2)]
-    for name in (*parallel, *held, "profile-403", "profile-426", "voice-files", "voice-playback"):
+    (root / "selection.mp3").write_bytes(selection)
+    for name in (*parallel, *held, "upload", "profile-403", "profile-426", "voice-files", "voice-playback"):
         (root / name).mkdir()
     with loopback(root, Server, handshakes) as port:
         env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
@@ -453,6 +476,10 @@ with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
 
 assert not failures, failures
 assert not retry, retry
+assert held["binary"][1].is_set()
+assert {path: count for (path, token), count in hits.items() if token == "Bearer binary"} == {
+    "/v1/uploads": 1, "/v1/uploads/draft/chunk/0": 1,
+    f"/v1/uploads/draft/chunk/{chunk}": 1, "/v1/uploads/draft/cancel": 1}
 assert hits["/v1/session", None] == 2
 for grant in grants:
     assert hits["/v1/catalog", "Bearer voice-" + grant] == 1
@@ -504,4 +531,4 @@ for key in parallel:
 assert hits["/v1/refresh", None] == 7 + len(grants) and hits[cover, "Bearer first"] == 2
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
-print("Verified sign-in, two-track playback with and without downloads, independent artwork and checkpoints, access changes, shared renewal, catalog search, expired results, multipart previews and bounded JSON errors.")
+print("Verified sign-in, two-track playback with and without downloads, independent artwork and checkpoints, access changes, shared renewal, catalog search, expired results, multipart previews, binary upload cancellation and bounded JSON errors.")

@@ -1,0 +1,133 @@
+namespace pagehound_desktop
+
+priv fn playing_shelf() -> State {
+    let s = State { books: [], decoder: true }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.current = .None
+    s.panel = .None
+    s.settings = .Closed
+    s.books[0].duration = 30 * RATE
+    s.books[0].frame = 9 * RATE
+    s.stream.checkpoint = s.books[0].frame
+    s.mini = .Some(MiniPlayer { index: 0, item: "a", generation: test_generation("a"),
+        mode: .Listen, trigger: ui.Id.none() })
+    s.player.playing = true
+    assert s.net.can_upload() && s.control_owner().is_some()
+    move s
+}
+
+test "book transfers never occupy the playback queue or retain a system play target" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = playing_shelf()
+        let c = ui.Cmds.new<Msg>()
+        s.controls.owner = s.control_owner()
+        assert !s.transfer_ready()
+        assert !s.player_navigation(.Upload, mut c) && s.transfer_event(.Upload)
+        assert s.net.transfer.stage == .Closed && s.player.playing && s.mini.is_some()
+        s.player.playing = false
+        assert s.transfer_ready() && s.control_action(1).is_some()
+        assert !s.player_navigation(.Upload, mut c) && s.transfer_event(.Upload)
+        assert s.mini.is_none() && s.control_action(1).is_none()
+        assert s.net.transfer.stage == .SelectFiles && s.net.transfer.library == "mine"
+    }
+}
+
+test "a last unsaved listening position takes precedence over a file selection" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let s = playing_shelf()
+        let c = ui.Cmds.new<Msg>()
+        s.player.playing = false
+        s.books[0].frame += RATE
+        assert !s.player_navigation(.Upload, mut c) && s.transfer_event(.Upload)
+        assert s.mini.is_none() && s.net.transfer.stage == .Closed
+        assert s.net.progress.pending is .Some(p) && p.request.item == "a" && p.request.seconds == 10.0
+        assert s.net.progress.dirty && !s.net.saving_place()
+        let temp = std.r#test.TempDir.with_prefix("pagehound-position")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        s.net.progress.path = temp.join("position.json")?
+        assert s.net.progress.persist() && s.net.saving_place()
+        if s.net.job != .Idle { assert s.yield_cover() }
+        s.schedule()
+        assert s.net.job == .SavePlace
+    }
+}
+
+test "cover and portrait uploads cannot overlap a compact recording, even when paused" {
+    for portrait in [false, true] {
+        let s = art_editor_sample(portrait)
+        let item = if portrait { "north" } else { "letter" }
+        assert s.can_change_art()
+        let index = for i in 0..s.books.len() {
+            if s.books[i].audio == "voice" { break i }
+        } else { s.books.len() }
+        assert index < s.books.len()
+        let .Some(j) = s.books[index].edition_index("voice") else { assert false; return }
+        s.books[index].duration = 30 * RATE
+        s.mini = .Some(MiniPlayer { index, item: "voice", generation: s.books[index].editions[j].generation.clone(),
+            mode: .Listen, trigger: ui.Id.none() })
+        assert s.audio_index() == .Some(index)
+        for playing in [true, false] {
+            s.player.playing = playing
+            assert !s.can_change_art()
+            s.open_art(item, portrait, ui.Id.none())
+            assert s.net.art.page == .Closed
+        }
+        s.mini = .None
+        s.open_art(item, portrait, ui.Id.none())
+        assert s.net.art.page == .Load
+    }
+}
+
+priv fn cancel_binary_upload(origin: str, home: str) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, HTTPS, Media, Desktop, Audio
+} {
+    let s = playing_shelf()
+    defer s.close_files()
+    defer HTTPS.drop(s.net.request)
+    s.login.home = "${home}upload/"
+    s.net.origin = origin.clone()
+    s.net.tokens = Tokens { accessToken: "binary", refreshToken: "unused" }
+    s.net.job = .Idle
+    s.net.foreground = false
+    s.net.usage.unsupported = true
+    s.net.work.feed = false
+    // Returning to the shelf after cancellation can enqueue a jacket fetch.
+    let _ = s.net.absent.insert(s.shelf_path(0))
+    s.net.covers.clear()
+    s.net.visible.clear()
+    s.net.get_reading = false
+    s.net.update_look = false
+    let c = ui.Cmds.new<Msg>()
+    s.player.playing = false
+    s.update_client(.Upload, mut c)
+    assert s.net.transfer.stage == .SelectFiles && s.net.transfer.library == "mine"
+    let path: Vec<u8> = []
+    for byte in std.bytes.of_str("${home}selection.mp3") { path.push(byte) }
+    path.push(0)
+    assert s.select_paths(path) && s.net.transfer.total == PART_BYTES + 257
+    s.update_client(.SendFiles, mut c)
+    assert s.net.transfer.stage == .Start
+    for stage in [Stage.Start, .Send] {
+        assert s.net.job == .Transfer && s.net.request != 0 && s.net.transfer.stage == stage
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == (if stage == .Start { 200 } else { 204 })
+        s.pump(true)
+    }
+    assert s.net.transfer.sent == PART_BYTES && s.net.transfer.remaining() == 257
+    assert s.net.saved_draft == "draft" && !s.net.confirm_stored.is_empty()
+    assert stored_commit(s.net.confirm_path) == .Some(s.net.confirm_stored.clone())
+    let last = s.net.request
+    release_cover("$origin/started/binary")
+    assert last != 0 && HTTPS.status(last) == 0
+    s.update_client(.CancelTransfer, mut c)
+    assert s.net.transfer.stage == .CancelDraft && s.net.job == .Transfer && s.local_files.is_empty()
+    assert s.net.request != 0 && unfinished(s.net.confirm_stored) is .Some(draft) && draft.discarding
+    assert stored_commit(s.net.confirm_path) == .Some(s.net.confirm_stored.clone())
+    wait_for_reply(s.net.request)
+    assert HTTPS.status(s.net.request) == 204
+    s.pump(true)
+    assert s.net.transfer.stage == .Closed && s.net.saved_draft.is_empty() && s.net.confirm_stored.is_empty()
+    assert stored_commit(s.net.confirm_path) == .Some("")
+    assert s.net.request == 0 && s.net.job == .Idle
+}
