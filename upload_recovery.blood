@@ -1,0 +1,106 @@
+namespace pagehound_desktop
+
+// Separate from Confirmed. This record cannot authorize publication, contain
+// an access token, reopen a local path or supply a guessed file offset.
+@derive(std.Json)
+struct Unfinished {
+    draftId: str
+    negotiated: bool
+    target: Option<Destination>
+    files: Vec<FileInfo>
+    discarding: bool = false
+}
+
+fn Transfer.unfinished(u: Transfer, negotiated: bool) -> Option<Unfinished> {
+    if !safe_item(u.draft) || u.order.is_empty() || u.order.len() != u.files.len() { return .None }
+    let files: Vec<FileInfo> = []
+    for i in u.order {
+        if i >= u.files.len() { return .None }
+        files.push(u.files[i].clone())
+    }
+    .Some(Unfinished { draftId: u.draft.clone(), negotiated, target: u.destination(u.library), files: move files })
+}
+
+fn unfinished(data: str) -> Option<Unfinished> {
+    let .Ok(record) = try std.json.decode<Unfinished>(data) else { return .None }
+    if !safe_item(record.draftId) || record.files.is_empty() || record.files.len() > 512 ||
+        std.json.encode(record) != data { return .None }
+    if record.target is .Some(target) && (!safe_item(target.id) || target.name.trim().is_empty() ||
+        !(target.visibility == "shared" || (record.negotiated && target.visibility == "private"))) { return .None }
+    let u = Transfer {}
+    for f in record.files { if !u.add_part(f.name, f.size) { return .None } }
+    .Some(move record)
+}
+
+fn Connection.upload_label(c: Connection) -> str {
+    if c.saved_draft.is_empty() { "Upload" } else { "Resume upload" }
+}
+
+fn Connection.open_draft(mut c: Connection) {
+    let .Some(a) = c.account else { return }
+    let .Some(record) = unfinished(c.confirm_stored) else { return }
+    let u = Transfer { stage: .Recover, draft: record.draftId.clone(), focus: true,
+        destinations: c.targets(), readable: a.libraries.clone() }
+    for f in record.files { if !u.add_part(f.name, f.size) { return } }
+    if record.discarding {
+        u.message = "The server hasn’t confirmed that the upload was discarded."
+    } else if !c.can_upload() || record.negotiated != c.advertised ||
+        (!c.advertised && !(record.target is .Some(old) && u.destinations.contains(old))) {
+        u.message = "Your current access doesn’t allow this upload."
+    } else {
+        u.retry_stage = .Inspect
+        // The server knows the last review and the record knows the original
+        // selection. Neither proves the user didn't switch to Private just
+        // before quitting. A shared target must be chosen again on resumption.
+        if record.target is .Some(d) && u.destinations.contains(d) && (!c.advertised || d.visibility == "private") {
+            u.library = d.id.clone()
+        }
+    }
+    c.transfer = move u
+}
+
+// Save before the first chunk. Claim a cancellation in the same locked file
+// before sending it so another window cannot publish a discarded draft.
+fn Connection.prepare_draft(mut c: Connection) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let u = c.transfer
+    let first = u.stage == .Send && u.sent == 0
+    let cancelling = u.stage == .CancelDraft
+    if u.stage != .Start && !first && !cancelling && !(u.stage == .Inspect && u.checking_draft) { return true }
+    if u.stage == .Start {
+        if c.confirm_stored.is_empty() && c.record_transfer("") { return true }
+    } else if c.confirm_stored.is_empty() {
+        if cancelling { return true }
+        if first && u.unfinished(c.advertised) is .Some(record) && c.record_transfer(std.json.encode(record)) {
+            c.saved_draft = record.draftId.clone()
+            return true
+        }
+    } else if c.saved_draft == u.draft && unfinished(c.confirm_stored) is .Some(old) && old.draftId == u.draft &&
+        (!old.discarding || cancelling) {
+        old.discarding = cancelling
+        if c.record_transfer(std.json.encode(old)) { return true }
+    }
+    if first && c.confirm_stored.is_empty() {
+        c.transfer.stage = .CancelDraft
+        c.transfer.cancel = true
+        c.transfer.message = "Couldn’t save the upload on this device. No files sent."
+        return false
+    }
+    if c.job == .Transfer { c.job = .Idle }
+    if c.retry == .Transfer { c.retry = .Idle }
+    if c.saved_draft.is_empty() {
+        c.transfer.fail("Can’t save the upload. Check disk space and close other Pagehound windows.")
+        c.transfer.retry_stage = .Start
+    } else {
+        c.open_draft()
+        c.transfer.message = "Couldn’t update this upload. Close other Pagehound windows and refresh your library."
+    }
+    false
+}
+
+fn Transfer.recover(mut u: Transfer, why: str, next: Stage) {
+    u.stage = .Recover
+    u.checking_draft = false
+    u.focus = true
+    u.retry_stage = next
+    u.message = why.clone()
+}

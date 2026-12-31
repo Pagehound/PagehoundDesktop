@@ -168,6 +168,10 @@ test "a gone cursor suspends the old shelf until a complete catalog replaces it"
         assert !s.net.catalog_ready && s.books.is_empty()
         reply(mut s, 200, empty_page().replace("\"collections\":[],", ""))
         assert s.net.catalog_ready && s.online() && !s.net.confirm_logout && !s.unsynced()
+        s.net.saved_draft = "unfinished"
+        assert s.unsynced() && !s.unsynced(false)
+        s.net.progress.dirty = true
+        assert s.unsynced() && s.unsynced(false)
     }
 }
 

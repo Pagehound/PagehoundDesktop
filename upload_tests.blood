@@ -14,6 +14,28 @@ priv fn upload_login(mut s: State, user: str) needs { HTTPS, std.sys.Clock, std.
     assert s.online() && s.net.private_enabled() && s.net.catalog_ready
 }
 
+// Forget everything except the same authenticated account and its files on
+// disk. The library must stay usable until the reader asks to resume.
+priv fn reopen_upload(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let id = s.net.transfer.draft.clone()
+    assert !id.is_empty() && s.net.saved_draft == id
+    s.abandon_draft()
+    s.close_files()
+    assert s.net.request == 0 && s.net.transfer.stage == .Closed
+    s.net.confirm_path = ""
+    s.net.confirm_stored = ""
+    s.net.saved_draft = ""
+    exchange(mut s)
+    assert s.net.saved_draft == id && s.net.upload_label() == "Resume upload"
+    assert s.net.transfer.stage == .Closed && s.local_files.is_empty()
+    let c = ui.Cmds.new<Msg>()
+    assert s.account_event(.Upload, mut c)
+    assert s.net.transfer.stage == .Recover && !s.net.transfer.running()
+    assert s.account_event(.RetryTransfer, mut c)
+    assert s.net.transfer.stage == .Inspect
+    exchange(mut s)
+}
+
 priv fn upload_pick(mut s: State, dir: str, files: Vec<str>) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let c = ui.Cmds.new<Msg>()
     assert s.account_event(.Upload, mut c)
@@ -33,7 +55,34 @@ priv fn upload_pick(mut s: State, dir: str, files: Vec<str>) needs { HTTPS, std.
         assert s.net.transfer.order == [0, 1]
     }
     assert s.account_event(.SendFiles, mut c)
-    exchange(mut s)
+    if files.len() == 2 {
+        s.pump(false)
+        assert s.net.transfer.stage == .Start
+        wait_for_reply(s.net.request)
+        s.pump(true)
+        assert s.net.transfer.stage == .Send
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 204
+        // One track was accepted. No guessed offset or silent restart.
+        reopen_upload(mut s)
+        assert s.net.transfer.stage == .Recover && s.net.transfer.retry_stage == .SelectFiles
+        assert s.account_event(.RetryTransfer, mut c)
+        exchange(mut s)
+        assert s.net.transfer.stage == .SelectFiles && s.net.transfer.library.is_empty()
+        assert s.net.confirm_stored.is_empty() && s.net.transfer.draft.is_empty()
+        assert s.account_event(.Destination { id: d.id.clone() }, mut c)
+        assert s.select_paths(paths)
+        assert s.account_event(.SendFiles, mut c)
+        s.pump(false)
+        for _ in 0..6 {
+            wait_for_reply(s.net.request)
+            if s.net.transfer.stage == .Send && s.net.transfer.sent + s.net.transfer.remaining() == s.net.transfer.total { break }
+            s.pump(true)
+        }
+        assert s.net.transfer.stage == .Send && HTTPS.status(s.net.request) == 204
+        // Lose the final acknowledgement. The server can now check all bytes.
+        reopen_upload(mut s)
+    } else { exchange(mut s) }
     assert s.net.transfer.stage == .EditInfo && s.local_files.is_empty()
     assert s.net.transfer.sent == s.net.transfer.total
     if files.len() > 1 {
@@ -43,6 +92,13 @@ priv fn upload_pick(mut s: State, dir: str, files: Vec<str>) needs { HTTPS, std.
     assert s.account_event(.ReviewFiles, mut c)
     exchange(mut s)
     assert s.net.transfer.stage == .Decide
+    if files[0] == "Night Mail.epub" {
+        reopen_upload(mut s)
+        assert s.net.transfer.stage == .EditInfo && s.net.transfer.confirmed.is_none()
+        assert s.account_event(.ReviewFiles, mut c)
+        exchange(mut s)
+        assert s.net.transfer.stage == .Decide
+    }
 }
 
 // The server has committed, but Desktop closes before seeing the response.

@@ -45,13 +45,13 @@ fn Connection.editing(mut c: Connection, field: LoginField) {
     }
 }
 
-fn State.unsynced(s: State) -> bool {
+fn State.unsynced(s: State, include_upload: bool = true) -> bool {
     let c = s.net
     if !c.catalog_ready || s.player.playing || s.flow.dirty || c.progress.pending.is_some() || c.progress.dirty ||
         !c.progress.problem.is_empty() || c.conflict ||
         !c.edits.free() || !c.collections.free() || !c.work.free() || !c.curation.stored.is_empty() ||
         c.personal_busy() || c.personal.changed() || c.save.is_some() ||
-        c.transfer.stage != .Closed || c.parked_upload.is_some() || c.confirm_clear { return true }
+        c.transfer.stage != .Closed || (include_upload && !c.saved_draft.is_empty()) || c.parked_upload.is_some() || c.confirm_clear { return true }
     if s.audio_index() is .Some(i) && i < s.books.len() && s.audio_mode() != .Read &&
         s.books[i].duration > 0 && s.books[i].frame != s.stream.checkpoint { return true }
     false

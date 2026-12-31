@@ -83,6 +83,7 @@ struct Connection {
     image_target: Picture = .None
     confirm_path: str = ""
     confirm_stored: str = ""
+    saved_draft: str = ""
     confirm_clear: bool = false
     reopen: str = ""
     reopen_edition: bool = false
@@ -281,6 +282,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.transfer = Transfer {}
     s.net.confirm_path = ""
     s.net.confirm_stored = ""
+    s.net.saved_draft = ""
     s.net.confirm_clear = false
     s.net.check_media = ""
     s.net.catalog_ready = false

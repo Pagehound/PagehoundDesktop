@@ -55,6 +55,13 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
 
 fn logout_confirmation(mut v: ui.View<Msg>, s: State, t: Palette) {
     let warning = if s.net.transfer_logout() { "This request will still need review when you sign in again." }
+        else if !s.net.saved_draft.is_empty() && s.player.playing {
+            "Signing out will stop playback and discard the unfinished upload. Your latest position may not have synced."
+        }
+        else if !s.net.saved_draft.is_empty() && s.unsynced(false) {
+            "Signing out will discard the unfinished upload. Other changes may not have synced."
+        }
+        else if !s.net.saved_draft.is_empty() { "Signing out will discard the unfinished upload." }
         else if !s.net.catalog_ready { "Couldn’t check for unsynced changes. Sign out anyway?" }
         else if s.player.playing { "Playback will stop. Your latest position may not have synced." }
         else { "Some changes haven’t synced. Sign out anyway?" }

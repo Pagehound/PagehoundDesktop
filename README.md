@@ -41,6 +41,8 @@ Select a star on the book page to rate both editions. Choose **Clear** to remove
 
 Use **Filters** to view Private or a shared library. A lock beside an ebook or audiobook belongs to that format. If your server allows uploads, choose **Upload**, pick a destination, and select an EPUB, M4B, M4A or a group of MP3 tracks. Review the book details and playback order before adding it.
 
+If you quit during an upload, choose **Resume upload** when you return. **Check files** reopens a complete draft for review. If any bytes are missing, choose **Start over** and select the destination and files again. The server expires idle drafts after 30 minutes.
+
 Choose **••• → Read Along analysis** to match narration with text. Depending on your permissions, you can start analysis or request it for a shared book. Open **Settings → Activity** to check progress. Choose a job to see its controls.
 
 To keep an original file, open the book and choose **••• → Download**. Select the ebook, audiobook or an individual track, then choose a new filename. This requires download permission.

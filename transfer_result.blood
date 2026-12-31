@@ -24,7 +24,8 @@ fn Transfer.inspect(mut u: Transfer, info: Inspection, negotiated: bool) -> bool
         }
         if info.library != .Some(u.library.clone()) || u.destination(u.library).is_none() {
             u.library = ""
-            u.message = "Your destination is no longer available. Choose where to add this book."
+            u.message = if u.checking_draft { "Choose where to add this book." }
+                else { "Your destination is no longer available. Choose where to add this book." }
             u.stage = .EditInfo
             u.reviewed = .None
             u.restoring = false
@@ -64,8 +65,36 @@ fn Transfer.inspect(mut u: Transfer, info: Inspection, negotiated: bool) -> bool
 fn State.transfer_result(mut s: State, code: i32, data: str) {
     let stage = s.net.transfer.stage
     if stage == .CancelDraft {
+        if code == 403 || code == 426 {
+            // A revoked login cannot discard or restart this draft. Release
+            // only our own cancellation record, then recheck account access.
+            s.net.confirm_clear = !s.net.saved_draft.is_empty() && s.net.saved_draft == s.net.transfer.draft
+            if code == 426 {
+                s.net.transfer = Transfer {}
+                s.net.reauthenticate = true
+            } else { s.finish_transfer("", "Access changed. The server couldn’t confirm cancellation.") }
+            return
+        }
+        let gone = code == 204 || code == 404 || code == 410
+        if !s.net.saved_draft.is_empty() && s.net.saved_draft == s.net.transfer.draft {
+            if !gone && !s.net.catalog_ready && s.net.transfer.cancel {
+                s.finish_transfer("", "Access changed. Couldn’t confirm draft cancellation.")
+                return
+            }
+            if !gone && s.net.transfer.retry_stage != .Send {
+                s.net.transfer.recover("The server couldn’t discard this upload. Check your connection.", .Closed)
+                return
+            }
+            s.net.confirm_clear = gone
+        }
+        if s.net.transfer.retry_stage == .SelectFiles && gone {
+            // Always ask again, even if only a shared library remains.
+            s.net.transfer = Transfer { stage: .SelectFiles, destinations: s.net.targets(), focus: true,
+                readable: s.net.transfer.readable.clone() }
+            return
+        }
         if s.net.transfer.retry_stage == .Send {
-            if code == 204 || code == 404 || code == 410 {
+            if gone {
                 s.net.transfer.draft = ""
                 s.net.transfer.sent = 0
                 s.net.transfer.offset = 0
@@ -129,6 +158,34 @@ fn State.transfer_result(mut s: State, code: i32, data: str) {
         // replacing the connection and forgetting the journal path.
         s.net.reauthenticate = true
         s.net.transfer = Transfer {}
+        return
+    }
+    if stage == .Inspect && s.net.transfer.checking_draft {
+        let u = s.net.transfer
+        if code == 200 && (try std.json.decode<Inspection>(data)) is .Ok(info) {
+            let fresh = u.clone()
+            fresh.sent = fresh.total
+            fresh.part = fresh.order.len()
+            if fresh.inspect(info, s.net.advertised) && !fresh.destinations.is_empty() {
+                fresh.checking_draft = false
+                fresh.focus = true
+                s.net.transfer = move fresh
+                return
+            }
+        }
+        if code == 404 || code == 410 {
+            s.net.transfer.recover("This upload expired or belongs to a previous session.", .SelectFiles)
+        } else if code == 409 {
+            s.net.transfer.recover("The server couldn’t verify all the files. Select them again to restart.", .SelectFiles)
+        } else if code == 403 {
+            s.net.transfer.recover("You no longer have access to this upload.", .Closed)
+        } else if code == 406 || code == 422 || code == 424 || code == 400 {
+            s.net.transfer.recover("Check the file format and track order, then select the files again.", .SelectFiles)
+        } else if code == 200 {
+            s.net.transfer.recover("The files or destinations have changed. Refresh your library.", .Closed)
+        } else {
+            s.net.transfer.recover("Couldn’t check this upload. Try again in a moment.", .Inspect)
+        }
         return
     }
     if stage == .Send && code == -2 {
@@ -213,7 +270,8 @@ fn State.transfer_result(mut s: State, code: i32, data: str) {
     s.net.transfer.fail(why)
     if code == 429 && (stage == .Inspect || stage == .Review || stage == .Preview || stage == .Start) {
         s.net.transfer.retry_stage = stage
-        s.net.transfer.message = "The server is busy. Try again in a moment."
+        s.net.transfer.message = if stage == .Start { "The server is busy. Another upload may still be open. Idle uploads expire after 30 minutes." }
+            else { "The server is busy. Try again in a moment." }
     }
     if stage != .Commit && (code <= 0 || code == 408 || (code >= 500 && code != 507)) {
         s.net.transfer.retry_stage = stage

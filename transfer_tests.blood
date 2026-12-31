@@ -119,6 +119,10 @@ test "retry after an uncertain chunk cancels only that draft and resets offsets"
     assert s.net.transfer.stage == .Failed && s.net.transfer.retry_stage == .Send
     assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .CancelDraft
     assert s.net.transfer.request("session") is .Some(r) && r.path == "/v1/uploads/draft/cancel"
+    s.net.saved_draft = "draft"
+    s.transfer_result(-1, "")
+    assert s.net.transfer.stage == .Failed && s.net.transfer.retry_stage == .Send && !s.net.confirm_clear
+    assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .CancelDraft
     s.transfer_result(204, "")
     assert s.net.transfer.stage == .Start && s.net.transfer.sent == 0 && s.net.transfer.offset == 0
     assert s.net.transfer.order == [0] && s.net.transfer.draft.is_empty()
@@ -275,23 +279,51 @@ test "sharing retries name the operation and all affected formats" {
 }
 
 test "the same login finishes an interrupted draft cancellation when its grants change" {
-    let s = State { books: [] }
-    let data = mixed_login(mut s)
-    reply(mut s, 200, data)
-    s.net.transfer = upload_example()
-    assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
-    s.net.job = .Transfer
-    reply(mut s, 401)
-    let next = data.replace("\"download\":true", "\"download\":false")
-    reply(mut s, 200, next.replace("\"snapshot\":\"edition\"", "\"accessToken\":\"rotated\",\"refreshToken\":\"next\""))
-    assert s.net.job == .Transfer && s.net.transfer.stage == .CancelDraft && s.net.parked_upload.is_none()
-    assert s.request_for() is .Some(r) && r.token == "rotated" && r.path == "/v1/uploads/draft/cancel"
-    reply(mut s, 204)
-    assert s.net.transfer.stage == .Closed && s.net.reload
-    s.schedule()
-    assert s.net.job == .Catalog
-    reply(mut s, 200, next)
-    assert s.net.catalog_ready && s.net.transfer.stage == .Closed
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        for during in [true, false] {
+            let s = State { books: [] }
+            let data = mixed_login(mut s)
+            reply(mut s, 200, data)
+            let uuid = std.Uuid.v4()?
+            let base = ".blood/cancel-${uuid.text()}"
+            let path = "$base.transfer"
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+            s.net.progress.path = base.clone()
+            s.net.transfer = upload_example()
+            s.net.transfer.stage = .Send
+            s.prepare_transfer()
+            if during {
+                s.net.job = .Transfer
+                reply(mut s, 401)
+                assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+                assert unfinished(s.net.confirm_stored) is .Some(draft) && !draft.discarding
+            } else {
+                assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+                s.prepare_transfer()
+                assert unfinished(s.net.confirm_stored) is .Some(draft) && draft.discarding
+                s.net.job = .Transfer
+                reply(mut s, 401)
+            }
+            let next = data.replace("\"download\":true", "\"download\":false")
+            reply(mut s, 200, next.replace("\"snapshot\":\"edition\"", "\"accessToken\":\"rotated\",\"refreshToken\":\"next\""))
+            assert s.net.job == .Transfer && s.net.transfer.stage == .CancelDraft && s.net.parked_upload.is_none()
+            s.prepare_transfer()
+            assert unfinished(s.net.confirm_stored) is .Some(record) && record.discarding
+            assert s.request_for() is .Some(r) && r.token == "rotated" && r.path == "/v1/uploads/draft/cancel"
+            reply(mut s, 204)
+            assert s.net.transfer.stage == .Closed && s.net.reload
+            s.prepare_transfer()
+            assert read_journal(path) == .Some("")
+            s.schedule()
+            assert s.net.job == .Catalog
+            reply(mut s, 200, next)
+            assert s.net.catalog_ready && s.net.transfer.stage == .Closed
+            s.net.progress.path = base.clone()
+            s.prepare_transfer()
+            assert s.net.saved_draft.is_empty() && s.net.upload_label() == "Upload"
+        }
+    }
 }
 
 test "an existing edition can be retargeted without sending its files again" {
@@ -346,4 +378,154 @@ test "a rejected publication retry after grant rotation preserves the draft but 
     assert s.transfer_event(.Destination { id: "mine" }) && s.transfer_event(.ReviewFiles)
     assert s.net.transfer.stage == .Review && s.net.transfer.request("session") is .Some(r) && r.path == "/v1/uploads/draft/review"
     assert s.transfer_event(.CancelTransfer) && s.net.transfer.stage == .CancelDraft
+}
+
+priv fn unfinished_example(mut s: State) -> str {
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    let .Some(d) = upload_example().unfinished(true) else { assert false; return "" }
+    let raw = std.json.encode(d)
+    s.net.restore_confirmation("fixture", raw)
+    assert s.net.saved_draft == "draft" && s.net.transfer.stage == .Closed
+    raw
+}
+
+test "unfinished upload accepts no paths, confirmations or unsafe manifests" {
+    let s = State { books: [] }
+    let data = unfinished_example(mut s)
+    assert !data.contains("Voyage\"") && !data.contains("Anne") && !data.contains("decisionId")
+    for broken in [data.replace("Voyage.epub", "../Voyage.epub"), data.replace("draft\"", "bad/draft\""),
+        data.replace(":52", ":0"), data.replace(":52", ":8589934593"), "$data "] {
+        s.net.restore_confirmation("fixture", broken)
+        assert s.net.saved_draft.is_empty() && s.net.transfer.stage == .Uncertain && s.net.transfer.confirmed.is_none()
+        assert s.transfer_event(.RetryTransfer) && !s.net.transfer.running()
+    }
+}
+
+test "unfinished upload waits for consent and intersects current private grants" {
+    let s = State { books: [] }
+    let raw = unfinished_example(mut s)
+    assert s.transfer_event(.Upload) && s.net.transfer.stage == .Recover
+    assert s.net.transfer.library == "mine" && !s.net.transfer.running() && s.net.transfer.title.is_empty()
+    assert s.transfer_event(.BackTransfer) && s.net.transfer.stage == .Closed && s.net.confirm_stored == raw
+    s.net.options = .Some(UploadOptions { enabled: false, usedBytes: 0, defaultPrivate: false,
+        destinations: [Destination { id: "home", name: "Household", visibility: "shared" }] })
+    assert s.transfer_event(.Upload) && s.net.transfer.library.is_empty()
+    assert s.transfer_event(.RetryTransfer)
+    s.transfer_result(503, "")
+    assert s.net.transfer.stage == .Recover && s.net.transfer.retry_stage == .Inspect
+    assert s.transfer_event(.RetryTransfer)
+    s.transfer_result(200, std.json.encode(upload_review(upload_example())))
+    assert s.net.transfer.stage == .EditInfo && s.net.transfer.library.is_empty()
+    assert s.net.transfer.reviewed.is_none() && s.net.transfer.confirmed.is_none()
+    assert s.transfer_event(.ReviewFiles) && s.net.transfer.stage == .EditInfo
+    assert s.transfer_event(.Destination { id: "home" }) && s.transfer_event(.ReviewFiles)
+    assert s.net.transfer.stage == .Review
+}
+
+test "unfinished upload never restarts without an explicit choice and confirmed cancellation" {
+    for code in [404i32, 409, 410] {
+        let s = State { books: [] }
+        let raw = unfinished_example(mut s)
+        assert s.transfer_event(.Upload) && s.transfer_event(.RetryTransfer)
+        s.transfer_result(code, "")
+        assert s.net.transfer.stage == .Recover && !s.net.transfer.running() && s.net.transfer.retry_stage == .SelectFiles
+        assert s.transfer_event(.SendFiles) && s.net.transfer.stage == .Recover
+        assert s.transfer_event(.RetryTransfer) && s.net.transfer.stage == .CancelDraft
+        s.transfer_result(-1, "")
+        assert s.net.transfer.stage == .Recover && s.net.confirm_stored == raw && !s.net.confirm_clear
+        assert s.transfer_event(.CancelTransfer)
+        s.transfer_result(404, "")
+        assert s.net.confirm_clear && s.net.transfer.stage == .Closed
+    }
+}
+
+test "unfinished upload releases a denied cancellation before checking access" {
+    for code in [403i32, 426] {
+        let s = State { books: [] }
+        let _ = unfinished_example(mut s)
+        assert s.transfer_event(.Upload) && s.transfer_event(.CancelTransfer)
+        s.transfer_result(code, "")
+        assert s.net.transfer.stage == .Closed && s.net.confirm_clear
+        assert s.net.reload == (code == 403) && s.net.reauthenticate == (code == 426)
+    }
+}
+
+test "unfinished upload rejects a mismatched receipt or unknown access" {
+    let s = State { books: [] }
+    let _ = unfinished_example(mut s)
+    assert s.transfer_event(.Upload) && s.transfer_event(.RetryTransfer)
+    let result = upload_review(upload_example())
+    result.files = ["different.epub"]
+    s.transfer_result(200, std.json.encode(result))
+    assert s.net.transfer.stage == .Recover && s.net.transfer.retry_stage == .Closed
+    assert s.transfer_event(.BackTransfer)
+    s.net.advertised = false
+    assert s.transfer_event(.Upload) && s.transfer_event(.RetryTransfer)
+    assert s.net.transfer.stage == .Recover && s.net.transfer.library.is_empty()
+}
+
+test "unfinished upload replaces only its own record and keeps editable rejections" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page)
+        let uuid = std.Uuid.v4()?
+        s.net.progress.path = ".blood/draft-${uuid.text()}"
+        let path = "${s.net.progress.path}.transfer"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+        s.net.transfer = upload_example()
+        s.net.transfer.stage = .Send
+        s.prepare_transfer()
+        let raw = s.net.confirm_stored.clone()
+        assert unfinished(raw).is_some()
+        let stale = s.net.clone()
+        s.net.transfer.stage = .Review
+        assert s.net.transfer.inspect(upload_review(upload_example()), true)
+        s.prepare_transfer()
+        assert s.net.confirmation_ready() && s.net.saved_draft.is_empty()
+        let receipt = s.net.confirm_stored.clone()
+        let other = State { books: [], net: stale.clone() }
+        other.net.transfer.stage = .Review
+        assert other.net.transfer.inspect(upload_review(upload_example()), true)
+        other.prepare_transfer()
+        assert other.net.transfer.stage == .Recover && other.net.transfer.confirmed.is_none()
+        assert !other.net.confirm_clear && read_journal(path) == .Some(receipt.clone())
+        stale.transfer.stage = .CancelDraft
+        assert !stale.prepare_draft() && stale.transfer.stage == .Recover
+        assert read_journal(path) == .Some(receipt.clone())
+        s.transfer_result(409, "")
+        s.prepare_transfer()
+        assert s.net.transfer.stage == .EditInfo && s.net.confirm_stored == raw && s.net.saved_draft == "draft"
+        assert s.transfer_event(.CancelTransfer)
+        s.prepare_transfer()
+        assert unfinished(s.net.confirm_stored) is .Some(r) && r.discarding
+        assert !store_record(path, raw, receipt)
+        s.transfer_result(204, "")
+        s.prepare_transfer()
+        assert s.net.confirm_stored.is_empty() && read_journal(path) == .Some("")
+    }
+}
+
+test "unfinished upload never restores a shared selection after a private choice" {
+    let s = State { books: [] }
+    let _ = unfinished_example(mut s)
+    let u = upload_example()
+    s.net.options = .Some(UploadOptions { enabled: true, usedBytes: 0, defaultPrivate: false,
+        destinations: u.destinations.clone() })
+    u.library = "home"
+    let .Some(original) = u.unfinished(true) else { assert false; return }
+    for last in ["home", "mine"] {
+        s.net.restore_confirmation("fixture", std.json.encode(original))
+        s.net.transfer = Transfer {}
+        assert s.transfer_event(.Upload) && s.net.transfer.library.is_empty()
+        assert s.transfer_event(.RetryTransfer)
+        u.library = last.clone()
+        s.transfer_result(200, std.json.encode(upload_review(u)))
+        assert s.net.transfer.stage == .EditInfo && s.net.transfer.library.is_empty()
+        assert s.transfer_event(.ReviewFiles) && s.net.transfer.stage == .EditInfo
+        assert s.transfer_event(.Destination { id: "mine" })
+        assert s.net.transfer.library == "mine" && s.net.transfer.reviewed.is_none()
+    }
 }

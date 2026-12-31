@@ -170,9 +170,8 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Recover interrupted uploads after quitting.
-2. Make server books available offline and add controls for managing downloads.
-3. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
+1. Make server books available offline and add controls for managing downloads.
+2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads
 
@@ -186,4 +185,6 @@ The native chooser accepts one EPUB, M4B or M4A, or up to 512 MP3 tracks. The lo
 
 From Editions, eligible accounts can review sharing, moving an edition back to Private, withdrawal or deletion. Share series separates available editions from skipped ones. Confirmation is tied to the preview and to one operation ID. The [transfer tests](../transfer_tests.blood) exercise changed permissions, reordered tracks, busy inspection, retry, confirmation and cancellation. [The upload integration test](../tools/test-uploads) uses disposable users and an HTTPS server with private libraries enabled. It checks both users’ views and replays lost upload and share replies. [Direct save tests](../direct_tests.blood) cover a visible edition whose companion is unavailable.
 
-Desktop currently keeps the upload screen open during transfers. An interrupted draft cannot resume after quitting. A saved confirmation can be retried on the same account. Windows native picker and live Windows network behavior still need an interactive run. The Linux file chooser requires GTK 3.
+**Resume upload** appears in place of Upload after an interruption. The draft belongs to the same server login and expires after 30 minutes idle. **Check files** asks the server to inspect the bytes again. A complete transfer returns to Book details for a fresh review. A partial or expired upload requires **Start over**, an explicit destination and a new file selection. Pagehound has no API to verify a partial offset. A lost reply before the server returns a draft ID can leave an upload slot occupied until expiry.
+
+The [disposable server test](../tools/test-uploads) interrupts the first track and drops the last reply of a two-track MP3 upload, checks server playback order, then reopens a private EPUB before publication. Desktop keeps the upload screen open during transfers. A saved confirmation can be retried on the same account. Windows native picker and live Windows network behavior still need an interactive run. The Linux file chooser requires GTK 3.

@@ -93,6 +93,7 @@ fn store_record(path: str, prior: str, data: str) -> bool needs { std.sys.Fs, st
 fn Connection.record_transfer(mut c: Connection, data: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     if !store_record(c.confirm_path, c.confirm_stored, data) { return false }
     c.confirm_stored = data.clone()
+    if data.is_empty() { c.saved_draft = "" }
     true
 }
 
@@ -104,8 +105,11 @@ fn Connection.confirmation_ready(c: Connection) -> bool {
 fn Connection.restore_confirmation(mut c: Connection, path: str, data: str) {
     c.confirm_path = path.clone()
     c.confirm_stored = data.clone()
+    c.saved_draft = ""
     if !data.is_empty() {
-        if (try std.json.decode<Confirmed>(data)) is .Ok(p) && p.valid(c.advertised) {
+        if unfinished(data) is .Some(record) {
+            c.saved_draft = record.draftId.clone()
+        } else if (try std.json.decode<Confirmed>(data)) is .Ok(p) && p.valid(c.advertised) {
             // A renewed login can still edit its own uploaded files after
             // definitive rejection. Never attach those files to a different receipt.
             if c.transfer.stage != .Uncertain || !(c.transfer.confirmed is .Some(old) && std.json.encode(old) == data) {
@@ -123,29 +127,56 @@ fn State.prepare_transfer(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, 
         s.net.transfer.retry_stage == .Send || s.net.transfer.retry_stage == .Start) {
         s.close_files()
     }
-    if !s.net.catalog_ready || !s.online() { return }
+    if !s.online() { return }
+    if !s.net.catalog_ready {
+        // A renewal can drop the old catalog while cancellation is pending.
+        // Clear only the claimed draft, before the replacement catalog loads.
+        if stage == .CancelDraft && !s.net.saved_draft.is_empty() && !s.net.prepare_draft() {
+            // Cancel can be clicked while renewal is already in flight.
+            // Never cancel a draft another window has since confirmed.
+            s.finish_transfer("", "Couldn’t discard this upload. Check the library again.")
+            return
+        }
+        if s.net.confirm_clear && !s.net.saved_draft.is_empty() && stage == .Closed {
+            if s.net.record_transfer("") { s.net.confirm_clear = false }
+            else { s.net.feedback = "The upload was discarded. Refresh to check the saved draft." }
+        }
+        return
+    }
     if stage == .Picking { s.choose_files() }
     if s.net.progress.path.is_empty() {
-        if stage == .Commit { s.net.transfer.fail("No request sent. Check that Pagehound can save files on this device.") }
+        if stage == .Commit || stage == .Start || stage == .Send {
+            s.net.transfer.fail("No request sent. Check that Pagehound can save files on this device.")
+        }
         return
     }
     if s.net.confirm_path.is_empty() {
         let path = "${s.net.progress.path}.transfer"
         let .Some(data) = stored_commit(path) else {
-            if stage == .Commit { s.net.transfer.fail("Can’t check the last saved request. No change sent.") }
+            if stage == .Commit || stage == .Start || stage == .Send {
+                s.net.transfer.fail("Can’t check the last saved request. No change sent.")
+            }
             return
         }
         s.net.restore_confirmation(path, data)
     }
     if s.net.confirm_clear {
-        if !s.net.record_transfer("") {
+        // A definitive rejection can leave the draft editable. Replace the
+        // exact receipt under lock, never replay the previous publication.
+        let next: Option<Unfinished> = if s.net.parked_upload is .Some(parked) { parked.unfinished(s.net.advertised) }
+            else if stage == .EditInfo || stage == .CancelDraft { s.net.transfer.unfinished(s.net.advertised) }
+            else { .None }
+        let raw = if next is .Some(draft) { std.json.encode(draft) } else { "" }
+        if !s.net.record_transfer(raw) {
             s.net.transfer.stage = .Uncertain
             s.net.transfer.message = "Couldn’t clear the saved request. Close other Pagehound windows and refresh."
             s.net.reload = false
             return
         }
         s.net.confirm_clear = false
+        if next is .Some(draft) { s.net.saved_draft = draft.draftId.clone() }
     }
+    if !s.net.prepare_draft() { return }
     if s.net.transfer.stage != .Commit { return }
     let .Some(p) = s.net.transfer.confirmed.clone() else { s.net.transfer.fail("Review your change again."); return }
     if p.operation.operationId.is_empty() {
@@ -153,14 +184,18 @@ fn State.prepare_transfer(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc, 
         p.operation.operationId = key.text()
     }
     let data = std.json.encode(p)
-    if !p.valid(s.net.advertised) || (!s.net.confirm_stored.is_empty() && data != s.net.confirm_stored) ||
+    let replacing = !p.draft.is_empty() && s.net.saved_draft == p.draft && s.net.transfer.draft == p.draft &&
+        unfinished(s.net.confirm_stored) is .Some(old) && !old.discarding && old.draftId == p.draft
+    if !p.valid(s.net.advertised) || (!replacing && !s.net.confirm_stored.is_empty() && data != s.net.confirm_stored) ||
         !s.net.record_transfer(data) {
         if s.net.job == .Transfer { s.net.job = .Idle }
         if s.net.retry == .Transfer { s.net.retry = .Idle }
-        s.net.transfer.stage = .Uncertain
+        if replacing { s.net.open_draft() }
+        else { s.net.transfer.stage = .Uncertain }
         s.net.transfer.message = "No request sent. Check disk space and close other Pagehound windows."
         return
     }
+    s.net.saved_draft = ""
     s.net.transfer.confirmed = .Some(move p)
 }
 

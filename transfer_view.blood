@@ -216,6 +216,7 @@ fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             "Already in ${target.label()}"
         } else { "Book details" }
         .Commit => "Saving changes…"
+        .Recover => "Unfinished upload"
         .Uncertain => if u.confirmed is .Some(p) { p.recovery_title() } else { "Check your library" }
         .Failed => if u.blocked_move { "Can’t move this edition" }
             else if !u.sharing.item.is_empty() || !u.sharing.series.is_empty() { "Couldn’t review this change" }
@@ -236,6 +237,7 @@ fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         _ => "Upload book"
     }
     v.col("transfer", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        if stage == .Recover { form_tabs(mut v) }
         v.scroll(if stage == .Decide { "review-decision" } else { "stage-$stage" }, ui.Box { h: .Fill, w: .Fixed { pt: std.num.min(width, 624.0) },
             gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
             v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, if width < 420.0 { 28.0 } else { 34.0 }, ui.FACE_USER)))
@@ -257,6 +259,29 @@ fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 return
             } else if stage == .ChooseAction {
                 sharing_view(mut v, u, t)
+            } else if stage == .Recover {
+                if !u.files.is_empty() {
+                    let count = if u.files.len() > 1 { " and ${u.files.len() - 1} more" } else { "" }
+                    account_text(mut v, t, "selection", "${u.files[0].name}$count · ${file_size_text(u.total)}")
+                }
+                if u.destination(u.library) is .Some(d) {
+                    v.row("target", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        glyph(mut v, "symbol", if d.visibility == "private" { .Lock } else { .Library }, 19.0, t.accent)
+                        v.decorative()
+                        v.text_box("library", d.label(), .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                    }
+                }
+                let label = if u.retry_stage == .Inspect { "Check files" } else { "Start over" }
+                let retry = u.retry_stage != .Closed && s.net.can_upload()
+                let size = action_width(mut v, "Discard upload", .CancelTransfer) + action_width(mut v, "Later", .BackTransfer) +
+                    (if retry { action_width(mut v, label, .RetryTransfer) } else { 0.0 })
+                let g = if width >= size + 54.0 { v.open_row("actions", ui.Box { gap: 22.0, align: .Center }) }
+                    else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+                if retry { action(mut v, t, label, .RetryTransfer, true) }
+                action(mut v, t, "Later", .BackTransfer)
+                action(mut v, t, "Discard upload", .CancelTransfer)
+                v.end(move g)
+                return
             } else if stage == .Uncertain {
                 if u.confirmed is .Some(p) {
                     if !p.operation.title.is_empty() { heading(mut v, t, p.operation.title) }

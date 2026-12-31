@@ -60,8 +60,8 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, count: u6
         tabs += action_width(mut v, section_name(section), .Navigate { section })
     }
     // Reserve the full toolbar even in Collections so changing tabs never moves the group.
-    let upload = if v.width() >= 520.0 { action_width(mut v, "Upload", .Upload) + 4.0 } else { 48.0 }
-    let add = if s.net.can_upload() { upload } else if !s.online() && s.local.loaded {
+    let upload = if v.width() >= 520.0 { action_width(mut v, s.net.upload_label(), .Upload) + 4.0 } else { 48.0 }
+    let add = if s.net.can_upload() || !s.net.saved_draft.is_empty() { upload } else if !s.online() && s.local.loaded {
         if v.width() >= 520.0 { action_width(mut v, "Add books", .AddBooks) + 4.0 } else { 48.0 }
     } else { 0.0 }
     let tools = if s.browser.section == .Home { add + (if s.multiple_libraries() { action_width(mut v, "Filters", .Filters) + 4.0 } else { 0.0 }) } else { add + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
@@ -334,7 +334,7 @@ priv fn draw_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette
         if s.return_point.is_some() && !grouped { action(mut v, t, "Back", .PreviousBook) }
         if grouped {
             let share = false
-            if section == .Series && safe_item(s.browser.group) && s.transfer_ready() && s.net.private_enabled() {
+            if section == .Series && safe_item(s.browser.group) && s.transfer_ready() && s.net.saved_draft.is_empty() && s.net.private_enabled() {
                 for g in groups {
                     if g.id != s.browser.group { continue }
                     for j in g.members {

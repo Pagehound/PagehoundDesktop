@@ -91,7 +91,7 @@ priv fn editions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, room: f32) 
                     }
                     let info = edition_text(b, ed)
                     if !info.is_empty() { v.text("detail", info, v.style(type_style(t.tint(0.74), 15.0))) }
-                    if s.net.advertised && (ed.audienceRevision ?? 0) > 0 && s.transfer_ready() &&
+                    if s.net.advertised && (ed.audienceRevision ?? 0) > 0 && s.transfer_ready() && s.net.saved_draft.is_empty() &&
                         ed.sharingActions is .Some(actions) && !actions.is_empty() {
                         let verb = if actions.contains("share") { "Share" } else { "Manage" }
                         let label = if audio { "$verb audiobook" } else { "$verb ebook" }

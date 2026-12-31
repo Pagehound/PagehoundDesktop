@@ -3,6 +3,13 @@ namespace pagehound_desktop
 fn State.transfer_event(mut s: State, msg: Msg) -> bool {
     if msg is .Upload || msg is .ManageAccess || msg is .ShareSeries {
         if !s.transfer_ready() { return true }
+        if !s.net.saved_draft.is_empty() {
+            if msg is .Upload && s.current.is_none() {
+                s.net.open_draft()
+                s.invalidate_cover()
+            }
+            return true
+        }
         let targets = s.net.targets()
         if msg is .Upload && s.current.is_none() && s.net.can_upload() {
             let .Some(a) = s.net.account else { return true }
@@ -39,6 +46,11 @@ fn State.transfer_event(mut s: State, msg: Msg) -> bool {
     if msg is .CancelTransfer || msg is .BackTransfer {
         if stage == .Commit || stage == .CancelDraft { return true }
         if msg is .BackTransfer {
+            if stage == .Recover {
+                s.net.transfer = Transfer {}
+                s.queue_covers()
+                return true
+            }
             if stage == .Decide { s.net.clear_review_art(); s.net.transfer.stage = .EditInfo; return true }
             if stage == .ConfirmShare && !s.net.transfer.skipped_choice {
                 s.net.clear_review_art()
@@ -72,6 +84,19 @@ fn State.transfer_event(mut s: State, msg: Msg) -> bool {
         s.net.transfer.sharing.action = "withdraw"
         s.net.transfer.message = ""
         s.net.transfer.stage = .Preview
+        return true
+    }
+    if msg is .RetryTransfer && stage == .Recover {
+        if s.net.saved_draft != s.net.transfer.draft || !s.net.can_upload() { return true }
+        let next = s.net.transfer.retry_stage
+        if next == .Inspect {
+            s.net.transfer.checking_draft = true
+            s.net.transfer.stage = .Inspect
+            s.net.transfer.retry_stage = .Closed
+        } else if next == .SelectFiles {
+            s.net.transfer.stage = .CancelDraft
+        } else { return true }
+        s.net.transfer.message = ""
         return true
     }
     if msg is .RetryTransfer && stage == .Failed {
@@ -278,7 +303,7 @@ fn Transfer.accepts_preview(u: Transfer, p: SharePreview) -> bool {
 // account while replacing the stale catalog. No reviewed choice survives.
 fn State.park_upload(mut s: State) -> bool {
     let u = s.net.transfer
-    if !s.net.advertised || u.files.is_empty() || u.cancel ||
+    if !s.net.advertised || u.files.is_empty() || u.cancel || u.checking_draft || u.stage == .Recover ||
         u.stage == .CancelDraft || u.stage == .Closed { return false }
     // Only the exact durable request may recover an interrupted publication.
     if u.confirmed is .Some(p) && (u.draft.is_empty() || p.draft != u.draft || !s.net.confirmation_ready()) { return false }
@@ -316,7 +341,8 @@ fn State.resume_upload(mut s: State) {
     s.net.transfer = move draft
 }
 
-// Best effort on normal exit. A published or uncertain change is never canceled.
+// Quitting keeps durable drafts for this device login. Stop the worker
+// before closing local handles, and leave confirmed operations untouched.
 fn State.abandon_draft(mut s: State) needs { HTTPS } {
     if s.net.parked_upload is .Some(saved) && s.net.transfer.stage == .Closed {
         s.net.transfer = saved.clone()
@@ -325,6 +351,16 @@ fn State.abandon_draft(mut s: State) needs { HTTPS } {
     let stage = s.net.transfer.stage
     if stage == .Start { s.net.transfer.cancel = true; return }
     if stage == .Commit || stage == .Uncertain || stage == .CancelDraft || s.net.transfer.draft.is_empty() { return }
+    if s.net.saved_draft == s.net.transfer.draft {
+        if s.net.job == .Transfer {
+            if s.net.request != 0 { HTTPS.drop(s.net.request) }
+            s.net.job = .Idle
+            s.net.request = 0
+        }
+        if s.net.retry == .Transfer { s.net.retry = .NoResume }
+        s.net.transfer = Transfer {}
+        return
+    }
     let old = s.net.request
     s.cancel_transfer()
     if old != 0 && old != s.net.request { HTTPS.drop(old) }

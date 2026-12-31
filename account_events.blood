@@ -646,6 +646,7 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     let handled = s.stream_event(msg, mut cmds)
     // Signing out clears the in-memory account before the normal pump.
     if msg is .SignOut && s.net.progress.dirty { s.prepare_places() }
+    if msg is .SignOut && !s.net.saved_draft.is_empty() { let _ = s.net.record_transfer("") }
     let old = s.net.request
     let previous = s.style_mode()
     let refresh = msg is .RefreshLook || msg is .Pick || msg is .ChooseStyle || msg is .FinishLook
@@ -682,7 +683,15 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
             let stage = s.net.transfer.stage
             let root = ui.key("window").child("page").child("transfer").child("stage-$stage")
             if stage == .ConfirmShare { cmds.focus(root.child("actions").child("cancel")) }
-            if stage == .SelectFiles { cmds.focus(root.child("actions").child("upload")) }
+            if stage == .Recover {
+                let retry = s.net.transfer.retry_stage == .Inspect && s.net.can_upload()
+                s.form_target(root.child("actions").child(if retry { "retry" } else { "Later" }), mut cmds)
+            }
+            if stage == .SelectFiles {
+                if s.net.transfer.library.is_empty() && !s.net.transfer.destinations.is_empty() {
+                    cmds.focus(root.child("destinations").child(s.net.transfer.destinations[0].id))
+                } else { cmds.focus(root.child("actions").child("upload")) }
+            }
             if stage == .EditInfo {
                 let u = s.net.transfer
                 if u.library.is_empty() && !u.destinations.is_empty() {

@@ -131,6 +131,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
         .ConfirmUpload { action } => "decision-$action"
         .CancelTransfer => "cancel"
         .SendFiles => "upload"
+        .RetryTransfer => "retry"
         .ReviewFiles => "review"
         .Existing { item: _ } => "open-existing"
         .Scope { value } => "scope-$value"
@@ -318,7 +319,7 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         if !s.online() && s.local.loaded && !s.local.blocked && (s.mini.is_none() || !s.player.playing) {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .AddBooks)
         }
-        if s.net.can_upload() && s.transfer_ready() {
+        if (s.net.can_upload() || !s.net.saved_draft.is_empty()) && s.transfer_ready() {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Upload)
         }
     }

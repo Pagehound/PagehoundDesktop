@@ -5,7 +5,7 @@ const PART_BYTES: u64 = 8388608
 @derive(Copy, Eq, std.Show)
 enum Stage {
     Closed, SelectFiles, Picking, Start, Send, Inspect, EditInfo, Review, Decide,
-    Commit, Uncertain, CancelDraft, Failed, Sharing, ChooseAction, Preview, ConfirmShare
+    Commit, Uncertain, Recover, CancelDraft, Failed, Sharing, ChooseAction, Preview, ConfirmShare
 }
 
 @derive(std.Json)
@@ -152,6 +152,7 @@ struct Transfer {
     preview: Option<SharePreview> = .None
     confirmed: Option<Confirmed> = .None
     skipped_choice: bool = false
+    checking_draft: bool = false
     cancel: bool = false
     open_item: str = ""
     focus: bool = false

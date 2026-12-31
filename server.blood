@@ -336,7 +336,14 @@ fn State.authenticated(mut s: State, data: str) {
             // replacing the catalog, even when the old target disappeared.
             if s.net.transfer.stage == .CancelDraft && safe_item(s.net.transfer.draft) {
                 let draft = s.net.transfer.draft.clone()
+                let path = s.net.confirm_path.clone()
+                let record = s.net.confirm_stored.clone()
                 s.await_catalog(true)
+                // Only retain the pending cancellation under this same login.
+                // The new catalog must rebuild every other transfer permission.
+                if unfinished(record) is .Some(old) && old.draftId == draft {
+                    s.net.restore_confirmation(path, record)
+                }
                 s.net.tokens = move tokens
                 s.net.account = .Some(move account)
                 s.net.transfer = Transfer { stage: .CancelDraft, draft, cancel: true,
