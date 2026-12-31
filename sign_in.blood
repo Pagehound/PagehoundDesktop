@@ -126,6 +126,7 @@ fn account_settings(mut v: ui.View<Msg>, s: State, t: Palette) {
             if !c.no_reading || c.managed_settings() { settings_link(mut v, t, "defaults", "Reading and listening", .Narration, .Defaults) }
             if s.download_settings_ready() { settings_link(mut v, t, "downloads", "Downloads", .Download, .Storage) }
             settings_link(mut v, t, "activity", "Activity", .Activity, .Jobs)
+            if s.may_install() && c.save.is_none() { settings_action(mut v, t, "themes", "Install a theme", .Appearance, .Themes { event: .Open }) }
             if s.may_import() { settings_action(mut v, t, "epub", "Convert to EPUB", .Convert, .ImportEpub { event: .Open }) }
             if s.may_invite() { settings_action(mut v, t, "invite", "Add reader", .AddReader, .Invite { event: .Open }) }
             if s.may_switch() { action(mut v, t, "On this device", .LocalLibrary) }

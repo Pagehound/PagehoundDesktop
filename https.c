@@ -168,6 +168,7 @@ static int fetch(Transfer *r) {
     if (*r->multipart) {
         const char *fields[] = { r->multipart, r->revision };
         for (size_t i = 0; i < 2; ++i) {
+            if (!*fields[i]) continue;
             if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, fields[i], -1, headers, 4608) ||
                 !WinHttpAddRequestHeaders(req, headers, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)) goto end;
         }
@@ -333,7 +334,7 @@ static int fetch(Transfer *r) {
     long status = -1;
     struct curl_slist *headers = curl_slist_append(NULL, *r->multipart ? r->multipart : r->file ? "Content-Type: application/octet-stream" : *r->body ? "Content-Type: application/json" : "Content-Type:");
     if (!headers) goto end;
-    if (*r->multipart) {
+    if (*r->revision) {
         struct curl_slist *next = curl_slist_append(headers, r->revision);
         if (!next) goto end;
         headers = next;
@@ -449,7 +450,8 @@ static char *copy_string(const char *prefix, const char *src, size_t n) {
 typedef struct {
     const char *revision, *boundary;
     size_t nr, nb;
-} ImageForm;
+    int theme;
+} PreviewForm;
 
 static const char *preview_type(const char *image, size_t n) {
     const char *type = NULL;
@@ -463,20 +465,28 @@ int32_t ph_image_supported(const char *image, size_t n) {
     return preview_type(image, n) != NULL;
 }
 
-static void make_preview(Transfer *r, const ImageForm *form, const char *image, size_t n) {
-    if (!form->nr || form->nr > 512 || form->nb != 36 || !n || n > 8388608) return;
+static void make_preview(Transfer *r, const PreviewForm *form, const char *image, size_t n) {
+    if ((!form->theme && !form->nr) || form->nr > 512 || form->nb != 36 || !n || n > 8388608) return;
     for (size_t i = 0; i < form->nr; ++i)
         if (form->revision[i] <= ' ' || form->revision[i] >= 127) return;
     for (size_t i = 0; i < form->nb; ++i)
         if (!form->boundary[i] || !strchr("0123456789abcdef-", form->boundary[i])) return;
-    const char *type = preview_type(image, n);
-    if (!type) return;
     snprintf(r->multipart, sizeof r->multipart, "Content-Type: multipart/form-data; boundary=%.36s", form->boundary);
-    snprintf(r->revision, sizeof r->revision, "X-Pagehound-Revision: %.*s", (int)form->nr, form->revision);
-    char head[256], tail[64];
-    int h = snprintf(head, sizeof head, "--%.36s\r\nContent-Disposition: form-data; name=\"file\"; "
-        "filename=\"image.%s\"\r\nContent-Type: image/%s\r\n\r\n", form->boundary, type, type);
-    int k = snprintf(tail, sizeof tail, "\r\n--%.36s--\r\n", form->boundary);
+    char head[256], tail[224];
+    int h, k;
+    if (form->theme) {
+        h = snprintf(head, sizeof head, "--%.36s\r\nContent-Disposition: form-data; name=\"file\"; "
+            "filename=\"theme.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n", form->boundary);
+        k = snprintf(tail, sizeof tail, "\r\n--%.36s\r\nContent-Disposition: form-data; name=\"licensed\"\r\n\r\non"
+            "\r\n--%.36s--\r\n", form->boundary, form->boundary);
+    } else {
+        const char *type = preview_type(image, n);
+        if (!type) return;
+        snprintf(r->revision, sizeof r->revision, "X-Pagehound-Revision: %.*s", (int)form->nr, form->revision);
+        h = snprintf(head, sizeof head, "--%.36s\r\nContent-Disposition: form-data; name=\"file\"; "
+            "filename=\"image.%s\"\r\nContent-Type: image/%s\r\n\r\n", form->boundary, type, type);
+        k = snprintf(tail, sizeof tail, "\r\n--%.36s--\r\n", form->boundary);
+    }
     if (h <= 0 || k <= 0 || (size_t)h >= sizeof head || (size_t)k >= sizeof tail) return;
     r->body_size = n + (size_t)h + (size_t)k;
     r->body = malloc(r->body_size);
@@ -487,7 +497,7 @@ static void make_preview(Transfer *r, const ImageForm *form, const char *image, 
 }
 
 static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const char *token, size_t nt,
-                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file, int want_error, SaveFile *save, const ImageForm *form) {
+                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file, int want_error, SaveFile *save, const PreviewForm *form) {
     if (nu < 9 || nu >= 8192 || memcmp(url, "https://", 8) || nt > 4096 ||
         nb > (file || form ? 8388608 : 524288) || limit > 32*1024*1024 || method < 0 || method > 2 ||
         !timeout_ms || timeout_ms > (file ? 1800000 : 180000)) return 0;
@@ -528,11 +538,18 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
     return (uintptr_t)r;
 }
 
+uint64_t ph_theme_preview(const char *url, size_t nu, const char *token, size_t nt,
+                          const char *boundary, size_t nb, const char *data, size_t n) {
+    if (!nt) return 0;
+    PreviewForm form = { NULL, boundary, 0, nb, 1 };
+    return start_transfer(1, url, nu, token, nt, data, n, 1048576, 90000, NULL, 0, 0, 0, 0, NULL, &form);
+}
+
 uint64_t ph_art_preview(const char *url, size_t nu, const char *token, size_t nt,
                         const char *revision, size_t nr, const char *boundary, size_t nb,
                         const char *image, size_t size) {
     if (!nt) return 0;
-    ImageForm form = { revision, boundary, nr, nb };
+    PreviewForm form = { revision, boundary, nr, nb, 0 };
     return start_transfer(1, url, nu, token, nt, image, size, 1048576, 180000, NULL, 0, 0, 0, 0, NULL, &form);
 }
 

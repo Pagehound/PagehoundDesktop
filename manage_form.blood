@@ -19,6 +19,7 @@ struct ManageAction {
     label: str
     confirmation: str = ""
     destructive: bool = false
+    colors: Vec<str> = []
     image: str = ""
     detail: str = ""
     fields: Vec<ManageField> = []

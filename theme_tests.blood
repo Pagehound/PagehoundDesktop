@@ -1,0 +1,261 @@
+namespace pagehound_desktop
+
+test "disposable Pagehound themes require permission and confirmation before changing account choices" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [], settings: .Account }
+        assert !s.may_install()
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        s.login.home = "$root/palettes/"
+        let other = State { books: [], settings: .Account, login: LoginStore { home: "$root/palettes-other/" } }
+        defer HTTPS.drop(s.net.request)
+        defer HTTPS.drop(other.net.request)
+        s.net.origin = "https://localhost:$n"
+        other.net.origin = s.net.origin.clone()
+        login_client(mut s, "matched")
+        login_client(mut other, "matched")
+        let c = ui.Cmds.new<Msg>()
+        s.settings = .Appearance
+        other.settings = .Appearance
+        let before = s.appearance.theme.clone()
+        s.theme_event(.Open, mut c)
+        exchange(mut s)
+        assert s.net.themes.page == .Browse && s.net.themes.installed.is_empty()
+        for name in ["Faint.json", "Dusk.jsonc", "Rosewood.vsix"] {
+            s.net.themes.select_file("$root/$name")
+            assert s.net.themes.page == .Permission
+            s.theme_event(.Upload, mut c)
+            assert s.net.themes.page == .Permission && !s.net.themes.waiting()
+            s.theme_event(.Licensed, mut c)
+            s.theme_event(.Upload, mut c)
+            exchange(mut s)
+            assert s.net.themes.data.is_empty()
+            if name == "Faint.json" {
+                assert s.net.themes.page == .Browse && s.net.themes.notice.contains("contrast")
+                continue
+            }
+            assert s.net.themes.page == .Preview && s.net.themes.colors.len() == 2
+            assert s.net.themes.detail.contains("generated") == (name == "Dusk.jsonc")
+            let id = s.net.themes.nonce.clone()
+            assert !s.appearance.offered(id)
+            s.theme_event(.Submit, mut c)
+            exchange(mut s)
+            assert s.net.themes.page == .Browse && s.net.themes.removal(id).is_some()
+            assert s.appearance.offered(id) && s.appearance.theme == before
+            if name == "Dusk.jsonc" {
+                other.theme_event(.Open, mut c)
+                exchange(mut other)
+                other.theme_event(.Remove { id }, mut c)
+                assert other.net.themes.page == .Remove
+            }
+        }
+        other.theme_event(.Submit, mut c)
+        exchange(mut other)
+        assert other.net.themes.page == .Browse && other.net.themes.notice.contains("changed")
+        assert other.net.themes.installed.len() == 2
+        for _ in 0..2 {
+            let id = s.net.themes.installed[0].id.clone()
+            s.theme_event(.Remove { id: id.clone() }, mut c)
+            assert s.net.themes.page == .Remove && s.net.themes.warning.contains("everyone")
+            s.theme_event(.Submit, mut c)
+            exchange(mut s)
+            assert s.net.themes.page == .Browse && s.net.themes.removal(id).is_none() && !s.appearance.offered(id)
+        }
+    }
+}
+
+priv fn theme_sample(admin: bool = true) -> State {
+    let s = manager()
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.admin = admin
+    a.install = true
+    s.net.account = .Some(move a)
+    s.net.update_look = false
+    assert s.may_install()
+    move s
+}
+
+fn check_theme_network(origin: str) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Random } {
+    let s = theme_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.net.origin = origin.clone()
+    s.net.tokens.accessToken = "theme"
+    s.login.home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+    s.theme_event(.Open, mut c)
+    exchange(mut s)
+    assert s.net.themes.page == .Browse
+    s.theme_event(.Query { text: "  Pine  " }, mut c)
+    s.theme_event(.Search, mut c)
+    exchange(mut s)
+    assert s.net.themes.page == .Results && s.net.themes.matches[0].label == "Pine"
+    s.theme_event(.Preview { index: 0 }, mut c)
+    exchange(mut s)
+    assert s.net.themes.page == .Preview && s.net.themes.colors.len() == 2
+    s.theme_event(.Back, mut c)
+    assert s.net.themes.page == .Results && s.net.themes.nonce.is_empty()
+    s.theme_event(.Preview { index: 0 }, mut c)
+    exchange(mut s)
+    assert s.net.themes.page == .Results && s.net.themes.notice.contains("verify")
+    assert s.net.themes.matches[0].name == "pine" && s.net.themes.query == "Pine"
+    s.theme_event(.Back, mut c)
+    assert s.net.themes.page == .Browse && s.net.themes.query == "Pine"
+    let q = ThemeDesk { page: .Uploading, data: [1,0,3] }
+    assert q.send("$origin/v1/preview/themes", "theme") == 0
+    q.licensed = true
+    let id = q.send("$origin/v1/preview/themes", "theme")
+    assert id != 0
+    defer HTTPS.drop(id)
+    wait_for_reply(id)
+    assert HTTPS.status(id) == 422
+}
+
+
+priv fn test_theme_list(admin: bool = true, count: u64 = 1) -> ManageForm {
+    let search = ManageAction { id: "search", label: "Search", fields: [ManageField { key: "q", kind: "text", required: true }] }
+    let form = ManageForm { changed: false, revision: if admin { "list" } else { "" },
+        sections: [ManageSection { actions: [move search] }, ManageSection { title: "Default theme" }] }
+    for i in 0..count {
+        let row = ManageSection { title: "Theme $i" }
+        if admin {
+            let offer = ManageAction { id: "remove", label: "Remove", confirmation: "Remove Theme $i?", destructive: true }
+            let _ = offer.values.insert("id", "color-$i")
+            row.actions.push(move offer)
+        }
+        form.sections.push(move row)
+    }
+    move form
+}
+
+priv fn installed_themes(admin: bool = true, count: u64 = 1) -> State {
+    let s = theme_sample(admin)
+    let c = ui.Cmds.new<Msg>()
+    s.theme_event(.Open, mut c)
+    s.schedule()
+    assert s.net.job == .Themes && s.request_for() is .Some(r) && r.body == "{\"area\":\"themes\"}"
+    reply(mut s, 200, std.json.encode(test_theme_list(admin, count)))
+    assert s.net.themes.page == .Browse
+    move s
+}
+
+priv fn theme_preview() -> ManageForm {
+    let install = ManageAction { id: "install", label: "Install theme", confirmation: "For everyone?",
+        colors: ["#FFffee", "#141011", "#3344aa", "#000000", "#ffffff", "#99eeff"] }
+    let _ = install.values.insert("nonce", "rose")
+    ManageForm { changed: false, revision: "rose", sections: [ManageSection { title: "Rose", actions: [move install] }] }
+}
+
+test "theme previews require all six colors, a matching receipt and explicit file permission" {
+    let s = installed_themes(false)
+    let c = ui.Cmds.new<Msg>()
+    assert s.net.themes.installed.len() == 2 && s.net.themes.removal("color-0").is_none()
+    s.theme_event(.Remove { id: "color-0" }, mut c)
+    assert s.net.themes.page == .Browse
+    for term in ["", " /home/reader/rose.vsix ", "C:\\local\\file.jsonc", std.text.repeat("a", 241)] {
+        s.theme_event(.Query { text: term.clone() }, mut c)
+        s.theme_event(.Search, mut c)
+        assert !s.net.themes.notice.is_empty() && s.net.themes.page == .Browse
+    }
+    assert theme_search_error("Light/Dark").is_empty()
+    assert !theme_search_error("folder/file.json").is_empty()
+    s.theme_event(.Query { text: "Autumn" }, mut c)
+    s.theme_event(.Search, mut c)
+    s.schedule()
+    reply(mut s, 429, "")
+    assert s.net.themes.query == "Autumn" && s.net.themes.page == .Browse
+    let list = test_theme_list()
+    list.revision = ""
+    let q = ThemeDesk {}
+    assert q.load(list, false) == .Invalid
+    let clash = test_theme_list(true, 2)
+    let _ = clash.sections[3].actions[0].values.insert("id", "color-0")
+    assert q.load(clash, true) == .Invalid
+    let preview = theme_preview()
+    preview.revision = "other"
+    assert !s.net.themes.preview(preview)
+    preview.revision = "rose"
+    preview.sections[0].actions[0].colors[4] = "#gggggg"
+    assert !s.net.themes.preview(preview)
+    preview.sections[0].actions[0].colors = ["#ff0022"]
+    assert !s.net.themes.preview(preview)
+    assert s.net.themes.nonce.is_empty() && s.net.themes.colors.is_empty()
+    s.net.themes.page = .Permission
+    s.net.themes.data = [0,1,2]
+    s.theme_event(.Upload, mut c)
+    assert s.net.themes.page == .Permission
+    s.theme_event(.Licensed, mut c)
+    s.theme_event(.Upload, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/preview/themes"
+    s.theme_event(.Back, mut c)
+    assert s.net.job == .Idle && s.net.themes.data.is_empty() && !s.net.themes.licensed
+    s.net.themes.origin = "https://other.invalid"
+    s.theme_event(.Search, mut c)
+    assert s.net.themes.page == .Closed
+}
+
+test "theme changes reload after uncertain replies and never repeat a write on renewal" {
+    let c = ui.Cmds.new<Msg>()
+    for remove in [true, false] {
+        for code in [-1i32, 401, 403, 409, 410, 429, 503, 200] {
+            let s = installed_themes()
+            if remove {
+                s.theme_event(.Remove { id: "color-0" }, mut c)
+                assert s.net.themes.page == .Remove
+            } else { assert s.net.themes.preview(theme_preview()) }
+            s.theme_event(.Submit, mut c)
+            s.schedule()
+            let .Some(r) = s.request_for() else { assert false; return }
+            assert r.body.contains(if remove { "\"revision\":\"list\"" } else { "\"revision\":\"rose\"" })
+            s.theme_event(.Back, mut c)
+            assert s.net.themes.page == .Saving
+            reply(mut s, code, "{\"changed\":false,\"sections\":[]}")
+            if code == 403 { assert s.net.reload && !s.may_install() && s.net.themes.page == .Closed; continue }
+            assert s.net.themes.page == .Loading && s.net.update_look && !s.net.themes.notice.is_empty()
+            assert s.net.themes.nonce.is_empty() && s.net.themes.remove.is_empty()
+            if code == 401 { assert s.net.job == .Renew }
+            else {
+                s.schedule()
+                assert s.request_for() is .Some(read) && read.body == "{\"area\":\"themes\"}"
+            }
+        }
+    }
+}
+
+test "theme keyboard reaches long lists, focuses Back before removal and returns to the same row" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for w in [320.0f32, 840.0] {
+            let s = installed_themes(true, 12)
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(w, 480.0)
+            let shell = ui.FakeShell {}
+            let c = ui.Cmds.new<Msg>()
+            let root = ui.key("window").child("page").child("themes")
+            s.theme_focus(mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, root.child("search").child("query"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("Choose theme file…"))
+            for i in 1..13 {
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, root, root.child("theme-$i").child("Remove…"))
+            }
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.themes.page == .Remove && s.net.themes.remove == "color-11"
+            expect_in_view(scene, root, root.child("Back"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("theme-12").child("Remove…"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            let page = ui.key("window").child("page").child("settings").child("appearance")
+            expect_in_view(scene, page, page.child("account").child("themes"))
+            s.theme_event(.Open, mut c)
+            s.theme_reply(403, "")
+            assert s.net.reload && !s.net.catalog_ready
+            s.theme_focus(mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, page, page.child("appearance").child("Theme"))
+        }
+    }
+}

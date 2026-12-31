@@ -99,6 +99,8 @@ Device books stay local. Matching an ebook to narration and syncing your place w
 
 **Theme** sets the colors. Try Paper & Ink in the light and Autumn in the dark by checking **Choose separate light and dark themes**.
 
+If your account can install themes, go to **Settings → Install a theme**. Choose a VSIX, JSON or JSONC file, or search Open VSX. Preview both styles before you make the theme available to everyone on your server. Each reader keeps their current choice.
+
 **Style** determines which colors you see. **System** follows your computer. **Light** and **Dark** keep one look all day. **Day & Night** switches at estimated sunrise and sunset. **High contrast** uses black on white and keeps your theme choices for later.
 
 <p>

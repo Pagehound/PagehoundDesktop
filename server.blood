@@ -14,6 +14,8 @@ extern service HTTPS {
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
     fn export_progress(handle: u64) -> i32 = "ph_export_progress"
     fn publish(handle: u64) -> i32 = "ph_publish"
+    fn pick_theme(mut out: [u8]) -> i32 = "ph_pick_theme"
+    fn theme_preview(url: [u8], token: [u8], boundary: [u8], data: [u8]) -> u64 = "ph_theme_preview"
     fn pick_image(mut out: [u8]) -> i32 = "ph_pick_image"
     fn image_supported(data: [u8]) -> i32 = "ph_image_supported"
     fn art_preview(url: [u8], token: [u8], revision: [u8], boundary: [u8], image: [u8]) -> u64 = "ph_art_preview"
@@ -59,6 +61,7 @@ fn State.request_for(s: State) -> Option<Request> {
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs | .WaveProbe | .RetryWave => s.work_request(bearer)
         .Art => c.art.request(s, bearer)
+        .Themes => c.themes.request(s, bearer)
         .ImportEpub => c.importer.request(s, bearer)
         .Invite => c.invitation.request(s, bearer)
         .Conversion => c.conversion.request(s, bearer)
@@ -170,7 +173,7 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.retry = .NoResume
         return
     }
-    if s.net.update_pairs && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
+    if s.net.update_pairs && s.net.themes.page == .Closed && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
         s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
         (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
         s.net.keep_settings = true
@@ -189,6 +192,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
         s.net.job = .SaveAnalysis
+    } else if s.net.themes.waiting() {
+        s.net.job = .Themes
     } else if s.net.importer.waiting() {
         s.net.job = .ImportEpub
     } else if s.net.invitation.waiting() {
@@ -526,6 +531,10 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
         // A manage write has no idempotency key. Renew only to read a new form.
+        if job == .Themes && s.net.themes.page != .Loading {
+            if s.net.themes.page == .Saving { s.net.update_look = true }
+            s.net.themes.reset("Your session changed. Check the latest themes before continuing.")
+        }
         if job == .ImportEpub && (s.net.importer.page == .Creating || s.net.importer.page == .Sending) {
             s.net.importer.list("Your session changed. Check the latest previews before continuing.")
         }
@@ -582,6 +591,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .Themes { s.theme_reply(-1, ""); return }
             if job == .ImportEpub { s.import_reply(-1, ""); return }
             if job == .Invite { s.invite_reply(-1, ""); return }
             if job == .Art { s.art_result(-1, []); return }
@@ -654,6 +664,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }
+    if job == .Themes { s.theme_reply(code, bytes.to_str() ?? ""); return }
     if job == .ImportEpub { s.import_reply(code, bytes.to_str() ?? ""); return }
     if job == .Invite { s.invite_reply(code, bytes.to_str() ?? ""); return }
     if job == .Art { s.art_result(code, move bytes); return }
@@ -867,6 +878,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         else if s.net.job == .Ebook && s.net.ranged is .Some(r) {
             HTTPS.range(std.bytes.of_str(url), std.bytes.of_str(req.token), std.bytes.of_str(r.tag), r.next, r.total)
         }
+        else if s.net.job == .Themes && s.net.themes.page == .Uploading { s.net.themes.send(url, req.token) }
         else if s.net.job == .Art && s.net.art.page == .Upload { s.net.art.send(url, req.token) }
         else { HTTPS.request(req.method, std.bytes.of_str(url), std.bytes.of_str(req.token),
             std.bytes.of_str(req.body), req.limit, req.timeout_ms,
@@ -874,6 +886,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
     if s.net.job == .SavePlace && s.net.request != 0 && s.net.progress.pending is .Some(p) {
         s.net.progress.sent = p.request.id.clone()
     }
+    if s.net.job == .Themes && s.net.themes.page == .Uploading { s.net.themes.data = [] }
     if s.net.job == .Login { s.net.clear_password() }
     if s.net.job == .Invite { s.net.invitation.secret = MaskedInput {} }
     if s.net.request == 0 {
@@ -884,6 +897,13 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
 // A rejected request never creates a handle to poll. Finish its local
 // journal transition now so the next frame can start the replacement load.
 fn State.request_failed(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.job == .Themes {
+        s.net.job = .Idle
+        s.net.retry = .Idle
+        if !s.net.themes.bound(s) { s.net.themes = ThemeDesk {}; return }
+        s.net.themes.reset("Couldn’t send the theme request.", .Failed)
+        return
+    }
     if s.net.job == .ImportEpub {
         s.net.job = .Idle
         s.net.retry = .Idle

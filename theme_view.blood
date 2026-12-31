@@ -1,0 +1,225 @@
+namespace pagehound_desktop
+
+fn ThemeDesk.select_file(mut q: ThemeDesk, path: str) needs { HTTPS, std.sys.Fs } {
+    if q.page != .Browse { return }
+    q.notice = "Choose a VSIX file up to 8 MB or a JSON or JSONC theme up to 1 MB."
+    let name = std.text.lower(path)
+    let archive = name.ends_with(".vsix")
+    if !(archive || name.ends_with(".json") || name.ends_with(".jsonc")) { return }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return }
+    if st.kind != .File || st.len == 0 || st.len > 8388608 || (!archive && st.len > 1048576) { return }
+    let handle = HTTPS.open_file(std.bytes.of_str(path))
+    if handle == 0 { return }
+    defer HTTPS.close_file(handle)
+    let size = HTTPS.file_size(handle)
+    if size != st.len { return }
+    let bytes = Vec.filled<u8>(size, 0)
+    if HTTPS.read_piece(handle, 0, mut bytes) == 0 { return }
+    let parts = std.text.split(path, if std.os.windows() { "\\" } else { "/" })
+    q.file = parts[parts.len()-1].clone()
+    q.data = move bytes
+    q.licensed = false
+    q.notice = ""
+    q.page = .Permission
+}
+
+fn State.pick_theme_file(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs } {
+    if s.net.themes.page != .Browse || !s.net.themes.bound(s) { return }
+    let data = Vec.filled<u8>(131073, 0)
+    let n = HTTPS.pick_theme(mut data)
+    if n == 0 { return }
+    if n > 1 && n.to_u64() <= data.len() && data[n.to_u64()-1] == 0 &&
+        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) {
+        s.net.themes.select_file(path)
+    } else { s.net.themes.notice = "Couldn’t choose a theme." }
+    s.theme_focus(mut cmds)
+}
+
+fn State.theme_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let page = ui.key("window").child("page")
+    let stage = s.net.themes.page
+    if stage == .Closed {
+        if s.settings == .Appearance {
+            let account = page.child("settings").child("appearance").child("account")
+            let focus = if s.may_install() && s.net.save.is_none() { account.child("themes") } else { s.review_trigger(.Theme) }
+            s.form_target(focus, mut cmds)
+        }
+        return
+    }
+    if stage == .Saving { return }
+    let root = page.child("themes")
+    if stage == .Browse && s.net.themes.notice.is_empty() {
+        s.form_target(root.child("search").child("query"), mut cmds)
+    } else { s.form_target(root.child(if s.net.themes.top() { "Settings" } else { "Back" }), mut cmds) }
+}
+
+fn ThemeDesk.top(q: ThemeDesk) -> bool { q.page == .Loading || q.page == .Browse || q.page == .Failed }
+
+fn State.theme_event(mut s: State, event: ThemeEvent, mut cmds: ui.Cmds<Msg>) {
+    let q = s.net.themes
+    let stage = q.page
+    if stage == .Closed {
+        if event is .Open && s.may_install() && s.settings == .Appearance && s.preview.is_none() &&
+            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
+            s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
+            s.net.themes = ThemeDesk { page: .Loading, origin: s.net.origin.clone(), server: s.net.server.clone(), actor: a.userId.clone() }
+            s.theme_focus(mut cmds)
+        }
+        return
+    }
+    if stage == .Saving { return }
+    let bound = q.bound(s)
+    if event is .Back || !bound {
+        if s.net.job == .Themes {
+            s.net.request = 0
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.job == .Renew && s.net.retry == .Themes { s.net.retry = .NoResume }
+        if !bound || q.top() { s.net.themes = ThemeDesk {} }
+        else {
+            let next = if (stage == .Preview || stage == .Fetching) && !q.matches.is_empty() { ThemePage.Results } else { ThemePage.Browse }
+            let target = ui.key("window").child("page").child("themes")
+            let focus = ui.Id.none()
+            if stage == .Remove {
+                for i in 0..q.installed.len() {
+                    if q.installed[i].id == q.remove { focus = target.child("theme-$i").child("Remove…") }
+                }
+            } else if next == .Results { focus = target.child("match-${q.index}") }
+            else if stage == .Permission || stage == .Uploading || stage == .Preview { focus = target.child("Choose theme file…") }
+            s.net.themes = ThemeDesk { page: next, origin: q.origin.clone(), server: q.server.clone(), actor: q.actor.clone(),
+                installed: q.installed.clone(), revision: q.revision.clone(), query: q.query.clone(),
+                matches: if next == .Results { q.matches.clone() } else { [] } }
+            if !focus.is_none() { s.form_target(focus, mut cmds); return }
+        }
+    } else if stage == .Failed && event is .Retry { s.net.themes.reset("") }
+    else if stage == .Browse {
+        if event is .Query { text } {
+            s.net.themes.query = text.clone()
+            s.net.themes.notice = ""
+            return
+        }
+        if event is .Search {
+            let query = q.query.trim()
+            let error = theme_search_error(query)
+            if !error.is_empty() {
+                s.net.themes.notice = error
+                s.form_target(ui.key("window").child("page").child("themes").child("search").child("query"), mut cmds)
+                return
+            }
+            s.net.themes.query = query.clone()
+            s.net.themes.page = .Searching
+            s.net.themes.notice = ""
+        } else if event is .Remove { id } && s.net.account is .Some(a) && a.admin && q.removal(id) is .Some(item) {
+            s.net.themes.remove = item.id.clone()
+            s.net.themes.warning = item.warning.clone()
+            s.net.themes.notice = ""
+            s.net.themes.page = .Remove
+        }
+    } else if stage == .Results && event is .Preview { index } && index < q.matches.len() {
+        s.net.themes.index = index
+        s.net.themes.notice = ""
+        s.net.themes.page = .Fetching
+    } else if stage == .Permission {
+        if event is .Licensed { s.net.themes.licensed = !q.licensed }
+        else if event is .Upload && q.licensed && !q.data.is_empty() { s.net.themes.page = .Uploading }
+    } else if (stage == .Preview || stage == .Remove) && event is .Submit { s.net.themes.page = .Saving }
+    if stage != s.net.themes.page { s.theme_focus(mut cmds) }
+}
+
+fn theme_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f32) {
+    let q = s.net.themes
+    if q.page != .Saving { v.key(.Escape, ui.Mods {}, .Themes { event: .Back }) }
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
+        style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        form_tabs(mut v)
+        v.scroll("themes", ui.Box { w: .Fixed { pt: std.num.min<f32>(width, 600.0) }, h: .Fill,
+            pad: ui.Insets.xy(0.0, 22.0), gap: 14.0 }) { mut v =>
+            if q.page != .Saving { action(mut v, t, if q.top() { "Settings" } else { "Back" }, .Themes { event: .Back }) }
+            if q.waiting() {
+                let status = match q.page {
+                    .Uploading => "Sending theme…"
+                    .Fetching => "Checking colors…"
+                    .Searching => "Searching Open VSX…"
+                    .Saving => if q.remove.is_empty() { "Installing theme…" } else { "Removing theme…" }
+                    _ => "Checking themes…"
+                }
+                account_text(mut v, t, "pending", status)
+                v.describe_live_polite()
+                return
+            }
+            let title = match q.page {
+                .Preview => q.name.clone()
+                .Permission => q.file.clone()
+                .Results => "Open VSX"
+                .Remove => ""
+                _ => "Install a theme"
+            }
+            if !title.is_empty() {
+                v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+                v.describe_heading()
+            }
+            if !q.notice.is_empty() {
+                account_text(mut v, t, "notice", q.notice)
+                v.describe_live_polite()
+            }
+            if q.page == .Failed { action(mut v, t, "Check themes", .Themes { event: .Retry }, true) }
+            if q.page == .Browse { theme_browse(mut v, q, t) }
+            if q.page == .Permission {
+                account_text(mut v, t, "upload", "Preview sends this file to your Pagehound server.")
+                setting_toggle(mut v, t, "licensed", "I have permission to use and share these colors.", .Themes { event: .Licensed }, q.licensed)
+                if q.licensed { action(mut v, t, "Preview colors", .Themes { event: .Upload }, true) }
+            }
+            if q.page == .Results {
+                if q.matches.is_empty() { account_text(mut v, t, "empty", "No themes found for “${q.query}”.") }
+                for i in 0..q.matches.len() {
+                    let item = q.matches[i]
+                    settings_action(mut v, t, "match-$i", item.label, .Appearance, .Themes { event: .Preview { index: i } }, "${item.ns} · ${item.version}")
+                }
+            }
+            if q.page == .Preview {
+                account_text(mut v, t, "source", q.detail)
+                v.row("colors", ui.Box { gap: 10.0 }) { mut v =>
+                    for i in 0..q.colors.len() {
+                        let tint = q.colors[i]
+                        let mode = if i == 0 { "Light" } else { "Dark" }
+                        v.col(mode, ui.Box { pad: ui.Insets.all(16.0), gap: 12.0, style: v.style(ui.Style {
+                            bg: .Some(tint.paper), border_w: 1.0, border: .Some(tint.tint(0.2)), radius: 10.0 }) }) { mut v =>
+                            glyph(mut v, "icon", .Book, 24.0, tint.accent)
+                            v.decorative()
+                            v.text("mode", mode, v.style(type_style(tint.ink, 22.0, ui.FACE_USER)))
+                        }
+                    }
+                }
+            }
+            if q.page == .Preview || q.page == .Remove {
+                account_text(mut v, t, "confirm", q.warning)
+                action(mut v, t, if q.page == .Remove { "Remove" } else { "Install theme" }, .Themes { event: .Submit }, true)
+            }
+        }
+        if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+    }
+}
+
+fn theme_browse(mut v: ui.View<Msg>, q: ThemeDesk, t: Palette) {
+    let spec = field_style(mut v, t)
+    v.row("search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("query", "Theme name", q.query, spec,
+            |move text| { .Themes { event: .Query { text: move text } } })
+        v.describe_label("Theme name on Open VSX")
+        v.on_key(.Enter, ui.Mods {}, .Themes { event: .Search })
+        action(mut v, t, "Search", .Themes { event: .Search })
+    }
+    account_text(mut v, t, "provider", "Your server sends searches to Open VSX.")
+    action(mut v, t, "Choose theme file…", .Themes { event: .Pick })
+    if !q.installed.is_empty() {
+        v.text("installed", "Installed", v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+        v.describe_heading()
+        for i in 0..q.installed.len() {
+            let item = q.installed[i]
+            v.row("theme-$i", ui.Box { align: .Center, gap: 8.0, min_h: 44.0 }) { mut v =>
+                v.text_box("name", item.name, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+                if !item.id.is_empty() { action(mut v, t, "Remove…", .Themes { event: .Remove { id: item.id.clone() } }, false, .None, true, "Remove ${item.name}") }
+            }
+        }
+    }
+}

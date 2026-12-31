@@ -1,0 +1,16 @@
+"""Build color-only samples inside a disposable Pagehound test directory."""
+import json
+from pathlib import Path
+import sys
+import zipfile
+
+root = Path(sys.argv[1])
+light = {"editor.background": "#fff6e8", "editor.foreground": "#352031", "textLink.foreground": "#a12746"}
+dark = {"editor.background": "#261d26", "editor.foreground": "#fff6e8", "textLink.foreground": "#f8b495"}
+(root / "Dusk.jsonc").write_text('// Synthetic theme\n' + json.dumps({"name": "Dusk", "colors": dark}))
+(root / "Faint.json").write_text(json.dumps({"name": "Faint", "colors": dict(light, **{"editor.foreground": "#ffffff"})}))
+manifest = {"displayName": "Rosewood", "contributes": {"themes": [{"path": "./day.json"}, {"path": "./night.json"}]}}
+with zipfile.ZipFile(root / "Rosewood.vsix", "w") as package:
+    package.writestr("extension/package.json", json.dumps(manifest))
+    package.writestr("extension/day.json", json.dumps({"colors": light}))
+    package.writestr("extension/night.json", json.dumps({"colors": dark}))

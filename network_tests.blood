@@ -100,6 +100,7 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         assert n >= 1024 && n <= 65535
         let origin = "https://localhost:$n"
         check_error_cases(origin)
+        check_theme_network(origin)
         let art = lookup_sample()
         art.net.origin = origin.clone()
         art.net.tokens.accessToken = "first"

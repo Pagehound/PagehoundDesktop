@@ -58,6 +58,8 @@ When you open Activity, Desktop requests the jobs visible to your account. It ch
 
 When you apply Theme or Style while signed in, Desktop saves that choice to your account if the server supports it.
 
+When you search for a theme, your server sends the search terms to Open VSX. Choosing a result asks the server to fetch that package. For a file on your computer, Desktop sends the contents to your server only after you confirm you can share the colors and choose **Preview colors**. It uses a generic filename. The server keeps one preview per account for up to 15 minutes. A new preview replaces it. Installing shares the theme with everyone on the server.
+
 ## Uploading and sharing books
 
 When you choose Upload, Desktop sends the selected filenames, sizes and file contents to your Pagehound server for inspection. It sends the destination and any title or author changes you make. The server can read embedded metadata and artwork. Cancelling an upload asks the server to discard the draft. Interrupted drafts can remain there until they expire.

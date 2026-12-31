@@ -116,6 +116,7 @@ if [ "${PAGEHOUND_TEST_EPUB_TOOL:-}" = yes ]; then
     pagehound promote-admin binder
 fi
 pagehound scan
+python3 tools/theme-fixtures "$dir"
 ffmpeg -v error -f lavfi -i color=c=teal:s=64x96 -frames:v 1 -threads 1 "$dir/portrait.jpg"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 LD_LIBRARY_PATH="$(dirname "$server")" "$server" --state "$dir/state" serve --bind "127.0.0.1:$port" \
@@ -179,6 +180,9 @@ for kind in ("mp3", "opus"):
         assert len(archive.namelist()) == 2 and all(x.endswith("." + kind) for x in archive.namelist()), archive.namelist()
 assert not list(root.glob("*/.pagehound-*.part"))
 VERIFY
+mkdir "$dir/palettes" "$dir/palettes-other"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound themes' --timeout 90
 mkdir "$dir/librarian" "$dir/invited"
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound add reader' --timeout 90

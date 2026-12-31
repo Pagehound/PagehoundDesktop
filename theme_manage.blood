@@ -1,0 +1,272 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum ThemePage { Closed, Loading, Browse, Searching, Results, Permission, Uploading, Fetching, Preview, Remove, Saving, Failed }
+
+enum ThemeEvent {
+    Open
+    Back
+    Retry
+    Query { text: str }
+    Search
+    Pick
+    Licensed
+    Upload
+    Preview { index: u64 }
+    Remove { id: str }
+    Submit
+}
+
+struct InstalledTheme {
+    name: str
+    id: str = ""
+    warning: str = ""
+}
+
+struct ThemePackage {
+    label: str
+    ns: str
+    name: str
+    version: str
+}
+
+struct ThemeDesk {
+    page: ThemePage = .Closed
+    actor: str = ""
+    origin: str = ""
+    server: Option<ServerId> = .None
+    revision: str = ""
+    installed: Vec<InstalledTheme> = []
+    query: str = ""
+    matches: Vec<ThemePackage> = []
+    index: u64 = 0
+    file: str = ""
+    data: Vec<u8> = []
+    licensed: bool = false
+    name: str = ""
+    detail: str = ""
+    colors: Vec<Palette> = []
+    nonce: str = ""
+    remove: str = ""
+    warning: str = ""
+    notice: str = ""
+}
+
+fn State.may_install(s: State) -> bool {
+    s.online() && s.net.catalog_ready && !s.net.grants_stale && s.net.account is .Some(a) && a.nativeManage && a.install
+}
+
+fn ThemeDesk.bound(q: ThemeDesk, s: State) -> bool {
+    s.may_install() && s.settings == .Appearance && s.net.account is .Some(a) && q.actor == a.userId &&
+        q.origin == s.net.origin && q.server == s.net.server
+}
+
+fn ThemeDesk.waiting(q: ThemeDesk) -> bool {
+    q.page == .Loading || q.page == .Searching || q.page == .Uploading || q.page == .Fetching || q.page == .Saving
+}
+
+fn ThemeDesk.reset(mut q: ThemeDesk, text: str, page: ThemePage = .Loading) {
+    q = ThemeDesk { actor: q.actor.clone(), origin: q.origin.clone(), server: q.server.clone(), page, notice: text.clone() }
+}
+
+fn Connection.leave_themes(mut c: Connection) {
+    if c.job != .Themes || c.request == 0 || c.themes.page != .Saving { c.themes = ThemeDesk {} }
+}
+
+fn ThemeDesk.load(mut q: ThemeDesk, form: ManageForm, admin: bool) -> GrantCheck {
+    if form.sections.is_empty() || form.sections.len() > 101 || form.sections[0].actions.len() != 1 { return .Invalid }
+    let search = form.sections[0].actions[0]
+    if search.id != "search" || search.destructive || !search.confirmation.is_empty() || !search.values.is_empty() ||
+        search.fields.len() != 1 || !search.fields[0].blank("q", "text") { return .Invalid }
+    if !form.revision.is_empty() && !manage_revision(form.revision) { return .Invalid }
+    if admin == form.revision.is_empty() { return .Changed }
+    let seen = std.Set.new<str>()
+    for i in 1..form.sections.len() {
+        let row = form.sections[i]
+        if row.title.len() > 640 || row.actions.len() > 1 { return .Invalid }
+        let entry = InstalledTheme { name: if row.title.trim().is_empty() { "Untitled theme" } else { row.title.clone() } }
+        if !row.actions.is_empty() {
+            let remove = row.actions[0]
+            if !admin || remove.id != "remove" || !remove.destructive || remove.confirmation.trim().is_empty() ||
+                remove.confirmation.len() > 1024 || !remove.fields.is_empty() || remove.values.len() != 1 { return .Invalid }
+            let .Some(id) = remove.values.lookup("id") else { return .Invalid }
+            if !safe_item(id) || id == "paper" || id == "same" || !seen.insert(id.clone()) { return .Invalid }
+            entry.id = id
+            entry.warning = remove.confirmation.clone()
+        }
+        q.installed.push(move entry)
+    }
+    q.revision = form.revision.clone()
+    q.page = .Browse
+    .Ready
+}
+
+priv fn package_part(part: str) -> bool {
+    if part.is_empty() || part.len() >= 120 || part.contains("..") || part == "." { return false }
+    for c in part.chars() {
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+            c != '-' && c != '_' && c != '.' && c != '+' { return false }
+    }
+    true
+}
+
+fn ThemeDesk.results(mut q: ThemeDesk, form: ManageForm) -> bool {
+    if !form.revision.is_empty() || form.sections.len() != 1 || form.sections[0].actions.len() > 20 { return false }
+    let entries: Vec<ThemePackage> = []
+    for a in form.sections[0].actions {
+        if a.id != "preview" || a.destructive || !a.confirmation.is_empty() || a.values.len() != 3 ||
+            !a.fields.is_empty() || a.label.len() > 660 { return false }
+        let .Some(ns) = a.values.lookup("ns") else { return false }
+        let .Some(name) = a.values.lookup("name") else { return false }
+        let .Some(version) = a.values.lookup("version") else { return false }
+        if !package_part(ns) || !package_part(name) || !package_part(version) { return false }
+        let label = std.text.strip_prefix(a.label, "Preview ") ?? a.label.clone()
+        entries.push(ThemePackage { label: if label.trim().is_empty() { name.clone() } else { label }, ns, name, version })
+    }
+    q.matches = move entries
+    q.page = .Results
+    true
+}
+
+fn ThemeDesk.preview(mut q: ThemeDesk, form: ManageForm) -> bool {
+    if !safe_item(form.revision) || form.sections.len() != 1 { return false }
+    let row = form.sections[0]
+    if row.actions.len() != 1 || row.title.len() > 640 || row.detail.len() > 1024 { return false }
+    let install = row.actions[0]
+    if install.id != "install" || install.destructive || install.confirmation.trim().is_empty() || install.confirmation.len() > 1024 ||
+        !install.fields.is_empty() || install.values.len() != 1 || install.values.lookup("nonce") != .Some(form.revision.clone()) ||
+        install.colors.len() != 6 { return false }
+    let pair: Vec<Palette> = []
+    for i in [0u64, 3] {
+        let .Some(paper) = rgb(install.colors[i]) else { return false }
+        let .Some(ink) = rgb(install.colors[i+1]) else { return false }
+        let .Some(accent) = rgb(install.colors[i+2]) else { return false }
+        pair.push(Palette { paper, ink, accent })
+    }
+    q.colors = move pair
+    q.nonce = form.revision.clone()
+    q.name = if row.title.trim().is_empty() { "Untitled theme" } else { row.title.clone() }
+    q.warning = install.confirmation.clone()
+    q.detail = row.detail.clone()
+    q.page = .Preview
+    true
+}
+
+fn ThemeDesk.removal(q: ThemeDesk, id: str) -> Option<InstalledTheme> {
+    if id.is_empty() { return .None }
+    for item in q.installed { if item.id == id { return .Some(item.clone()) } }
+    .None
+}
+
+fn theme_search_error(query: str) -> str {
+    if query.trim().is_empty() { return "Enter a theme name." }
+    let lower = std.text.lower(query)
+    if query.contains("\\") || query.starts_with("/") || query.starts_with("~/") || query.starts_with("./") ||
+        query.starts_with("../") || query.contains(":/") || query.contains(" /") ||
+        (query.contains("/") && (lower.ends_with(".vsix") || lower.ends_with(".json") || lower.ends_with(".jsonc"))) {
+        return "Use Choose theme file… to open a file."
+    }
+    if query.len() > 240 { return "Shorten the theme name." }
+    ""
+}
+
+fn ThemeDesk.request(q: ThemeDesk, s: State, bearer: str) -> Option<Request> {
+    if !q.bound(s) || !q.waiting() { return .None }
+    if q.page == .Uploading {
+        if !q.licensed || q.data.is_empty() || q.data.len() > 8388608 { return .None }
+        return .Some(Request { method: 1, token: bearer.clone(), path: "/v1/preview/themes" })
+    }
+    let values = Map.new<str, str>()
+    let action = ""
+    let revision = ""
+    if q.page == .Searching {
+        if !theme_search_error(q.query).is_empty() { return .None }
+        action = "search"
+        let _ = values.insert("q", q.query.clone())
+    } else if q.page == .Fetching {
+        if q.index >= q.matches.len() { return .None }
+        let item = q.matches[q.index]
+        action = "preview"
+        let _ = values.insert("ns", item.ns.clone())
+        let _ = values.insert("name", item.name.clone())
+        let _ = values.insert("version", item.version.clone())
+    } else if q.page == .Saving {
+        if q.warning.is_empty() { return .None }
+        if q.remove.is_empty() {
+            if !safe_item(q.nonce) || q.colors.len() != 2 { return .None }
+            revision = q.nonce.clone()
+            action = "install"
+            let _ = values.insert("nonce", q.nonce.clone())
+        } else {
+            if !(s.net.account is .Some(a) && a.admin) || !manage_revision(q.revision) || q.removal(q.remove).is_none() { return .None }
+            revision = q.revision.clone()
+            action = "remove"
+            let _ = values.insert("id", q.remove.clone())
+        }
+    }
+    let body = "{\"area\":\"themes\""
+    if !action.is_empty() { body.push(",\"action\":\"$action\",\"values\":${std.json.encode(values)}") }
+    if !revision.is_empty() { body.push(",\"revision\":${std.json.encode(revision)}") }
+    body.push("}")
+    .Some(Request { method: 1, token: bearer.clone(), path: "/v1/manage", body, timeout_ms: 90000 })
+}
+
+fn ThemeDesk.send(q: ThemeDesk, url: str, token: str) -> u64 needs { HTTPS, std.sys.Random } {
+    if q.page != .Uploading || !q.licensed { return 0 }
+    let .Ok(boundary) = try std.Uuid.v4() else { return 0 }
+    HTTPS.theme_preview(std.bytes.of_str(url), std.bytes.of_str(token), std.bytes.of_str(boundary.text()), q.data)
+}
+
+fn State.theme_reply(mut s: State, code: i32, data: str) {
+    if !s.net.themes.bound(s) { s.net.themes = ThemeDesk {}; return }
+    let page = s.net.themes.page
+    let removing = !s.net.themes.remove.is_empty()
+    if page == .Saving { s.net.update_look = true }
+    if code == 200 && (try std.json.decode<ManageForm>(data)) is .Ok(form) {
+        if page == .Saving && form.changed && form.sections.is_empty() {
+            s.net.themes.reset(if removing { "Theme removed." } else { "Theme installed." })
+            return
+        }
+        if !form.changed {
+            if page == .Loading && s.net.account is .Some(a) {
+                match s.net.themes.load(form, a.admin) {
+                    .Ready => return
+                    .Changed => {
+                        s.net.themes = ThemeDesk {}
+                        s.refresh_manage_grants(false, "Your theme permissions changed.")
+                        return
+                    }
+                    .Invalid => {}
+                }
+            }
+            if page == .Searching && s.net.themes.results(form) { return }
+            if (page == .Uploading || page == .Fetching) && s.net.themes.preview(form) { return }
+        }
+    }
+    if code == 403 {
+        s.net.themes = ThemeDesk {}
+        s.refresh_manage_grants(false, "Your permission to manage themes changed.")
+        return
+    }
+    if page == .Saving && (code < 1 || code == 200 || code == 408 || code >= 500) {
+        s.net.themes.reset("Couldn’t confirm the change. Check the installed themes.")
+        return
+    }
+    let reason = if code == 410 { "This preview expired. Preview the theme again." }
+        else if code == 409 && removing { "The installed themes changed. Check the list again." }
+        else if code == 409 { "This theme may already be installed or the server has reached its theme limit." }
+        else if code == 429 { "The server is busy. Try again shortly." }
+        else if code == 413 { "Choose a smaller theme file." }
+        else if code == 422 { "Choose a readable color theme with enough text contrast." }
+        else if code == 502 && page == .Fetching { "The server couldn’t verify this Open VSX theme." }
+        else if page == .Searching { "Couldn’t search Open VSX." }
+        else if page == .Loading { "Couldn’t load the installed themes." }
+        else { "Couldn’t finish the theme request." }
+    if page == .Searching || (page == .Fetching && (code == 429 || code == 502)) {
+        s.net.themes.page = if page == .Searching { .Browse } else { .Results }
+        s.net.themes.notice = reason
+    } else if page == .Loading {
+        let prior = s.net.themes.notice.clone()
+        s.net.themes.reset(if prior.is_empty() { reason } else { "$prior $reason" }, .Failed)
+    } else { s.net.themes.reset(reason) }
+}

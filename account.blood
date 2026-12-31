@@ -51,7 +51,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Invite, ImportEpub, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Invite, ImportEpub, Themes, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
@@ -75,6 +75,7 @@ struct Connection {
     renew_download: bool = false
     renewed_at: i64 = 0
     art: ArtEditor = ArtEditor {}
+    themes: ThemeDesk = ThemeDesk {}
     importer: ImportDesk = ImportDesk {}
     import_receipt: str = ""
     invitation: Invitation = Invitation {}
@@ -322,6 +323,7 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.originals = Originals {}
     s.net.renew_download = false
     s.net.close_art()
+    s.net.themes = ThemeDesk {}
     s.net.importer = ImportDesk {}
     s.net.import_receipt = ""
     s.net.invitation = Invitation {}

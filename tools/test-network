@@ -94,6 +94,20 @@ class Server(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/preview/themes":
+            assert auth == "Bearer theme"
+            assert self.headers.get_content_type() == "multipart/form-data"
+            boundary = self.headers.get_boundary()
+            assert UUID(boundary).version == 4
+            assert "X-Pagehound-Revision" not in self.headers
+            assert body == (
+                b"--" + boundary.encode() + b'\r\nContent-Disposition: form-data; name="file"; '
+                b'filename="theme.bin"\r\nContent-Type: application/octet-stream\r\n\r\n'
+                b"\x01\x00\x03\r\n--" + boundary.encode() +
+                b'\r\nContent-Disposition: form-data; name="licensed"\r\n\r\non\r\n--' +
+                boundary.encode() + b"--\r\n"
+            )
+            return self.reply(422, {"error": "theme rejected"})
         if self.path == "/v1/preview/covers/letter":
             assert auth == "Bearer first"
             assert self.headers.get_content_type() == "multipart/form-data"
@@ -108,6 +122,27 @@ class Server(BaseHTTPRequestHandler):
             )
             return self.reply(code, {"error": "image rejected"})
         op = json.loads(body)
+        if self.path == "/v1/manage" and auth == "Bearer theme":
+            package = dict(ns="local", name="pine", version="1.0")
+            step = hits[self.path, auth]
+            if step == 1:
+                assert op == dict(area="themes")
+                row = dict(title="Open VSX", actions=[dict(id="search", label="Search",
+                           fields=[dict(key="q", kind="text", required=True)])])
+                return self.reply(200, dict(changed=False, revision="list", sections=[row]))
+            if step == 2:
+                assert op == dict(area="themes", action="search", values=dict(q="Pine"))
+                row = dict(title="Search results", actions=[dict(id="preview", label="Preview Pine",
+                           detail="local · 1.0", values=package)])
+                return self.reply(200, dict(changed=False, sections=[row]))
+            assert op == dict(area="themes", action="preview", values=package)
+            if step == 4:
+                return self.reply(502, {"error": "package unavailable"})
+            assert step == 3
+            row = dict(title="Pine", detail="Local", actions=[dict(id="install", label="Install theme",
+                       confirmation="Available to everyone?", values=dict(nonce="nonce"),
+                       colors=["#ffffff", "#111111", "#117733", "#222222", "#eeeeee", "#aaffdd"])])
+            return self.reply(200, dict(changed=False, revision="nonce", sections=[row]))
         if self.path == "/v1/manage" and auth == "Bearer first":
             assert op == dict(area="covers", id="letter", action="search", revision="r1",
                               values=dict(source="open", query="Night Mail"))
@@ -162,6 +197,7 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+assert hits["/v1/manage", "Bearer theme"] == 4 and hits["/v1/preview/themes", "Bearer theme"] == 1
 assert hits["/v1/manage", "Bearer first"] == 1
 assert hits["/v1/art/image/expired", "Bearer first"] == 1 and hits["/v1/art/image/valid", "Bearer first"] == 2
 assert hits["/v1/preview/covers/letter", "Bearer first"] == 2

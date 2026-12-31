@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum PickKind { BOOKS, FOLDER, IMAGE_FILE };
+enum PickKind { BOOKS, FOLDER, IMAGE_FILE, THEME_FILE };
 
 #ifndef _WIN32
 static int add_path(char *out, size_t cap, size_t *used, const char *path) {
@@ -60,10 +60,11 @@ static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
     OPENFILENAMEW picker = {0};
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = GetActiveWindow();
-    picker.lpstrFilter = kind == IMAGE_FILE ? L"Images\0*.jpg;*.jpeg;*.png;*.webp\0" : L"Books and recordings\0*.epub;*.mp3;*.m4b;*.m4a\0";
+    picker.lpstrFilter = kind == THEME_FILE ? L"Color themes\0*.json;*.jsonc;*.vsix\0" :
+        kind == IMAGE_FILE ? L"Images\0*.jpg;*.jpeg;*.png;*.webp\0" : L"Books and recordings\0*.epub;*.mp3;*.m4b;*.m4a\0";
     picker.lpstrFile = names;
     picker.nMaxFile = len - 1;
-    picker.lpstrTitle = kind == IMAGE_FILE ? L"Choose an image" : L"Choose a book or recording";
+    picker.lpstrTitle = kind == THEME_FILE ? L"Choose a color theme" : kind == IMAGE_FILE ? L"Choose an image" : L"Choose a book or recording";
     picker.Flags = OFN_HIDEREADONLY | OFN_EXPLORER | (kind == BOOKS ? OFN_ALLOWMULTISELECT : OFN_DONTADDTORECENT) | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
     int result = -1;
     if (!GetOpenFileNameW(&picker)) {
@@ -113,9 +114,11 @@ static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
             id types = SEND(id, objc_getClass("NSMutableArray"), "array");
             const char *extensions[] = {"epub", "mp3", "m4a", "m4b"};
             const char *images[] = {"jpg", "jpeg", "png", "webp"};
-            for (size_t i = 0; i < sizeof extensions / sizeof extensions[0]; ++i) {
+            const char *themes[] = {"json", "jsonc", "vsix"};
+            size_t count_types = kind == THEME_FILE ? sizeof themes / sizeof themes[0] : sizeof extensions / sizeof extensions[0];
+            for (size_t i = 0; i < count_types; ++i) {
                 id ext = ((id (*)(id,SEL,const char *))objc_msgSend)(
-                    (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),kind == IMAGE_FILE ? images[i] : extensions[i]);
+                    (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),kind == THEME_FILE ? themes[i] : kind == IMAGE_FILE ? images[i] : extensions[i]);
                 ((void (*)(id,SEL,id))objc_msgSend)(types,sel_registerName("addObject:"),ext);
             }
             ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setAllowedFileTypes:"),types);
@@ -166,22 +169,24 @@ static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
     GTK(void, g_slist_free_full, (Link *, void (*)(void *)));
     GTK(void, g_free, (void *));
     if (!gtk_init_check(NULL, NULL)) return -1;
-    void *picker = gtk_file_chooser_native_new(folder ? "Choose a folder" : kind == IMAGE_FILE ? "Choose an image" : "Choose a book or recording",
+    void *picker = gtk_file_chooser_native_new(folder ? "Choose a folder" : kind == THEME_FILE ? "Choose a color theme" : kind == IMAGE_FILE ? "Choose an image" : "Choose a book or recording",
         NULL, folder ? 2 : 0, "Choose", "Cancel");
     if (!picker) return -1;
     gtk_file_chooser_set_select_multiple(picker, kind == BOOKS);
     if (!folder) {
         void *filter = gtk_file_filter_new();
-        gtk_file_filter_set_name(filter, kind == IMAGE_FILE ? "Images" : "Books and recordings");
+        gtk_file_filter_set_name(filter, kind == THEME_FILE ? "Color themes" : kind == IMAGE_FILE ? "Images" : "Books and recordings");
         // GPatternSpec has no bracket classes. Include each case permutation.
         const char *types[] = {"*.epub", "*.mp3", "*.m4a", "*.m4b"};
         const char *images[] = {"*.jpg", "*.jpeg", "*.png", "*.webp"};
-        for (size_t i = 0; i < sizeof types / sizeof types[0]; ++i) {
-            const char *type = kind == IMAGE_FILE ? images[i] : types[i];
+        const char *themes[] = {"*.json", "*.jsonc", "*.vsix"};
+        size_t count_types = kind == THEME_FILE ? sizeof themes / sizeof themes[0] : sizeof types / sizeof types[0];
+        for (size_t i = 0; i < count_types; ++i) {
+            const char *type = kind == THEME_FILE ? themes[i] : kind == IMAGE_FILE ? images[i] : types[i];
             unsigned count = 1;
             for (const char *s = type; *s; ++s) if (*s >= 'a' && *s <= 'z') count *= 2;
             for (unsigned mask = 0; mask < count; ++mask) {
-                char pattern[7];
+                char pattern[sizeof "*.jsonc"];
                 strcpy(pattern, type);
                 unsigned bit = 1;
                 for (char *p = pattern + 2; *p; ++p) {
@@ -216,6 +221,7 @@ static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
 #endif
 
 int32_t ph_pick(char *out, size_t cap) { return choose_open(out, cap, BOOKS); }
+int32_t ph_pick_theme(char *out, size_t cap) { return choose_open(out, cap, THEME_FILE); }
 int32_t ph_pick_image(char *out, size_t cap) { return choose_open(out, cap, IMAGE_FILE); }
 #ifndef _WIN32
 int32_t ph_pick_folder(char *out, size_t cap) { return choose_open(out, cap, FOLDER); }
