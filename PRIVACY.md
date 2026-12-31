@@ -24,6 +24,8 @@ Convert to EPUB sends your file name search and selected file identifier to your
 
 When you open Administration, your server sends its settings, library names and account management information, including users and their access. Desktop keeps the settings in memory while the panel is open. Saving sends the reviewed section and its revision to your server. A manual scan sends a separate request.
 
+Users lets administrators search the returned list on this computer. The server supplies device descriptions, expiry times and identifiers for sign-out. Creating a user or resetting a password sends the new password to your server over HTTPS. Desktop masks the password, omits it from the review screen and clears the password field after submission or discard. It does not save that password to disk or the credential store. Signing out this computer removes its saved session, downloads and offline places.
+
 When a manager adds a reader, Desktop sends the new username, password and selected shared libraries to the Pagehound server. Desktop masks this password and does not save it to disk or the system credential store. Closing the form clears the draft. If the server’s reply is lost, Desktop does not automatically repeat the request.
 
 Find image suggests a search from the book title and author or the author’s name. You can edit it first. When you submit the search, your Pagehound server sends the search text to the selected catalog, Open Library or Audible. This can disclose titles from a private library. Desktop requests previews from your server. Browsing results and going back do not save an image.

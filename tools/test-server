@@ -197,3 +197,7 @@ bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certific
 mkdir "$dir/admin" "$dir/admin-other"
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound server administration' --timeout 100
+# This resets the synthetic administrator's password, so it must finish last.
+mkdir "$dir/owner" "$dir/first" "$dir/second"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound users' --timeout 100

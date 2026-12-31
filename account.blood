@@ -81,6 +81,7 @@ struct Connection {
     import_receipt: str = ""
     invitation: Invitation = Invitation {}
     grants_stale: bool = false
+    verifying_signout: bool = false
     conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}
@@ -417,6 +418,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.clock = library.clock
     s.net.restoring = false
     s.net.catalog_ready = true
+    s.net.verifying_signout = false
     if first { s.browser.section = .Home }
     else if prior is .Some(view) { s.restore_view(view) }
     s.artwork.reconcile = true

@@ -1,0 +1,177 @@
+namespace pagehound_desktop
+
+priv fn Members.begin_action(mut m: Members, index: u64) {
+    m.action = index
+    m.notice = ""
+    m.draft = []
+    m.secret = MaskedInput {}
+    let action = m.rows[m.row].actions[index]
+    for f in action.fields { m.draft.push(f.value.clone()) }
+    m.page = if action.fields.is_empty() { .Review } else { .Edit }
+}
+
+priv fn Members.leave_edit(mut m: Members) -> str {
+    m.secret = MaskedInput {}
+    m.draft = []
+    m.page = if m.row == 0 { .List } else if m.rows[m.row].actions[m.action].id == "revoke-user" { .Devices } else { .Account }
+    if m.row == 0 { return "create" }
+    "operation-${m.action}"
+}
+
+priv fn Members.back_to_parent(mut m: Members) -> str {
+    m.notice = ""
+    match m.page {
+        .Pick | .Libraries => {
+            m.page = m.back
+            m.rows[m.row].actions[m.action].fields[m.field].key.clone()
+        }
+        .Rules => { m.page = .Edit; "rules" }
+        .Review => {
+            if m.draft.is_empty() { return m.leave_edit() }
+            m.page = .Edit
+            "Review changes"
+        }
+        .Edit => {
+            if !m.dirty() { return m.leave_edit() }
+            m.page = .Discard
+            "Back"
+        }
+        .Discard => { m.page = .Edit; "Back" }
+        .Devices => { m.page = .Account; "devices" }
+        .Account => {
+            m.page = .List
+            let rows = m.matches()
+            for i in m.offset..std.num.min<u64>(rows.len(), m.offset + MEMBER_WINDOW) {
+                if rows[i] == m.row { return "user-${m.row}" }
+            }
+            "find"
+        }
+        .List => "users"
+    }
+}
+
+priv fn Members.field_change(mut m: Members, key: str, text: str, own: bool) -> str {
+    let f = m.rows[m.row].actions[m.action].fields[m.field]
+    if f.key != key || !f.offered_value(text) { return "" }
+    if m.page == .Pick {
+        m.draft[m.field] = text.clone()
+        m.page = m.back
+        return key.clone()
+    }
+    let ids = selected_grants(m.draft[m.field])
+    if own && selected_grants(f.value).contains(text) { return "" }
+    let chosen: Vec<str> = []
+    for item in f.choices {
+        if ids.contains(item.value) != (item.value == text) { chosen.push(item.value.clone()) }
+    }
+    // Server grants are sorted by ID, but choices are sorted by library name.
+    // Restore the original CSV if toggling has returned to the same set.
+    let assigned = selected_grants(f.value)
+    let same = assigned.len() == chosen.len()
+    for id in chosen { if !assigned.contains(id) { same = false; break } }
+    m.draft[m.field] = if same { f.value.clone() } else { std.text.join(chosen, ",") }
+    ""
+}
+
+priv fn Members.edit_event(mut m: Members, event: MemberEvent, actor: str) -> str {
+    if event is .Review && m.page == .Edit {
+        let fields = m.rows[m.row].actions[m.action].fields
+        for i in 0..fields.len() {
+            if fields[i].kind == "text" { m.draft[i] = m.draft[i].trim().clone() }
+        }
+        m.notice = m.problem(actor)
+        if m.notice.is_empty() { m.page = .Review }
+        return "Back"
+    }
+    let fields = m.rows[m.row].actions[m.action].fields
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if member_rule(f.key) != (m.page == .Rules) || (m.page == .Rules && !m.rule_applies(f.key)) { continue }
+        if event is .Change { key, text } && key == f.key && f.kind == "text" {
+            m.draft[i] = text.clone()
+            m.notice = ""
+        } else if event is .Next && f.key == "password" { return "password" }
+        else if event is .Password { change } && f.key == "password" {
+            if !(change.operation is .Select) { m.notice = "" }
+            if !m.secret.edit(change.clone()) {
+                m.secret = MaskedInput {}
+                m.notice = "Use a single line up to 1,024 bytes."
+                return "Back"
+            }
+        } else if event is .Rules && f.key == "role" && m.rule_applies("upload") {
+            m.page = .Rules
+            return "Back"
+        } else if event is .Field { key } && key == f.key {
+            if f.kind == "toggle" { m.draft[i] = if m.draft[i] == "1" { "0" } else { "1" } }
+            else if f.kind == "choice" || f.kind == "multi" {
+                m.back = m.page
+                m.field = i
+                m.page = if f.kind == "choice" { .Pick } else { .Libraries }
+                m.notice = ""
+                if m.page == .Pick {
+                    for j in 0..f.choices.len() { if f.choices[j].value == m.draft[i] { return "choice-$j" } }
+                }
+                return "Back"
+            }
+        }
+    }
+    ""
+}
+
+fn Administration.users_event(mut q: Administration, event: AdminEvent) -> ui.Id {
+    let root = admin_root()
+    if q.page == .Home && !q.members.rows.is_empty() && event is .Users { event: .Open } {
+        q.page = .Users
+        q.notice = ""
+        return root.child("find")
+    }
+    if q.page != .Users { return ui.Id.none() }
+    if event is .Back {
+        let list = q.members.page == .List
+        let focus = q.members.back_to_parent()
+        if list { q.page = .Home }
+        return root.child(focus)
+    }
+    let .Users { event: change } = event else { return ui.Id.none() }
+    if change is .Confirm && q.members.page == .Review {
+        if !q.members.problem(q.actor).is_empty() { return ui.Id.none() }
+        q.members.sending = true
+        q.page = .Saving
+        return ui.Id.none()
+    }
+    let key = q.members.change(change, q.actor)
+    if key.is_empty() { ui.Id.none() } else { root.child(key) }
+}
+
+priv fn Members.change(mut m: Members, event: MemberEvent, actor: str) -> str {
+    if m.page == .List {
+        if event is .Filter { text } {
+            m.filter = text.clone()
+            m.offset = 0
+        } else if event is .Page { offset } && offset < m.matches().len() && offset % MEMBER_WINDOW == 0 {
+            m.offset = offset
+            return "find"
+        } else if event is .User { row } && row < m.rows.len() && !m.rows[row].actions.is_empty() {
+            m.row = row
+            m.notice = ""
+            if row == 0 { m.begin_action(0); return "username" }
+            m.page = .Account
+            return "Back"
+        }
+    } else if m.page == .Account || m.page == .Devices {
+        if event is .Devices { m.page = .Devices; return "Back" }
+        if event is .Action { index } && index < m.rows[m.row].actions.len() {
+            let id = m.rows[m.row].actions[index].id.clone()
+            if (id == "revoke-user") != (m.page == .Devices) { return "" }
+            m.begin_action(index)
+            if id == "reset-password" { return "password" }
+            if id == "edit-user" { return "username" }
+            return "Back"
+        }
+    } else if m.page == .Edit || m.page == .Rules { return m.edit_event(event, actor) }
+    else if (m.page == .Pick || m.page == .Libraries) && event is .Change { key, text } {
+        let own = member_account(m.rows[m.row]) == actor
+        return m.field_change(key, text, own)
+    } else if m.page == .Discard && event is .Discard { return m.leave_edit() }
+    ""
+}

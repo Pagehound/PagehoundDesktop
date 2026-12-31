@@ -1,0 +1,406 @@
+namespace pagehound_desktop
+
+priv fn member_do(mut s: State, move event: MemberEvent) {
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Users { event: move event }, mut c)
+}
+
+priv fn member_pass(mut s: State, password: str) {
+    let cursor = s.net.admin.members.secret.field.selection
+    member_do(mut s, .Password { change: ui.FieldChange { operation: .Paste, text: password.clone(), selection: cursor } })
+}
+
+priv fn member_back(mut s: State) {
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Back, mut c)
+}
+
+priv fn member_user(mut s: State, name: str) {
+    let index: u64 = 0
+    for i in 1..s.net.admin.members.rows.len() {
+        if s.net.admin.members.rows[i].title == name { index = i }
+    }
+    assert index > 0
+    member_do(mut s, .User { row: index })
+    assert s.net.admin.members.page == .Account
+}
+
+priv fn member_choose(mut s: State, action: str, all: bool = false) {
+    if action == "revoke-user" { member_do(mut s, .Devices) }
+    let m = s.net.admin.members
+    let actions = m.rows[m.row].actions
+    let index = actions.len()
+    for i in 0..actions.len() {
+        if actions[i].id == action && (action != "revoke-user" || actions[i].detail.is_empty() == all) { index = i; break }
+    }
+    assert index < actions.len()
+    member_do(mut s, .Action { index })
+}
+
+priv fn member_send(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.admin.members.page == .Edit { member_do(mut s, .Review) }
+    assert s.net.admin.members.page == .Review
+    member_do(mut s, .Confirm)
+    assert s.net.admin.page == .Saving
+    s.pump(false)
+    assert s.net.admin.members.secret.value.is_empty()
+    exchange(mut s)
+}
+
+priv fn member_active(s: State) -> bool needs { HTTPS, std.sys.Clock } {
+    let req = HTTPS.request(0, std.bytes.of_str("${s.net.origin}/v1/appearance"), std.bytes.of_str(s.net.tokens.accessToken),
+        std.bytes.of_str(""), 1048576, 5000, 0)
+    assert req != 0
+    defer HTTPS.drop(req)
+    wait_for_reply(req)
+    let code = HTTPS.status(req)
+    assert code == 200 || code == 401
+    code == 200
+}
+
+priv fn member_admin(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    s.settings = .Appearance
+    s.admin_event(.Open, mut c)
+    exchange(mut s)
+    assert s.net.admin.page == .Home
+    member_do(mut s, .Open)
+    assert s.net.admin.page == .Users
+}
+
+priv fn member_signin(root: str, name: str, password: str, url: str) -> State needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let s = State { books: [], settings: .Account, login: LoginStore { home: root.clone() } }
+    s.net.origin = url.clone()
+    s.net.username = name.clone()
+    s.net.password = password.clone()
+    s.net.usage.now = wall_ms()
+    s.begin_login()
+    exchange(mut s)
+    assert s.online() && member_active(s)
+    move s
+}
+
+test "disposable Pagehound users edit grants and invalidate exactly the selected devices" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let offline = State { books: [], settings: .Appearance }
+        member_do(mut offline, .Open)
+        assert offline.net.admin.page == .Closed
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let url = "https://localhost:$n"
+        let s = member_signin("$root/owner/", "matched", "sample-local-127", url)
+        member_admin(mut s)
+        member_do(mut s, .User { row: 0 })
+        member_do(mut s, .Change { key: "username", text: "  Rosewood  " })
+        member_pass(mut s, "sample-local-127")
+        member_do(mut s, .Field { key: "libraries" })
+        let lib = ""
+        for f in s.net.admin.members.rows[0].actions[0].fields {
+            if f.key == "libraries" {
+                assert f.choices.len() >= 5
+                for item in f.choices { if item.label == "Match" { lib = item.value.clone() } }
+            }
+        }
+        assert !lib.is_empty()
+        member_do(mut s, .Change { key: "libraries", text: lib.clone() })
+        member_back(mut s)
+        member_do(mut s, .Change { key: "quota", text: "5 GB" })
+        member_send(mut s)
+        assert s.net.admin.members.notice == "User added."
+        let first = member_signin("$root/first/", "Rosewood", "sample-local-127", url)
+        assert first.books.len() == 1 && first.net.account is .Some(a) && !a.download
+        member_user(mut s, "Rosewood")
+        member_choose(mut s, "edit-user")
+        member_do(mut s, .Field { key: "download" })
+        member_do(mut s, .Field { key: "role" })
+        member_do(mut s, .Change { key: "role", text: "manager" })
+        member_do(mut s, .Rules)
+        member_do(mut s, .Field { key: "invite" })
+        member_do(mut s, .Change { key: "invite", text: "allow" })
+        member_back(mut s)
+        member_send(mut s)
+        assert s.net.admin.members.notice == "Account saved." && !member_active(first)
+        first = member_signin("$root/first/", "Rosewood", "sample-local-127", url)
+        assert first.net.account is .Some(a) && a.download && a.invite
+        member_back(mut s)
+        member_back(mut s)
+        member_back(mut s)
+        member_admin(mut s)
+        member_user(mut s, "Rosewood")
+        member_choose(mut s, "revoke-user", true)
+        let second = member_signin("$root/second/", "Rosewood", "sample-local-127", url)
+        member_send(mut s)
+        assert s.net.admin.page == .Closed && member_active(first) && member_active(second)
+        member_admin(mut s)
+        member_user(mut s, "Rosewood")
+        member_choose(mut s, "revoke-user")
+        member_send(mut s)
+        assert member_active(first) != member_active(second)
+        member_choose(mut s, "revoke-user", true)
+        member_send(mut s)
+        assert !member_active(first) && !member_active(second)
+        first = member_signin("$root/first/", "Rosewood", "sample-local-127", url)
+        member_choose(mut s, "disable-user")
+        member_send(mut s)
+        assert s.net.admin.members.notice == "Account disabled." && !member_active(first)
+        member_choose(mut s, "enable-user")
+        member_send(mut s)
+        assert s.net.admin.members.notice == "Account reactivated."
+        first = member_signin("$root/first/", "Rosewood", "sample-local-127", url)
+        member_choose(mut s, "reset-password")
+        member_pass(mut s, "sample-local-128")
+        member_send(mut s)
+        assert !member_active(first)
+        first = member_signin("$root/first/", "Rosewood", "sample-local-128", url)
+        member_back(mut s)
+        member_user(mut s, "matched (you)")
+        member_choose(mut s, "reset-password")
+        member_pass(mut s, "sample-local-129")
+        member_send(mut s)
+        assert !s.online() && s.login.forget && s.kept.purge && member_active(first)
+    }
+}
+
+priv fn people_form(actor: str, total: u64 = 2) -> ManageForm {
+    let form = admin_form()
+    form.sections = [form.sections[0].clone()]
+    let choices: Vec<ManageChoice> = [ManageChoice { value: "grant", label: "East" }, ManageChoice { value: "other", label: "West" }]
+    let password = ManageField { label: "Password", key: "password", required: true, kind: "password" }
+    for i in 0..total {
+        let own = i == 1
+        let name = if own { "Admin" } else if i == 0 { "" } else { "Reader $i" }
+        let fields: Vec<ManageField> = [ManageField { label: "Username", key: "username", value: name.clone(), kind: "text", required: true }]
+        if i == 0 { fields.push(password.clone()) }
+        if !own {
+            fields.push(ManageField { key: "role", label: "Role", value: "user", kind: "choice", choices: [
+                ManageChoice { value: "user", label: "Reader" }, ManageChoice { value: "manager", label: "Manager" },
+                ManageChoice { value: "admin", label: "Administrator" }] })
+        }
+        fields.push(ManageField { key: "libraries", label: "Shared libraries", value: if own { "grant" } else { "" },
+            kind: "multi", choices: choices.clone() })
+        fields.push(ManageField { key: "download", label: "Allow downloads", kind: "toggle", value: if own { "1" } else { "0" } })
+        fields.push(ManageField { key: "quota", label: "Storage", kind: "text" })
+        if !own {
+            for k in ["invite","upload","private_upload","manage_shared","analyze","convert","metadata","install"] {
+                fields.push(ManageField { key: k.clone(), label: k.clone(), kind: "choice", value: "default", choices: [
+                    ManageChoice { value: "default", label: "Use role" }, ManageChoice { value: "allow", label: "Allow" },
+                    ManageChoice { value: "deny", label: "Deny" }] })
+            }
+        }
+        if i == 0 {
+            form.sections.push(ManageSection { title: "Users", actions: [ManageAction { id: "create-user", label: "Add user", fields: move fields }] })
+            continue
+        }
+        let values = Map.new<str, str>()
+        let _ = values.insert("id", if own { actor.clone() } else { "user-$i" })
+        let _ = values.insert("rev", "etag-$i")
+        let actions: Vec<ManageAction> = [ManageAction { id: "edit-user", label: "Save", confirmation: "Sign out?", values: values.clone(), fields: move fields },
+            ManageAction { id: "reset-password", label: "Reset", values: values.clone(), fields: [password.clone()], confirmation: "Reset?", destructive: true }]
+        let _ = values.insert("session", "opaque-$i")
+        actions.push(ManageAction { id: "revoke-user", label: "Sign out all devices", values: move values, confirmation: "All devices?", destructive: true })
+        form.sections.push(ManageSection { title: name.clone(), actions: move actions })
+    }
+    move form
+}
+
+priv fn member_sample(total: u64 = 2) -> State {
+    let s = theme_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Open, mut c)
+    s.schedule()
+    let data = std.json.encode(people_form(s.net.admin.actor, total))
+    reply(mut s, 200, data)
+    member_do(mut s, .Open)
+    assert s.net.admin.page == .Users
+    move s
+}
+
+test "users bind each operation to its offered identity, revision and device set" {
+    let invalid = people_form("actor")
+    let desk = Members {}
+    assert desk.load(invalid, "actor")
+    let _ = invalid.sections[2].actions[2].values.insert("id", "other")
+    assert !desk.load(invalid, "actor")
+    invalid = people_form("actor")
+    let _ = invalid.sections[2].actions[2].values.insert("session", "")
+    assert !desk.load(invalid, "actor")
+    invalid = people_form("actor")
+    invalid.sections[1].actions[0].fields[2].choices[1].value = "root"
+    assert !desk.load(invalid, "actor")
+    invalid = people_form("actor")
+    invalid.sections[2].actions[0].fields[1].value = "grant,other,other"
+    assert !desk.load(invalid, "actor")
+    let s = member_sample()
+    member_user(mut s, "Admin")
+    member_choose(mut s, "edit-user")
+    member_do(mut s, .Field { key: "libraries" })
+    for key in ["grant","other","unknown"] { member_do(mut s, .Change { key: "libraries", text: key.clone() }) }
+    member_back(mut s)
+    assert s.net.admin.members.draft[1] == "grant,other"
+    member_do(mut s, .Change { key: "quota", text: "unlimited" })
+    member_do(mut s, .Review)
+    member_do(mut s, .Confirm)
+    s.schedule()
+    let .Some(r) = s.request_for() else { assert false; return }
+    assert r.body.contains("\"quota\":\"unlimited\"") && !r.body.contains("\"role\"") && !r.body.contains("invite")
+    reply(mut s, 200, "{\"changed\":true,\"sections\":[]}")
+    assert s.net.reload && s.net.admin.page == .Closed
+    s = member_sample()
+    member_user(mut s, "Admin")
+    member_choose(mut s, "revoke-user", true)
+    s.net.saved_draft = "upload"
+    member_do(mut s, .Confirm)
+    assert s.net.admin.page == .Users && !s.net.admin.members.notice.is_empty()
+    s.net.saved_draft = ""
+    member_do(mut s, .Confirm)
+    s.schedule()
+    assert s.request_for() is .Some(req) && req.body.contains("\"session\":\"opaque-1\"") && req.body.contains("\"rev\":\"etag-1\"")
+    reply(mut s, 200, "{\"changed\":true,\"sections\":[]}")
+    assert !s.online() && s.kept.purge && s.login.forget
+}
+
+test "users never put passwords in the draft or replay a write on a lost reply" {
+    for code in [0i32, 400, 401, 403, 409, 429, 503, 200] {
+        let s = member_sample()
+        member_do(mut s, .User { row: 0 })
+        member_do(mut s, .Change { key: "username", text: "River" })
+        member_do(mut s, .Field { key: "role" })
+        member_do(mut s, .Change { key: "role", text: "root" })
+        assert s.net.admin.members.page == .Pick
+        member_back(mut s)
+        member_do(mut s, .Review)
+        assert s.net.admin.members.page == .Edit && !s.net.admin.members.notice.is_empty()
+        member_pass(mut s, " test-password ")
+        assert s.net.admin.members.secret.field.value == "***************" && s.net.admin.members.draft[1].is_empty()
+        member_do(mut s, .Review)
+        member_do(mut s, .Confirm)
+        member_back(mut s)
+        s.schedule()
+        assert s.request_for() is .Some(req) && req.body.contains("\"password\":\" test-password \"") &&
+            req.body.contains("\"libraries\":\"\"") && req.body.contains("\"role\":\"user\"")
+        reply(mut s, code, "{}")
+        assert s.net.admin.members.secret.value.is_empty()
+        if code == 401 { assert s.net.job == .Renew && s.net.admin.page == .Loading; continue }
+        if code == 400 { assert s.net.admin.members.page == .Edit && !s.net.admin.members.sending; continue }
+        if code == 409 || code == 403 { assert s.net.reload && s.net.admin.page == .Closed; continue }
+        s.schedule()
+        assert s.request_for() is .Some(read) && read.body == "{\"area\":\"admin\"}"
+    }
+}
+
+test "users keyboard reaches the second page and clears canceled password input" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for w in [320.0f32, 840.0] {
+            let s = member_sample(24)
+            let scene = ui.Scene.new<Msg>(w, 480.0)
+            let shell = ui.FakeShell {}
+            s.net.request = 1
+            let root = admin_root()
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, root.child("find"))
+            for _ in 0..22 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("pages").child("Next"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.admin.members.offset == MEMBER_WINDOW
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("username"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("password"))
+            member_pass(mut s, "sample-local-127")
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.admin.members.page == .Discard
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.admin.members.page == .List && s.net.admin.members.secret.value.is_empty()
+        }
+    }
+}
+
+test "users only review and send overrides the chosen role can receive" {
+    let s = member_sample(3)
+    member_user(mut s, "Reader 2")
+    member_choose(mut s, "edit-user")
+    member_do(mut s, .Rules)
+    member_do(mut s, .Field { key: "invite" })
+    assert s.net.admin.members.page == .Rules && !s.net.admin.members.rule_applies("invite")
+    member_back(mut s)
+    for role in ["manager", "user", "admin"] {
+        member_do(mut s, .Field { key: "role" })
+        member_do(mut s, .Change { key: "role", text: role.clone() })
+        if role == "manager" {
+            member_do(mut s, .Rules)
+            for k in ["invite", "metadata"] {
+                member_do(mut s, .Field { key: k.clone() })
+                member_do(mut s, .Change { key: k.clone(), text: "allow" })
+            }
+            member_back(mut s)
+            assert s.net.admin.members.rule_applies("invite")
+        } else if role == "user" {
+            assert s.net.admin.members.effective(5) == "default" && s.net.admin.members.effective(11) == "allow"
+        }
+    }
+    member_do(mut s, .Rules)
+    assert s.net.admin.members.page == .Edit && !s.net.admin.members.rule_applies("metadata")
+    member_do(mut s, .Review)
+    member_do(mut s, .Confirm)
+    s.schedule()
+    assert s.request_for() is .Some(req) && req.body.contains("\"role\":\"admin\"") && !req.body.contains("\"allow\"")
+    let form = people_form("me", 3)
+    form.sections[3].actions[0].fields[1].value = "manager"
+    form.sections[3].actions[0].fields[5].value = "allow"
+    form.sections[3].actions[0].fields[2].value = "other,grant"
+    form.sections.push(ManageSection { title: "Settings", actions: [ManageAction { id: "library", label: "Library" }] })
+    form.sections.push(ManageSection { title: "Future read-only settings" })
+    let m = Members {}
+    assert m.load(form, "me") && m.rows.len() == 3
+    m.restore("user-2")
+    let q = Administration { members: move m, page: .Users, actor: "me" }
+    let _ = q.users_event(.Users { event: .Action { index: 0 } })
+    let _ = q.users_event(.Users { event: .Field { key: "libraries" } })
+    for _ in 0..2 { let _ = q.users_event(.Users { event: .Change { key: "libraries", text: "grant" } }) }
+    let _ = q.users_event(.Back)
+    assert !q.members.dirty() && q.members.draft[2] == "other,grant"
+    let _ = q.users_event(.Users { event: .Field { key: "role" } })
+    let _ = q.users_event(.Users { event: .Change { key: "role", text: "user" } })
+    assert q.members.draft[5] == "allow" && q.members.effective(5) == "default"
+    q.members.filter = "former name"
+    q.members.restore("user-2")
+    assert q.users_event(.Back) == admin_root().child("find")
+}
+
+test "users guard offline places during loss of download rights and uncertain sign-out" {
+    for code in [200i32, 503] {
+        let s = member_sample()
+        member_user(mut s, "Admin")
+        member_choose(mut s, "edit-user")
+        member_do(mut s, .Field { key: "download" })
+        member_do(mut s, .Review)
+        s.download.handle = 77
+        member_do(mut s, .Confirm)
+        assert s.net.admin.page == .Users && !s.net.admin.members.notice.is_empty()
+        s.download.handle = 0
+        member_do(mut s, .Confirm)
+        s.schedule()
+        reply(mut s, code, "{\"changed\":true,\"sections\":[]}")
+        assert s.net.reload && s.kept.purge == (code == 200)
+        if code == 503 { assert s.kept.suspend && !s.net.verifying_signout }
+    }
+    let s = member_sample()
+    member_user(mut s, "Admin")
+    member_choose(mut s, "reset-password")
+    member_pass(mut s, "sample-local-129")
+    member_do(mut s, .Review)
+    member_do(mut s, .Confirm)
+    s.schedule()
+    reply(mut s, 0)
+    assert s.kept.suspend && !s.kept.purge && s.net.verifying_signout
+    s.schedule()
+    assert s.net.job == .Catalog
+    reply(mut s, 401)
+    assert s.net.job == .Renew && !s.kept.purge
+    reply(mut s, 401)
+    assert !s.online() && s.kept.purge
+}

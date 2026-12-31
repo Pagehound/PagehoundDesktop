@@ -27,6 +27,8 @@ Managers with permission to add readers can open **Settings → Add reader**. En
 
 Administrators can open **Settings → Administration** to rename the server, run a library scan, set the default theme or adjust permissions, private storage, analysis and conversion. Review the changes before saving. Once you enable private libraries, you can pause uploads but can’t turn the feature off.
 
+In **Administration → Users**, choose **Add user** or search for an account. Select **Edit account** to change its role, shared libraries, permissions or private storage limit. **Devices** lets you sign out one device or all of them. Saving access changes or resetting a password also signs the user out. When you edit your own account, this computer stays signed in unless you reset your password.
+
 **Home** opens with your most recent unfinished book. Choose **Read** or **Listen** to continue, or select the cover for book details. **See all** beside **Recently added** opens the library by date added.
 
 Open a book to see its editions, bookmarks and saved place. Follow the author, series or genre to browse more books. Escape takes you back. Choose **Read** for a [supported EPUB](docs/Parity.md#reading) up to 128 MiB, or **Listen** to stream an audiobook. Reading requires download permission. Streaming works with a listen-only account.

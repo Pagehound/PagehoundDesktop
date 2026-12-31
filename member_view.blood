@@ -1,0 +1,205 @@
+namespace pagehound_desktop
+
+priv fn member_msg(move event: MemberEvent) -> Msg { .Admin { event: .Users { event: move event } } }
+
+priv fn member_title(m: Members) -> str {
+    let row = m.rows[m.row]
+    match m.page {
+        .List => "Users"
+        .Account => row.title.clone()
+        .Devices => "Devices · ${row.title}"
+        .Edit => if m.row == 0 { "New user" } else if m.action == 0 { "Edit ${row.title}" } else { "Reset password · ${row.title}" }
+        .Review => if m.row == 0 { "Review new user" } else { row.title.clone() }
+        .Discard => "Discard your changes?"
+        .Pick | .Libraries => row.actions[m.action].fields[m.field].label.clone()
+        .Rules => "Permissions"
+    }
+}
+
+priv fn member_list(mut v: ui.View<Msg>, m: Members, t: Palette) {
+    let spec = field_style(mut v, t)
+    v.field("find", "Search users", m.filter, spec, |move text| { member_msg(.Filter { text: move text }) })
+    v.describe_label("Search users")
+    settings_action(mut v, t, "create", "Add user", .AddReader, member_msg(.User { row: 0 }))
+    let rows = m.matches()
+    if rows.is_empty() { account_text(mut v, t, "empty", "No matching users."); return }
+    let end = std.num.min<u64>(rows.len(), m.offset + MEMBER_WINDOW)
+    for i in m.offset..end {
+        let n = rows[i]
+        let row = m.rows[n]
+        if row.actions.is_empty() {
+            v.col("user-$n", ui.Box { gap: 4.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                v.text_box("name", row.title, .Fill, .Hug, v.style(type_style(t.ink, 22.0, ui.FACE_USER)))
+                account_text(mut v, t, "role", row.detail)
+            }
+        } else { settings_action(mut v, t, "user-$n", row.title, .Author, member_msg(.User { row: n }), row.detail) }
+    }
+    if rows.len() > MEMBER_WINDOW {
+        v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+            if m.offset >= MEMBER_WINDOW { action(mut v, t, "Previous", member_msg(.Page { offset: m.offset - MEMBER_WINDOW })) }
+            if end < rows.len() { action(mut v, t, "Next", member_msg(.Page { offset: end })) }
+        }
+    }
+}
+
+priv fn member_actions(mut v: ui.View<Msg>, m: Members, t: Palette) {
+    let row = m.rows[m.row]
+    if m.page == .Account {
+        account_text(mut v, t, "summary", row.detail)
+        settings_action(mut v, t, "operation-0", "Edit account", .Author, member_msg(.Action { index: 0 }))
+        for a in row.actions {
+            if a.id == "revoke-user" { settings_action(mut v, t, "devices", "Devices", .Lock, member_msg(.Devices)); break }
+        }
+    }
+    for i in 1..row.actions.len() {
+        let a = row.actions[i]
+        if (m.page == .Devices) != (a.id == "revoke-user") { continue }
+        let msg = member_msg(.Action { index: i })
+        if a.id == "revoke-user" && !a.detail.is_empty() {
+            let device = if a.label.starts_with("Sign out This Pagehound app") { "This computer" }
+                else { std.text.strip_prefix(a.label, "Sign out ") ?? a.label.clone() }
+            settings_action(mut v, t, "operation-$i", device, .Lock, msg, a.detail, "Sign out ")
+        } else { settings_action(mut v, t, "operation-$i", a.label, .Lock, msg) }
+    }
+}
+
+priv fn member_value(f: ManageField, value: str) -> str {
+    if f.key == "quota" && value.is_empty() { return "Server default" }
+    if f.kind == "multi" {
+        let chosen = selected_grants(value)
+        let labels: Vec<str> = []
+        for item in f.choices { if chosen.contains(item.value) { labels.push(item.label.clone()) } }
+        if labels.is_empty() { return "None" }
+        return std.text.join(labels, ", ")
+    }
+    f.display(value)
+}
+
+priv fn member_edit(mut v: ui.View<Msg>, m: Members, t: Palette) {
+    let a = m.rows[m.row].actions[m.action]
+    let label = v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))
+    let spec = field_style(mut v, t)
+    let overrides: u64 = 0
+    let offer = false
+    for i in 0..a.fields.len() {
+        let f = a.fields[i]
+        let value = m.draft[i]
+        let rule = member_rule(f.key)
+        if rule && !m.rule_applies(f.key) { continue }
+        if rule { offer = true; if value != "default" { overrides += 1 } }
+        if rule != (m.page == .Rules) { continue }
+        let msg = member_msg(.Field { key: f.key.clone() })
+        if f.kind == "password" {
+            v.text("pass", "New password", label)
+            v.text_field("password", "12–1,024 bytes", m.secret.field, spec, |move change| { member_msg(.Password { change: move change }) })
+            v.describe_label("New password, 12 to 1,024 bytes")
+        } else if f.kind == "text" {
+            let key = f.key.clone()
+            let name = if key == "quota" { "Private storage limit" } else { "Username" }
+            v.text("label-$i", name, label)
+            v.field(key, if key == "quota" { "Server default" } else { "" }, value, spec,
+                |move text| { member_msg(.Change { key: key.clone(), text: move text }) })
+            v.describe_label(name)
+            if key == "username" && m.row == 0 { v.on_key(.Enter, ui.Mods {}, member_msg(.Next)) }
+            if key == "quota" { account_text(mut v, t, "hint", "Enter a size like 5 GB or “unlimited”.") }
+        } else if f.kind == "toggle" { setting_toggle(mut v, t, f.key, f.label, msg, value == "1") }
+        else {
+            let hit = row_target(mut v, t)
+            hit.min_h = 48.0
+            let selected = member_value(f, value)
+            v.row(f.key, hit) { mut v =>
+                activate(mut v, msg, "${f.label}, $selected")
+                v.col("value", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text_box("name", f.label, .Fill, .Hug, label)
+                    account_text(mut v, t, "current", selected)
+                }
+                v.text("arrow", "›", v.style(type_style(t.accent, 23.0)))
+                v.decorative()
+            }
+        }
+    }
+    if m.page == .Rules { action(mut v, t, "Done", .Admin { event: .Back }); return }
+    if offer {
+        let summary = if overrides == 0 { "Use role" } else if overrides == 1 { "1 override" } else { "$overrides overrides" }
+        settings_action(mut v, t, "rules", "Permissions", .Lock, member_msg(.Rules), summary)
+    }
+    if m.dirty() || a.id != "edit-user" { action(mut v, t, "Review changes", member_msg(.Review), true) }
+}
+
+priv fn member_options(mut v: ui.View<Msg>, m: Members, t: Palette, actor: str) {
+    let row = m.rows[m.row]
+    let a = row.actions[m.action]
+    let f = a.fields[m.field]
+    let value = m.draft[m.field]
+    if f.key == "role" { account_text(mut v, t, "detail", a.detail) }
+    if f.key == "invite" { account_text(mut v, t, "hint", "Only managers can add readers.") }
+    if f.key == "convert" { account_text(mut v, t, "hint", "Conversion requires downloads.") }
+    let assigned = selected_grants(f.value)
+    let chosen = selected_grants(value)
+    let ids: Vec<ui.Id> = []
+    for i in 0..f.choices.len() { ids.push(admin_root().child("choice-$i")) }
+    for i in 0..f.choices.len() {
+        let option = f.choices[i]
+        let msg = member_msg(.Change { key: f.key.clone(), text: option.value.clone() })
+        if f.kind == "multi" {
+            if member_account(row) == actor && assigned.contains(option.value) {
+                v.row("choice-$i", ui.Box { gap: 10.0, min_h: 44.0 }) { mut v =>
+                    glyph(mut v, "locked", .Lock, 19.0, t.accent)
+                    v.decorative()
+                    v.text_box("granted", option.label, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                    v.describe_label("${option.label}, access required")
+                }
+            } else { setting_toggle(mut v, t, "choice-$i", option.label, msg, chosen.contains(option.value)) }
+        } else {
+            let selected = value == option.value
+            v.row("choice-$i", option_row(mut v, t, selected, 12.0)) { mut v =>
+                activate(mut v, msg, option.label)
+                v.describe_radio(selected)
+                focus_keys(mut v, ids, i)
+                v.text_box("name", option.label, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
+                if selected { glyph(mut v, "tick", .Tick, 20.0, t.accent); v.decorative() }
+            }
+        }
+    }
+    if f.kind == "multi" { action(mut v, t, "Done", .Admin { event: .Back }) }
+}
+
+priv fn member_review(mut v: ui.View<Msg>, m: Members, t: Palette, warn: bool) {
+    let a = m.rows[m.row].actions[m.action]
+    let shared = false
+    for i in 0..a.fields.len() {
+        let f = a.fields[i]
+        if f.kind == "password" { continue }
+        if f.kind == "multi" { shared = true }
+        let effective = m.effective(i)
+        if f.value == effective && (m.row != 0 || member_rule(f.key)) { continue }
+        let after = if member_rule(f.key) && !m.rule_applies(f.key) { "Override removed" } else { member_value(f, effective) }
+        let before = member_value(f, f.value)
+        v.col("change-$i", ui.Box { gap: 5.0 }) { mut v =>
+            v.text_box("label", if f.key == "quota" { "Private storage limit" } else { f.label.clone() }, .Fill, .Hug,
+                v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            account_text(mut v, t, "value", if m.row == 0 { after.clone() } else { "$before → $after" })
+        }
+        if f.key == "role" && m.draft[i] == "admin" { account_text(mut v, t, "role", "Administrators manage every account and server setting.") }
+    }
+    if m.row == 0 && !shared { account_text(mut v, t, "access", "No shared library access.") }
+    if warn { account_text(mut v, t, "offline", "This removes your downloads and their offline places from this computer.") }
+    if !a.confirmation.is_empty() { account_text(mut v, t, "confirm", a.confirmation) }
+    if a.id == "revoke-user" && !a.detail.is_empty() { account_text(mut v, t, "device", a.detail) }
+    action(mut v, t, if a.id == "revoke-user" { "Sign out" } else { a.label.clone() }, member_msg(.Confirm), true)
+}
+
+fn member_screen(mut v: ui.View<Msg>, q: Administration, t: Palette, downloads: bool) {
+    let m = q.members
+    v.text_box("title", member_title(m), .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+    v.describe_heading()
+    if !m.notice.is_empty() { account_text(mut v, t, "notice", m.notice); v.describe_live_polite() }
+    match m.page {
+        .List => member_list(mut v, m, t)
+        .Account | .Devices => member_actions(mut v, m, t)
+        .Edit | .Rules => member_edit(mut v, m, t)
+        .Pick | .Libraries => member_options(mut v, m, t, q.actor)
+        .Review => member_review(mut v, m, t, downloads && m.removes_downloads(q.actor))
+        .Discard => action(mut v, t, "Discard", member_msg(.Discard), true)
+    }
+}

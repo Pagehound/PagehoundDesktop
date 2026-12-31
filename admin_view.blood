@@ -44,6 +44,16 @@ fn State.admin_event(mut s: State, event: AdminEvent, mut cmds: ui.Cmds<Msg>) {
         s.admin_focus(mut cmds)
         return
     }
+    if page == .Users || event is .Users {
+        if event is .Users { event: .Confirm } && page == .Users && s.net.admin.members.page == .Review && !s.member_safe() {
+            s.net.admin.members.notice = "Finish any downloads, close the player and sync pending changes first."
+            s.admin_focus(mut cmds)
+            return
+        }
+        let target = s.net.admin.users_event(event)
+        if !target.is_none() { s.form_target(target, mut cmds) }
+        return
+    }
     let focus = s.net.admin.change(event)
     if !focus.is_none() { s.form_target(focus, mut cmds) }
     else if s.net.admin.page != page { s.admin_focus(mut cmds) }
@@ -114,7 +124,7 @@ priv fn Administration.change(mut q: Administration, event: AdminEvent) -> ui.Id
     ui.Id.none()
 }
 
-priv fn ManageField.display(f: ManageField, value: str) -> str {
+fn ManageField.display(f: ManageField, value: str) -> str {
     if f.kind == "toggle" { return enabled_label(value == "1") }
     if f.kind == "choice" {
         for item in f.choices { if item.value == value { return item.label.clone() } }
@@ -232,6 +242,7 @@ fn admin_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f
                 v.describe_live_polite()
                 return
             }
+            if q.page == .Users { member_screen(mut v, q, t, !s.kept.checked || s.kept.index.storage_count() > 0); return }
             let title = match q.page {
                 .Edit => q.sections[q.index].title.clone()
                 .Pick => q.sections[q.index].fields[q.field].label.clone()
@@ -243,6 +254,7 @@ fn admin_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f
             v.describe_heading()
             if !q.notice.is_empty() { account_text(mut v, t, "notice", q.notice); v.describe_live_polite() }
             if q.page == .Home {
+                if !q.members.rows.is_empty() { settings_action(mut v, t, "users", "Users", .Author, member_msg(.Open)) }
                 for part in q.sections {
                     settings_action(mut v, t, part.id, part.title, admin_icon(part.id), .Admin { event: .Section { id: part.id.clone() } })
                 }

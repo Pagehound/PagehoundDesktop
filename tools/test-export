@@ -24,6 +24,15 @@ class Server(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/v1/manage":
+            action = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["action"]
+            assert action in {"edit-user", "reset-password", "revoke-user"}
+            assert not (root / "downloads/access").exists()
+            (root / action).touch()
+            Event().wait(2)
+            self.send_response(200)
+            self.end_headers()
+            return
         assert self.path == "/v1/refresh"
         token = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["refreshToken"]
         if token in albums:

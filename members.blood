@@ -1,0 +1,345 @@
+namespace pagehound_desktop
+
+// Users share the administration revision, but every existing account also
+// supplies a per-user revision. Device actions carry one more opaque value.
+@derive(Copy, Eq)
+enum MemberPage { List, Account, Devices, Edit, Rules, Pick, Libraries, Review, Discard }
+
+enum MemberEvent {
+    Open
+    Filter { text: str }
+    Page { offset: u64 }
+    User { row: u64 }
+    Devices
+    Action { index: u64 }
+    Rules
+    Field { key: str }
+    Change { key: str, text: str }
+    Password { change: ui.FieldChange }
+    Next
+    Review
+    Confirm
+    Discard
+}
+
+struct Members {
+    page: MemberPage = .List
+    sending: bool = false
+    rows: Vec<ManageSection> = []
+    filter: str = ""
+    offset: u64 = 0
+    row: u64 = 0
+    action: u64 = 0
+    field: u64 = 0
+    draft: Vec<str> = []
+    secret: MaskedInput = MaskedInput {}
+    back: MemberPage = .Edit
+    notice: str = ""
+}
+
+priv fn member_account(row: ManageSection) -> str {
+    if row.actions.is_empty() { return "" }
+    row.actions[0].values.lookup("id") ?? ""
+}
+
+priv fn member_rule(key: str) -> bool {
+    match key {
+        "invite" | "private_upload" | "upload" | "manage_shared" | "analyze" | "convert" | "metadata" | "install" => true
+        _ => false
+    }
+}
+
+priv fn selected_grants(value: str) -> std.Set<str> {
+    let ids = std.Set.new<str>()
+    if !value.is_empty() { for id in value.split(",") { let _ = ids.insert(id.clone()) } }
+    move ids
+}
+
+priv fn valid_membership(f: ManageField, csv: str, own: bool) -> bool {
+    if csv.len() > 262144 { return false }
+    let selected = selected_grants(csv)
+    if !csv.is_empty() && selected.len() != csv.split(",").len() { return false }
+    let count: u64 = 0
+    for choice in f.choices { if selected.contains(choice.value) { count += 1 } }
+    if count != selected.len() { return false }
+    if own && !f.value.is_empty() {
+        for id in f.value.split(",") { if !selected.contains(id) { return false } }
+    }
+    true
+}
+
+priv fn member_fields(a: ManageAction, own: bool) -> bool {
+    let new_user = a.id == "create-user"
+    let keys = std.Set.new<str>()
+    for f in a.fields {
+        if f.label.trim().is_empty() || f.label.len() > 512 || !keys.insert(f.key.clone()) ||
+            f.required != (f.key == "username" || f.key == "password") { return false }
+        let choices = std.Set.new<str>()
+        for option in f.choices {
+            if !safe_item(option.value) || !choices.insert(option.value.clone()) || option.label.trim().is_empty() || option.label.len() > 1024 { return false }
+        }
+        if f.key == "username" || f.key == "quota" {
+            if f.kind != "text" || !choices.is_empty() || f.value.len() > 512 { return false }
+        } else if f.key == "password" {
+            if !new_user || !f.blank("password", "password") { return false }
+        } else if f.key == "libraries" {
+            if f.kind != "multi" || choices.is_empty() || choices.len() > 4096 || !valid_membership(f, f.value, own) { return false }
+        } else if f.key == "download" {
+            if f.kind != "toggle" || (f.value != "0" && f.value != "1") || !choices.is_empty() { return false }
+        } else {
+            if own || f.kind != "choice" || !choices.contains(f.value) { return false }
+            if f.key == "role" {
+                if !choices.contains("user") || !choices.contains("admin") || !choices.contains("manager") { return false }
+                if choices.len() != 3 && !(choices.len() == 4 && choices.contains("guest") && !new_user && f.value == "guest") { return false }
+            } else if !member_rule(f.key) || choices.len() != 3 || !choices.contains("default") ||
+                !choices.contains("allow") || !choices.contains("deny") { return false }
+        }
+    }
+    if !keys.contains("username") || !keys.contains("download") || keys.contains("password") != new_user { return false }
+    if !own {
+        for key in ["role","invite","upload","manage_shared","analyze","convert","metadata","install"] {
+            if !keys.contains(key) { return false }
+        }
+        if keys.contains("private_upload") != keys.contains("quota") { return false }
+    }
+    true
+}
+
+priv fn valid_member(row: ManageSection, actor: str, first: bool) -> bool {
+    if row.title.trim().is_empty() || row.title.len() > 512 || row.detail.len() > 2048 { return false }
+    if row.actions.is_empty() { return !first }
+    let user = member_account(row)
+    let own = actor == user
+    let edit = row.actions[0]
+    if first {
+        return row.actions.len() == 1 && edit.id == "create-user" && edit.values.is_empty() &&
+            edit.confirmation.is_empty() && !edit.destructive && member_fields(edit, false)
+    }
+    let rev = edit.values.lookup("rev") ?? ""
+    if edit.id != "edit-user" || !safe_item(user) || !manage_revision(rev) || !member_fields(edit, own) { return false }
+    let seen = std.Set.new<str>()
+    for action in row.actions {
+        if action.values.lookup("id") != .Some(user.clone()) || action.values.lookup("rev") != .Some(rev.clone()) ||
+            action.confirmation.trim().is_empty() || action.confirmation.len() > 2048 ||
+            action.label.trim().is_empty() || action.label.len() > 512 || action.detail.len() > 2048 { return false }
+        if action.id == "revoke-user" {
+            let token = action.values.lookup("session") ?? ""
+            if !action.destructive || action.values.len() != 3 || !action.fields.is_empty() ||
+                !manage_revision(token) || !seen.insert("session-$token") { return false }
+        } else {
+            if action.values.len() != 2 || !seen.insert(action.id.clone()) { return false }
+            if action.id == "edit-user" {
+                if action.destructive { return false }
+            } else if action.id == "reset-password" {
+                if !action.destructive || action.fields.len() != 1 || !action.fields[0].blank("password", "password") { return false }
+            } else if (action.id == "enable-user" || action.id == "disable-user") && !own {
+                if !action.fields.is_empty() || action.destructive != (action.id == "disable-user") { return false }
+            } else { return false }
+        }
+    }
+    !(seen.contains("enable-user") && seen.contains("disable-user"))
+}
+
+fn Members.load(mut m: Members, form: ManageForm, actor: str) -> bool {
+    let ids = std.Set.new<str>()
+    let rows: Vec<ManageSection> = []
+    for row in form.sections {
+        if row.actions.is_empty() {
+            if rows.is_empty() { continue }
+        } else {
+            let id = row.actions[0].id
+            if id != "create-user" && id != "edit-user" {
+                if !rows.is_empty() { break }
+                continue
+            }
+            if !ids.insert(member_account(row)) { return false }
+        }
+        if !valid_member(row, actor, rows.is_empty()) { return false }
+        rows.push(row.clone())
+    }
+    if rows.is_empty() { return false }
+    m.rows = move rows
+    true
+}
+
+
+const MEMBER_WINDOW: u64 = 20
+
+fn Members.matches(m: Members) -> Vec<u64> {
+    let query = std.text.lower(m.filter.trim())
+    let rows: Vec<u64> = []
+    for i in 1..m.rows.len() {
+        let row = m.rows[i]
+        if query.is_empty() || std.text.lower(row.title).contains(query) || std.text.lower(row.detail).contains(query) { rows.push(i) }
+    }
+    move rows
+}
+
+fn Members.restore(mut m: Members, user: str) {
+    m.offset = 0
+    m.page = .List
+    if user.is_empty() { return }
+    for i in 1..m.rows.len() {
+        if member_account(m.rows[i]) == user {
+            m.row = i
+            m.page = .Account
+            let rows = m.matches()
+            for n in 0..rows.len() { if rows[n] == i { m.offset = (n / MEMBER_WINDOW) * MEMBER_WINDOW } }
+            return
+        }
+    }
+}
+
+fn Members.rule_applies(m: Members, key: str) -> bool {
+    let fields = m.rows[m.row].actions[m.action].fields
+    for i in 0..fields.len() {
+        if fields[i].key == "role" {
+            let role = m.draft[i]
+            return role != "admin" && (key != "invite" || role == "manager")
+        }
+    }
+    false
+}
+
+// Keep the manual choice while trying different roles. Show and submit only
+// the value that the server can apply for the role on the review screen.
+fn Members.effective(m: Members, index: u64) -> str {
+    let key = m.rows[m.row].actions[m.action].fields[index].key
+    if member_rule(key) && !m.rule_applies(key) { return "default" }
+    m.draft[index].clone()
+}
+
+fn Members.dirty(m: Members) -> bool {
+    let fields = m.rows[m.row].actions[m.action].fields
+    if !m.secret.value.is_empty() { return true }
+    for i in 0..fields.len() {
+        if member_rule(fields[i].key) && !m.rule_applies(fields[i].key) { continue }
+        if m.draft[i] != fields[i].value { return true }
+    }
+    false
+}
+
+priv fn member_name(name: str) -> bool {
+    if name.trim().is_empty() || name.len() > 120 { return false }
+    for ch in name.chars() { if ch < 32 || (ch >= 127 && ch <= 159) { return false } }
+    true
+}
+
+fn Members.problem(m: Members, actor: str) -> str {
+    let row = m.rows[m.row]
+    let own = member_account(row) == actor
+    let a = row.actions[m.action]
+    if m.draft.len() != a.fields.len() { return "Reload Users and try again." }
+    for i in 0..a.fields.len() {
+        let f = a.fields[i]
+        let value = m.draft[i]
+        if f.key == "username" && !member_name(value.trim()) { return "Enter a username of up to 120 bytes on one line." }
+        if f.key == "password" && (!value.is_empty() || m.secret.value.len() < 12 || m.secret.value.len() > 1024) {
+            return "Enter a password of 12 to 1,024 bytes."
+        }
+        if f.key == "quota" && value.len() > 64 { return "Use a size like 5 GB, unlimited or leave the limit blank." }
+        if f.kind == "choice" && !f.offered_value(value) { return "Choose a value for ${f.label}." }
+        if f.kind == "toggle" && value != "0" && value != "1" { return "Check your selection." }
+        if f.kind == "multi" && !valid_membership(f, value, own) { return "Check your shared libraries." }
+    }
+    if a.id == "edit-user" && !m.dirty() { return "Choose a change first." }
+    ""
+}
+
+fn Members.signs_out(m: Members, actor: str) -> bool {
+    let row = m.rows[m.row]
+    if member_account(row) != actor { return false }
+    let a = row.actions[m.action]
+    return a.id == "reset-password" || (a.id == "revoke-user" && (a.detail.is_empty() || a.label.starts_with("Sign out This Pagehound app")))
+}
+
+fn Members.removes_downloads(m: Members, actor: str) -> bool {
+    if m.signs_out(actor) { return true }
+    let row = m.rows[m.row]
+    if member_account(row) != actor || row.actions[m.action].id != "edit-user" { return false }
+    let fields = row.actions[m.action].fields
+    for i in 0..fields.len() {
+        if fields[i].key == "download" && fields[i].value == "1" && m.draft[i] == "0" { return true }
+    }
+    false
+}
+
+fn State.member_safe(s: State) -> bool {
+    let q = s.net.admin
+    !q.members.removes_downloads(q.actor) || (s.mini.is_none() && s.download.handle == 0 &&
+        !s.net.reload && s.kept.accepted.is_none() && s.can_refresh_library() && !s.unsynced())
+}
+
+fn Administration.member_request(q: Administration, s: State, bearer: str) -> Option<Request> {
+    let m = q.members
+    if !manage_revision(q.revision) || m.page != .Review || m.row >= m.rows.len() ||
+        m.action >= m.rows[m.row].actions.len() || !s.member_safe() || !m.problem(q.actor).is_empty() { return .None }
+    let a = m.rows[m.row].actions[m.action]
+    let values = a.values.clone()
+    for i in 0..a.fields.len() {
+        let key = a.fields[i].key
+        let value = if key == "password" { m.secret.value.clone() } else { m.effective(i).trim().clone() }
+        let _ = values.insert(key.clone(), move value)
+    }
+    let body = "{\"area\":\"admin\",\"revision\":${std.json.encode(q.revision)},\"action\":\"${a.id}\",\"values\":${std.json.encode(values)}}"
+    if body.len() > 524288 { return .None }
+    .Some(Request { method: 1, path: "/v1/manage", token: bearer.clone(), body, limit: 8388608 })
+}
+
+fn State.member_reply(mut s: State, code: i32, done: bool) {
+    let q = s.net.admin
+    let m = q.members
+    let row = m.rows[m.row]
+    let user = member_account(row)
+    let a = row.actions[m.action]
+    let removing = m.removes_downloads(q.actor)
+    let signout = m.signs_out(q.actor)
+    if done && signout {
+        let reset = a.id == "reset-password"
+        s.kept.purge = true
+        s.disconnect(if reset { "Password reset. Sign in again." } else { "Signed out." })
+        return
+    }
+    if code == 400 {
+        let no_fields = a.fields.is_empty()
+        let password = a.id == "reset-password"
+        let creating = a.id == "create-user"
+        s.net.admin.members.secret = MaskedInput {}
+        s.net.admin.members.sending = false
+        s.net.admin.page = .Users
+        s.net.admin.members.page = if no_fields { .Account } else { .Edit }
+        s.net.admin.members.notice = if password { "Check the new password and try again." }
+            else if creating { "Check the account details and storage limit, then enter the password again." }
+            else { "Check the account details and storage limit." }
+        return
+    }
+    let note = if done {
+        match a.id {
+            "create-user" => "User added."
+            "reset-password" => "Password reset. All devices signed out."
+            "enable-user" => "Account reactivated."
+            "disable-user" => "Account disabled."
+            "revoke-user" => "Signed out."
+            _ => "Account saved."
+        }
+    } else if code == 409 { "Accounts changed or the username is taken. Reopen Users to check." }
+    else if code == 429 { "The server is busy. Try again shortly." }
+    else if a.id == "reset-password" { "Couldn’t confirm the reset. Either password may be active." }
+    else { "Couldn’t confirm the change. Check the account before trying again." }
+    if removing {
+        if done { s.kept.purge = true }
+        else if code != 429 {
+            s.kept.suspend = true
+            if signout && code != 409 { s.net.verifying_signout = true }
+        }
+    }
+    if code == 409 || (user == q.actor && code != 429 && (a.id == "edit-user" || removing)) {
+        s.net.admin = Administration {}
+        s.refresh_manage_grants(false, note)
+        return
+    }
+    let filter = if user.is_empty() { "" } else { m.filter.clone() }
+    s.net.admin.reset(note)
+    s.net.admin.return_user = .Some(move user)
+    s.net.admin.members.filter = move filter
+}

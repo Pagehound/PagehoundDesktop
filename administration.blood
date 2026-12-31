@@ -1,9 +1,10 @@
 namespace pagehound_desktop
 
 @derive(Copy, Eq)
-enum AdminPage { Closed, Loading, Home, Edit, Pick, Review, Discard, Saving, Failed }
+enum AdminPage { Closed, Loading, Home, Users, Edit, Pick, Review, Discard, Saving, Failed }
 
 enum AdminEvent {
+    Users { event: MemberEvent }
     Open
     Back
     Retry
@@ -33,6 +34,8 @@ struct Administration {
     actor: str = ""
     revision: str = ""
     sections: Vec<AdminSection> = []
+    members: Members = Members {}
+    return_user: Option<str> = .None
     index: u64 = 0
     draft: Vec<str> = []
     field: u64 = 0
@@ -59,8 +62,7 @@ fn Connection.leave_admin(mut c: Connection) {
     if c.job != .Admin || c.request == 0 || c.admin.page != .Saving { c.admin = Administration {} }
 }
 
-// One revision covers every editable section. Ignore the interleaved account
-// actions, which require their own grants, confirmations and user revisions.
+// One revision covers every editable section. Members validates account actions separately.
 priv fn admin_keys(id: str, n: u64) -> Vec<str> {
     match id {
         "general" => ["name"]
@@ -149,6 +151,21 @@ fn Administration.load(mut q: Administration, form: ManageForm) -> bool {
     q.revision = form.revision.clone()
     q.sections = move sections
     q.page = .Home
+    let users = q.members.load(form, q.actor)
+    if !users {
+        for row in form.sections {
+            if !row.actions.is_empty() && row.actions[0].id == "create-user" {
+                q.notice = if q.notice.is_empty() { "Couldn’t load user accounts." } else { "${q.notice} Couldn’t load user accounts." }
+                break
+            }
+        }
+    }
+    if users && q.return_user is .Some(user) {
+        q.page = .Users
+        q.members.restore(user)
+        q.members.notice = std.mem.take(mut q.notice)
+    }
+    q.return_user = .None
     true
 }
 
@@ -181,6 +198,7 @@ fn Administration.request(q: Administration, s: State, bearer: str) -> Option<Re
     if !q.bound(s) || !q.waiting() { return .None }
     let body = "{\"area\":\"admin\"}"
     if q.page == .Saving {
+        if q.members.sending { return q.member_request(s, bearer) }
         if !manage_revision(q.revision) || q.index >= q.sections.len() { return .None }
         let part = q.sections[q.index]
         let values = Map.new<str, str>()
@@ -210,6 +228,7 @@ fn State.admin_reply(mut s: State, code: i32, data: str) {
         s.refresh_manage_grants(false, "Your administration permissions changed.")
         return
     }
+    if saving && s.net.admin.members.sending { s.member_reply(code, done); return }
     let q = s.net.admin
     if !saving {
         let before = q.notice.clone()

@@ -15,13 +15,17 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio and EPUB conversion, cover search and editing, adding readers, installing themes, removing eligible themes and server settings | Administrator account management |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio and EPUB conversion, cover search and editing, adding readers, installing themes, removing eligible themes, server settings and user administration | Native user and device controls verified on Linux. Check the other platforms. |
 
 ## Server administration
 
 **Settings → Administration** lets administrators rename the server, scan libraries, manage the private upload policy and change the defaults for analysis, conversion, permissions and themes. Review shows each changed value. Updating a schedule and requesting a scan are separate actions. After a conflict or an uncertain save, Desktop asks the server for fresh data. It never automatically submits the change again.
 
 [Administration tests](../admin_tests.blood) cover keyboard navigation, rejected edits and scan requests. Two clients on a disposable server exercise conflicting saves. The test also checks private storage limits, enabling private libraries, pausing uploads and the refreshed catalog.
+
+**Administration → Users** supports search, account creation, editing, disabling, reactivation, password resets and signing out one or all devices. Owners are read-only for other administrators. The server offers every shared library to administrators. Existing grants on your own account are locked. Blank private storage limits inherit the server default, while “unlimited” removes the cap.
+
+[User tests](../member_tests.blood) check the exact account, revision and device selection, lost replies, masked passwords and keyboard navigation. On a disposable server, a new login invalidated a pending request to sign out all devices. After a refresh, signing out one left the other connected. The test also verifies scoped sign-in, a change from reader to manager, account status and password resets.
 
 ## Convert to EPUB
 
@@ -132,7 +136,7 @@ The palette opens **Theme** and the half-filled circle opens **Style**. Both are
 | `change`, `items` | Rate and clear both editions, set per-book switching, save a time or passage, jump, edit private notes, remove and undo | Bulk edits and offline changes |
 | `change`, `catalog` | Create, rename and delete personal collections. Add a visible edition or remove the visible members of a book. Recover interrupted edits. | Bulk collection edits |
 | `change`, `items`, `catalog` | Match or separate editions, edit six metadata fields and reload after a conflict | Advanced metadata and cover editor |
-| `activity`, `manage`, uploads and output | Native uploads, sharing, Activity, waveform retries, audio conversion and Read Along analysis controls | Administrator account management |
+| `activity`, `manage`, uploads and output | Native uploads, sharing, Activity, waveform retries, audio conversion, Read Along analysis, server and account controls | Native user and device controls verified on Linux. Check the other platforms. |
 
 The [session client](../server.blood) loads the full library at sign-in. **Refresh** requests changes since the last confirmed snapshot. [Desktop](../catalog_changes.blood) keeps that snapshot in memory for the current connection, separate from pending edits. It replaces changed editions, removes deleted editions and updates collections together after the last page. Recovery, unsupported servers and incomplete pairs use a full load.
 

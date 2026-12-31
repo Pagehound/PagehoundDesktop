@@ -126,6 +126,51 @@ priv fn await_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Medi
     }
 }
 
+priv fn pending_revocations(mut s: State, r: LoginRecord, root: str, dir: str, file: str, now: i64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc, Media, HTTPS } {
+    // The server has received the change but the client exits before
+    // processing its reply. Cold starts must find the files locked.
+    for action in ["edit-user", "reset-password", "revoke-user"] {
+        let change = member_sample()
+        change.kept.root = dir.clone()
+        change.net.origin = s.net.origin.clone()
+        change.net.admin.origin = s.net.origin.clone()
+        change.net.renewed_at = wall_ms()
+        member_user(mut change, "Admin")
+        member_choose(mut change, action, true)
+        if action == "edit-user" { member_do(mut change, .Field { key: "download" }) }
+        if action == "reset-password" { member_pass(mut change, "sample-local-129") }
+        if action != "revoke-user" { member_do(mut change, .Review) }
+        member_do(mut change, .Confirm)
+        assert cold_shelf(r, dir, now).kept.available
+        change.pump(false)
+        assert change.net.job == .Admin && change.net.request != 0
+        assert change.net.admin.members.secret.value.is_empty()
+        for _ in 0..300 {
+            if std.os.exists("$root/$action") ?? false { break }
+            std.time.sleep(std.time.millis(5))
+        }
+        assert std.os.exists("$root/$action") ?? false
+        assert HTTPS.status(change.net.request) == 0
+        HTTPS.drop(change.net.request)
+        change.net.request = 0
+        assert !cold_shelf(r, dir, now).kept.available && (try std.sys.Fs.lstat(file)) is .Ok
+        // If the same client instead receives a definite refusal, closing
+        // Administration must recheck access even without a manual refresh.
+        reply(mut change, if action == "edit-user" { 400 } else { 429 })
+        assert change.net.update_pairs && !change.kept.reconcile
+        for _ in 0..6 {
+            if change.net.admin.page == .Closed { break }
+            if change.net.admin.members.page == .Discard { member_do(mut change, .Discard) }
+            else { member_back(mut change) }
+        }
+        change.schedule()
+        assert change.net.job == .Catalog && !change.net.update_pairs
+        s.keep_catalog(now)
+        assert cold_shelf(r, dir, now).kept.available
+    }
+}
+
 test "disposable HTTPS native copy saves, opens, isolates and removes offline EPUBs" {
     provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
         assert HTTPS.read_kept([], [], 0) == 0 && HTTPS.keep([], [], [], [], EPUB_MAX + 1) == 0
@@ -175,6 +220,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         let install = r.clone()
         install.install = "different"
         assert !cold_shelf(install, dir, now).kept.available
+        pending_revocations(mut s, r, root, dir, file, now)
         for upgrade in [true, false] {
             let interrupted = State { books: [], kept: Downloads { root: dir.clone() } }
             restoring_fixture(mut interrupted)
