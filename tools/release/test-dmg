@@ -10,6 +10,7 @@ test -s "$app/Contents/Frameworks/libPagehoundAudio.dylib"
 test -s "$app/Contents/Resources/assets/appearance.json"
 test -s "$app/Contents/Resources/assets/pagehound.png"
 codesign --verify --deep --strict "$app"
+if grep -aq pagehound-localhost "$app/Contents/MacOS/Pagehound"; then exit 1; fi
 for file in "$app"/Contents/Frameworks/*.dylib "$app/Contents/MacOS/Pagehound"; do
     test "$(lipo -archs "$file")" = "$2"
     otool -L "$file"

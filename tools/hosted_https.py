@@ -1,4 +1,4 @@
-"""Trust a temporary localhost leaf only in the disposable native transport job."""
+"""Trust a temporary localhost leaf only in the disposable GitHub-hosted native HTTPS jobs."""
 import hashlib
 import os
 from pathlib import Path
@@ -9,10 +9,12 @@ import sys
 
 
 def checked_folder():
-    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != "transport"
-            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or (sys.platform, os.environ.get("RUNNER_ARCH")) not in (("darwin", "ARM64"), ("win32", "X64"))):
-        raise SystemExit("Only the disposable GitHub-hosted transport job may run this check")
+    expected = {("darwin", "ARM64"): "build", ("win32", "X64"): "transport"}.get(
+        (sys.platform, os.environ.get("RUNNER_ARCH")))
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or expected is None
+            or os.environ.get("GITHUB_JOB") != expected
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise SystemExit("Only the disposable GitHub-hosted native HTTPS job may run this check")
     return Path(os.environ["RUNNER_TEMP"]).resolve() / "pagehound-localhost"
 
 

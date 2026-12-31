@@ -22,6 +22,10 @@ jobs:
         with:
           persist-credentials: false
       - run: tools/release/windows audio-x64
+      - name: Prepare synthetic network fixtures
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+          python3 tools/network-media network-media
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: audio-x64
@@ -30,12 +34,18 @@ jobs:
             .blood/release/windows-x64/app/
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-media
+          path: network-media/
+          if-no-files-found: error
+          retention-days: 1
 
   build:
     needs: windows-audio
     name: Build ${{ matrix.package }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -83,26 +93,25 @@ jobs:
       - name: Build and mount both disk images
         if: runner.os == 'macOS'
         run: tools/release/macos
-      - name: Prepare synthetic network fixtures
-        if: matrix.package == 'Linux-x86_64'
-        run: python3 tools/network-media network-media
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.package == 'Linux-x86_64'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: runner.os == 'macOS'
         with:
           name: network-media
-          path: network-media/
-          if-no-files-found: error
-          retention-days: 1
-      - name: Preserve native test libraries and symlinks
+          path: .blood/network-media
+      - name: Test Now Playing registration and cleanup
         if: runner.os == 'macOS'
-        run: tar -cf sdk.tar .blood/macos/sdl/include .blood/macos/sdl/lib
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        run: |
+          clang -std=c11 -fblocks tools/test-transport.c -o "$RUNNER_TEMP/check-controls" \
+            -framework AppKit -framework MediaPlayer -framework CoreFoundation -lobjc
+          "$RUNNER_TEMP/check-controls"
+      - name: Test native HTTPS on Apple silicon
         if: runner.os == 'macOS'
-        with:
-          name: network-macos
-          path: sdk.tar
-          if-no-files-found: error
-          retention-days: 1
+        timeout-minutes: 12
+        run: BLOOD_OBJ_CACHE=0 BLOOD_CC="$PWD/tools/transport-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
+      - name: Remove macOS loopback certificate
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 1
+        run: python3 tools/hosted_https.py
       - name: Launch the Apple silicon DMG on the build runner
         if: runner.os == 'macOS'
         run: |
@@ -195,14 +204,10 @@ jobs:
           python tools/test-dialogs
 
   transport:
-    name: Native HTTPS on ${{ matrix.os }}
-    needs: build
-    runs-on: ${{ matrix.os }}
+    name: Native HTTPS on windows-2025
+    needs: windows-audio
+    runs-on: windows-2025
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -212,35 +217,12 @@ jobs:
           name: network-media
           path: .blood/network-media
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: runner.os == 'macOS'
-        with:
-          name: network-macos
-          path: .blood/network-macos
-      - if: runner.os == 'macOS'
-        run: |
-          tar -xf .blood/network-macos/sdk.tar
-          tools/release/blood
-      - name: Test Now Playing registration and cleanup
-        if: runner.os == 'macOS'
-        run: |
-          clang -std=c11 -fblocks tools/test-transport.c -o "$RUNNER_TEMP/check-controls" \
-            -framework AppKit -framework MediaPlayer -framework CoreFoundation -lobjc
-          "$RUNNER_TEMP/check-controls"
-      - if: runner.os == 'macOS'
-        timeout-minutes: 12
-        run: BLOOD_CC="$PWD/tools/transport-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: runner.os == 'Windows'
         with:
           name: audio-x64
           path: .blood/release/windows-x64
-      - if: runner.os == 'Windows'
-        timeout-minutes: 12
+      - timeout-minutes: 12
         run: ./tools/release/windows-x64.ps1 -NetworkTest
-      - if: always() && runner.os == 'macOS'
-        timeout-minutes: 1
-        run: python3 tools/hosted_https.py
-      - if: always() && runner.os == 'Windows'
+      - if: always()
         timeout-minutes: 1
         run: python tools/hosted_https.py
 

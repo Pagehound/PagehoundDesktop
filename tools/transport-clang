@@ -1,8 +1,8 @@
 #!/bin/sh
-# Only the macOS loopback job uses this compiler. Never change the keychain.
+# Only the macOS loopback check on the disposable build runner uses this compiler. Never change the keychain.
 set -eu
 test "${GITHUB_ACTIONS:-}" = true
-test "${GITHUB_JOB:-}" = transport
+test "${GITHUB_JOB:-}" = build
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RUNNER_OS:-}" = macOS
 test "${RUNNER_ARCH:-}" = ARM64
