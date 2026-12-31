@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Synthetic silent recording. All desktop interaction stays inside this
+# nested X server and D-Bus instance, with no host service activation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_RUNTIME_DIR="$dir/run" XDG_CONFIG_HOME="$dir/config"
+export SDL_AUDIODRIVER=dummy
+unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY
+export PAGEHOUND_NO_MPRIS=0
+mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/Pagehound/Desktop"
+cat > "$dir/private.conf" <<'EOF'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+ffmpeg -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 90 -b:a 96k "$dir/secret.mp3"
+python3 - "$dir" <<'PY'
+import json, sys, pathlib
+d = pathlib.Path(sys.argv[1])
+folder = d / "data/Pagehound/Desktop"
+track = d / "secret.mp3"
+src = dict(path=str(track), bytes=track.stat().st_size, modified=track.stat().st_mtime_ns,
+           seconds=90., title="Lighthouse", author="Hidden Author")
+entry = dict(source=src, rating=0, frame=16000*11, paragraph=0, recent=1, added=1, started=True, marks=[])
+(folder / "device-books.json").write_text(json.dumps(dict(version=1, entries=[entry], lists=[])))
+(folder / "source").write_text("device")
+PY
+timeout 75 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a -s '-screen 0 1370x920x24' \
+    bash -seu -- "${1:-./pagehound_desktop}" <<'SH'
+"$1" &
+app=$!
+trap 'kill "$app" 2>/dev/null || true' EXIT
+win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
+xdotool windowfocus "$win" windowsize "$win" 970 730
+sleep 2
+call() {
+    gdbus call --session --dest "org.mpris.MediaPlayer2.Pagehound.instance$app" --object-path /org/mpris/MediaPlayer2 --method "$@"
+}
+player() { call "org.mpris.MediaPlayer2.Player.$@" >/dev/null; }
+prop() { call org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player "$1"; }
+expect() {
+    local actual
+    for attempt in {1..50}; do
+        actual=$(prop "$1" 2>/dev/null || true)
+        if [[ "$actual" == *"$2"* ]]; then return 0; fi
+        sleep .1
+    done
+    echo "Expected $1 to contain $2, got $actual" >&2
+    exit 1
+}
+inactive() {
+    for attempt in {1..50}; do
+        if ! prop Metadata >/dev/null 2>&1; then kill -0 "$app"; return; fi
+        sleep .1
+    done
+    echo "Unexpected player on the bus" >&2
+    exit 1
+}
+click() { xdotool mousemove --window "$win" "$1" "$2" click 1; sleep .4; }
+inactive
+click 349 449
+expect PlaybackStatus Paused
+expect Position 11000000
+meta=$(prop Metadata)
+[[ "$meta" == *Pagehound* && "$meta" != *Lighthouse* && "$meta" != *Hidden* && "$meta" != *secret* && "$meta" != *file:* ]]
+old=$(sed -n "s/.*objectpath '\([^']*\)'.*/\1/p" <<< "$meta")
+[[ -n "$old" ]]
+root=$(xwininfo -root | awk '/Window id:/ {print $4}')
+xdotool windowfocus "$root"
+player Play
+expect PlaybackStatus Playing
+player Play
+sleep .8
+expect PlaybackStatus Playing
+if [[ $(prop Position) == *11000000* ]]; then exit 1; fi
+player Pause
+expect PlaybackStatus Paused
+player Pause
+player SetPosition "$old" 22000000
+expect Position 22000000
+player Seek 15000000
+player Seek 15000000
+expect Position 52000000
+player Seek -- -60000000
+expect Position 'int64 0>'
+player SetPosition "$old" 31000000
+expect Position 31000000
+# While dragging, hold the original position and reject remote changes.
+xdotool windowfocus "$win" mousemove --window "$win" 395 525 mousedown 1
+xdotool mousemove --window "$win" 550 525
+expect CanPlay false
+expect Position 31000000
+expect Metadata "$old"
+if player Play 2>/dev/null; then exit 1; fi
+xdotool mouseup 1
+expect CanPlay true
+expect Metadata "$old"
+expect PlaybackStatus Paused
+player PlayPause
+expect PlaybackStatus Playing
+xdotool windowfocus "$win"
+click 317 39
+expect CanSeek false
+expect Metadata "$old"
+player Pause
+expect PlaybackStatus Paused
+click 897 694
+inactive
+click 349 449
+expect CanSeek true
+before=$(prop Position)
+player SetPosition "$old" 50000000
+sleep .45
+[[ $(prop Position) == "$before" ]]
+xdotool windowfocus "$win" key ctrl+q
+wait "$app"
+# A disabled desktop integration must leave ordinary playback usable.
+frames() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["entries"][0]["frame"])' "$XDG_DATA_HOME/Pagehound/Desktop/device-books.json"; }
+saved=$(frames)
+PAGEHOUND_NO_MPRIS=1 "$1" &
+app=$!
+win=$(timeout 20 xdotool search --sync --onlyvisible --name '^Pagehound$' | head -1)
+xdotool windowfocus "$win" windowsize "$win" 970 730
+sleep 2
+click 349 449
+xdotool key space
+sleep 1.5
+inactive
+xdotool key space
+sleep .4
+xdotool key ctrl+q
+wait "$app"
+(( $(frames) > saved ))
+trap - EXIT
+echo "Verified private media controls, unfocused play/pause, seeking, compact player, stale track rejection and opt-out."
+SH

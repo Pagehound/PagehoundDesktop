@@ -468,7 +468,7 @@ fn Connection.opening(c: Connection) -> bool {
         c.handoff.preparing.is_some() || c.handoff.checking.is_some() || c.handoff.accepting.is_some()
 }
 
-fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, system_key: bool = false) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     if s.current is .Some(i) && i < s.books.len() &&
         !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
         if s.stop_turn() {
@@ -566,11 +566,18 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.download_action(event, mut cmds)
         return
     }
+    // Hardware controls still reach the decoder while an appearance sheet
+    // owns keyboard focus. Leave the sheet and its focus intact.
+    if system_key && s.kept.open && s.preview.is_some() && s.current.is_some() && s.panel == .None {
+        let _ = s.offline_player(msg, mut cmds)
+        if s.mode == .Along { s.align_along() }
+        return
+    }
     if s.kept.open && s.current.is_some() && s.mode == .Listen && !(msg is .Quit || msg is .Shelf ||
         msg is .RefreshLook || msg is .Pick || msg is .Split || msg is .ChooseTheme ||
         msg is .ChooseStyle || msg is .FinishLook || msg is .Resize) {
         // Only playback and appearance actions are available on this screen.
-        if msg is .Poll || s.preview.is_none() { let _ = s.offline_player(msg, mut cmds) }
+        if msg is .Poll || msg is .Tick || s.preview.is_none() { let _ = s.offline_player(msg, mut cmds) }
         return
     }
     let narration = s.mode == .Along && s.current.is_some() && (msg is .Tick || msg is .Play || msg is .Skip ||

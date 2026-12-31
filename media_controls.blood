@@ -1,0 +1,114 @@
+namespace pagehound_desktop
+
+// The native service receives a session-local number. No account identifiers,
+// media paths, text or jacket data cross the media control boundary.
+@derive(Eq)
+struct ControlOwner {
+    edition: EditionStamp
+    user: str
+    origin: str
+    server: Option<ServerId>
+    download: str
+    local: bool
+}
+
+struct SystemControls {
+    owner: Option<ControlOwner> = .None
+    epoch: u64 = 0
+    active: bool = false
+}
+
+fn State.control_owner(s: State) -> Option<ControlOwner> {
+    if s.audio_mode() == .Read || (s.mini.is_none() && (s.panel != .None || s.inspecting)) ||
+        s.local.folder.is_some() || s.net.art.page != .Closed || s.net.curation.page != .Closed ||
+        s.player.changed_recording() ||
+        (s.mini is .Some(m) && m.missing) { return .None }
+    let .Some(i) = s.audio_index() else { return .None }
+    if i >= s.books.len() || s.books[i].duration == 0 { return .None }
+    let b = s.books[i]
+    let .Some(j) = b.edition_index(b.audio) else { return .None }
+    let ed = b.editions[j]
+    let user = ""
+    if s.online() {
+        let .Some(a) = s.net.account else { return .None }
+        if !s.net.permitted(a, ed) { return .None }
+        user = a.userId.clone()
+    } else if s.kept.open {
+        if !s.kept.available || s.kept.suspend || s.kept.purge { return .None }
+    } else if b.source.is_none() { return .None }
+    .Some(ControlOwner { edition: ed.stamp(s.net.advertised), user: move user, origin: s.net.origin.clone(),
+        server: s.net.server.clone(), download: if s.kept.open { s.kept.access.clone() } else { "" },
+        local: b.source.is_some() })
+}
+
+priv fn micros(frame: u64) -> i64 { (frame * 1000000 / RATE).to_i64() }
+
+@derive(Copy)
+struct ChapterSteps {
+    previous: Option<u64> = .None
+    next: Option<u64> = .None
+}
+
+fn Book.chapter_steps(b: Book) -> ChapterSteps {
+    let steps = ChapterSteps {}
+    if b.chapters.is_empty() { return move steps }
+    if b.current_chapter() is .Some(i) {
+        if i > 0 { steps.previous = .Some(b.chapters[i - 1].frame) }
+        if i + 1 < b.chapters.len() { steps.next = .Some(b.chapters[i + 1].frame) }
+    } else { steps.next = .Some(b.chapters[0].frame) }
+    move steps
+}
+
+fn State.sync_controls(mut s: State) needs { Audio } {
+    let target = s.control_owner()
+    if target != s.controls.owner {
+        s.controls.owner = move target
+        s.controls.epoch += 1
+        s.controls.active = false
+        if s.controls.owner.is_none() { let _ = Audio.watch(0, 0, 0, 0, 0) }
+    }
+    if s.controls.owner.is_none() { return }
+    let .Some(i) = s.audio_index() else { return }
+    let b = s.books[i]
+    let flags: i32 = if s.player.playing { 1 } else { 0 }
+    let frame = b.frame
+    if s.player.drag is .Some(d) {
+        // Keep the same track and committed place until release.
+        flags = 16
+        frame = d.origin
+    } else if s.mini.is_none() {
+        flags += 2
+        let steps = b.chapter_steps()
+        if steps.previous.is_some() { flags += 4 }
+        if steps.next.is_some() { flags += 8 }
+    }
+    s.controls.active = Audio.watch(s.controls.epoch, micros(frame), micros(b.duration), flags,
+        s.player.quarters.to_i32()) != 0
+}
+
+fn State.media_key(s: State) -> Option<Msg> needs { Audio } {
+    if !s.controls.active { return .None }
+    s.control_action(Audio.take(s.controls.epoch))
+}
+
+// Reuse the on-screen commands, including normal checkpoint and expiry
+// checks. A duplicate Play or Pause must never toggle the other way.
+fn State.control_action(s: State, action: i64) -> Option<Msg> {
+    if action <= 0 || s.player.drag.is_some() || s.controls.owner.is_none() || s.controls.owner != s.control_owner() { return .None }
+    if action == 3 || (action == 1 && !s.player.playing) || (action == 2 && s.player.playing) {
+        return .Some(.Play)
+    }
+    if s.mini.is_some() { return .None }
+    let .Some(i) = s.audio_index() else { return .None }
+    let b = s.books[i]
+    if action == 4 || action == 5 {
+        let steps = b.chapter_steps()
+        let target = if action == 5 { steps.next } else { steps.previous }
+        let .Some(frame) = target else { return .None }
+        return .Some(.Seek { frame })
+    }
+    if action >= 16 && action - 16 <= micros(b.duration) {
+        return .Some(.Seek { frame: ((action - 16).to_u64() * RATE + 500000) / 1000000 })
+    }
+    .None
+}

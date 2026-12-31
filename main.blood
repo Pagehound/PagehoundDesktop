@@ -176,6 +176,7 @@ enum Msg {
     ChapterKey { index: u64, frame: u64 }
     Scrub { kind: ui.DragKind, frame: u64 }
     Tick
+    MediaKeys
     Quit
 }
 
@@ -246,6 +247,7 @@ struct State {
     more_anchor: MenuAnchor = MenuAnchor {}
     mode: Mode = .Read
     player: Player = Player {}
+    controls: SystemControls = SystemControls {}
 }
 
 fn Book.supports(b: Book, mode: Mode) -> bool {
@@ -303,6 +305,7 @@ fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
     if s.flow.dirty && s.reading_index() is .Some(i) && s.can_queue_text(s.books[i]) { sh.every("settle-text", std.time.millis(100), .Poll) }
     if s.live_work() { sh.every("jobs", std.time.seconds(6), .PollWork) }
     if s.online() { sh.every("account", std.time.seconds(120), .RefreshAccount) }
+    if s.controls.active && !s.player.playing { sh.every("media-keys", std.time.millis(200), .MediaKeys) }
     if s.player.playing { sh.every("playback", std.time.millis(100), .Tick) }
 }
 
@@ -606,7 +609,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         else { state.restore_login() }
         app.invalidate(1)
         while app.next(mut state, shell, draw, |mut s, move msg, mut cmds| {
-            s.update_client(move msg, mut cmds)
+            let transport = msg is .MediaKeys || msg is .Tick
+            if !(msg is .MediaKeys) { s.update_client(move msg, mut cmds) }
+            if transport && s.media_key() is .Some(action) { s.update_client(move action, mut cmds, true) }
+            s.sync_controls()
         }) {
             state.reveal_form(mut app)
             state.measure_reader(mut app)
@@ -639,6 +645,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 }
             }
         }
+        let _ = Audio.watch(0, 0, 0, 0, 0)
         state.stop_covers()
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
         if !state.download_refused() { state.cancel_download(true) }

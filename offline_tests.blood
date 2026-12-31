@@ -467,6 +467,12 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         assert s.download.handle == 0 && s.kept.index.books.len() == 1 && pick.intact(dir, login.download_scope())
         let q = cold_shelf(login, dir, wall_ms())
         open_offline_audio(mut q, mut c)
+        q.controls.owner = q.control_owner()
+        assert q.control_action(1) is .Some(.Play)
+        assert q.control_action(5) is .Some(.Seek { frame: target }) && target == q.books[0].chapters[1].frame
+        q.kept.suspend = true
+        assert q.control_action(1).is_none()
+        q.kept.suspend = false
         q.update_client(.Show { panel: .Reading }, mut c)
         assert q.panel == .None
         let boundary = q.books[0].chapters[1].frame
@@ -478,7 +484,12 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         q.update_client(.Seek { frame: RATE }, mut c)
         assert q.player.playing && q.stream.track == 0
         hear_download(mut q, RATE + RATE / 4, mut c)
-        q.update_client(.Play, mut c)
+        q.update_client(.Pick { kind: .Theme, trigger: ui.Id.none() }, mut c)
+        assert q.preview.is_some() && q.player.playing
+        let .Some(pause) = q.control_action(2) else { assert false; return }
+        q.update_client(move pause, mut c, true)
+        assert !q.player.playing && q.preview.is_some()
+        q.update_client(.FinishLook { apply: false }, mut c)
         assert !q.player.playing && q.kept.index.books[0].changed
         let end = q.books[0].duration
         q.update_client(.Seek { frame: end - RATE / 2 }, mut c)

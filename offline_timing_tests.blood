@@ -115,7 +115,12 @@ test "disposable Pagehound saved timing for Read Along verifies a saved pair and
         assert q.books[0].frame == 12 * RATE && q.books[0].narrated == 2
         q.update_client(.Play, mut c)
         hear_download(mut q, 12 * RATE + RATE / 4, mut c)
-        q.update_client(.Play, mut c)
+        q.update_client(.Pick { kind: .Style, trigger: ui.Id.none() }, mut c)
+        q.controls.owner = q.control_owner()
+        let .Some(pause) = q.control_action(2) else { assert false; return }
+        q.update_client(move pause, mut c, true)
+        assert q.preview.is_some() && !q.player.playing
+        q.update_client(.FinishLook { apply: false }, mut c)
         q.update_client(.Seek { frame: 32 * RATE }, mut c)
         assert q.books[0].timing.at(32 * RATE).is_none() && q.books[0].narrated == 3
         q.update_client(.Show { panel: .Reading }, mut c)

@@ -6,6 +6,8 @@ extern service Audio {
     fn open(rate: i32) -> u32 = "ph_audio_open"
     fn dummy(rate: i32) -> u32 = "ph_audio_dummy"
     fn close(device: u32) = "ph_audio_close"
+    fn watch(id: u64, position: i64, length: i64, flags: i32, quarters: i32) -> i32 = "ph_controls_watch"
+    fn take(id: u64) -> i64 = "ph_controls_take"
     fn pause(device: u32, paused: i32) = "SDL_PauseAudioDevice"
     fn clear(device: u32) = "SDL_ClearQueuedAudio"
     fn queue(device: u32, @ptr samples: [u8], size: u32) -> i32 = "SDL_QueueAudio"

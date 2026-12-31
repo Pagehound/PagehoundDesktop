@@ -1,6 +1,6 @@
 # Pagehound Desktop privacy policy
 
-Last updated December 30, 2026
+Last updated December 31, 2026
 
 You can sign in to your own Pagehound server or open your own files offline. Pagehound Desktop has no ads, analytics or automatic crash reporting. The app does not send your library or reading history to its developers.
 
@@ -9,6 +9,8 @@ You can sign in to your own Pagehound server or open your own files offline. Pag
 When you choose On this device, Pagehound reads the files you select. Add folder lists files directly inside the chosen folder and checks which books are new or changed. Desktop skips hidden files, links and subfolders. It imports the selected books after confirmation and never watches the folder. It stores their paths, sizes, modification dates, book details, reading and listening positions, bookmarks, ratings and collections in device-books.json in your Pagehound data folder. It can save embedded covers there as separate images. It also remembers which library to open. It does not scan your folders or upload device books automatically.
 
 Playback uses your computer’s audio output. Pagehound can keep recording offsets in memory to speed up seeking. It does not use your microphone.
+
+On Linux, other apps in your desktop session can control playback through MPRIS while the player is open. They can see the name Pagehound, a temporary track number, playback status, speed, duration, position and available controls. Pagehound keeps the book title, author, cover, file path and server details out of this interface. To turn it off, set PAGEHOUND_NO_MPRIS=1 before starting the app.
 
 Desktop saves the typeface, text size, line spacing and page width in typography.json on this computer. These settings apply across libraries and remain after sign-out. Desktop checks local EPUB styles for font names. It doesn’t load font files from books or contact font providers.
 

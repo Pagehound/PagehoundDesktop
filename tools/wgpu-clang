@@ -5,6 +5,7 @@ arch=$(uname -m)-linux-gnu
 export LD_LIBRARY_PATH="$prefix/usr/lib/$arch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [ "${1:-}" = "-v" ]; then exec "$prefix/usr/bin/clang-19" "$@"; fi
 exec "$prefix/usr/bin/clang-19" -Wno-unused-command-line-argument -fuse-ld=lld \
+    -isystem /usr/include/glib-2.0 -isystem "/usr/lib/$arch/glib-2.0/include" \
     -DUI_LINUX_HAS_WGPU=1 -resource-dir /usr/local/include/clang \
     -L"$prefix/lib" \
     -Wl,-rpath,"$prefix/lib" "$@"

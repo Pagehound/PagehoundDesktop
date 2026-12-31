@@ -2,5 +2,6 @@
 set -eu
 if [ "${1:-}" = -v ]; then exec clang-19 "$@"; fi
 exec clang-19 -Wno-unused-command-line-argument -fuse-ld=lld -DUI_LINUX_HAS_WGPU=1 \
+    -isystem /usr/include/glib-2.0 -isystem "/usr/lib/$(uname -m)-linux-gnu/glib-2.0/include" \
     -resource-dir /usr/local/include/pagehound/clang -isystem /usr/local/include/pagehound -L"$LINUX_BUILD/lib" -L"$LINUX_BUILD/sdl/lib" \
     -Wl,-rpath,"$LINUX_BUILD/lib:$LINUX_BUILD/sdl/lib" "$@"
