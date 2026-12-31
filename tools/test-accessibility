@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Linux integration test. No service activation, saved profiles or desktop settings.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=$(realpath "${1:-./pagehound_desktop}")
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+export HOME="$dir/home" XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_RUNTIME_DIR="$dir/run"
+export SDL_AUDIODRIVER=dummy PAGEHOUND_NO_MPRIS=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$dir/no-system"
+unset GNOME_KEYRING_CONTROL SSH_AUTH_SOCK WAYLAND_DISPLAY
+mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/Pagehound/Desktop"
+cat > "$dir/private.conf" <<'EOF'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+export XDG_CACHE_HOME="$dir/cache" GSETTINGS_BACKEND=memory GIO_MODULE_DIR="$dir/nogio"
+unset NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
+timeout 60 dbus-run-session --config-file="$dir/private.conf" -- xvfb-run -a /usr/bin/python3 - "$app" <<'PY'
+import signal
+import subprocess
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+launcher = subprocess.Popen(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately",
+                             "--a11y=1", "--screen-reader=1"])
+program = None
+events = []
+
+def wait_for(description, predicate):
+    until = time.monotonic() + 9
+    context = GLib.MainContext.default()
+    while time.monotonic() < until:
+        while context.pending():
+            context.iteration(False)
+        # A view can be replaced between two AT-SPI calls. Re-read from the root.
+        try:
+            result = predicate()
+        except (GLib.Error, IndexError):
+            result = None
+        if result:
+            return result
+        time.sleep(.035)
+    raise AssertionError((description, events[-10:]))
+
+def status(value=None):
+    reading = value is None
+    args = ('org.a11y.Status', 'ScreenReaderEnabled')
+    params = GLib.Variant('(ss)', args) if reading else GLib.Variant('(ssv)', (*args, GLib.Variant('b', value)))
+    try:
+        reply = session.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.freedesktop.DBus.Properties',
+                                  'Get' if reading else 'Set', params, None, Gio.DBusCallFlags.NO_AUTO_START,
+                                  1000, None)
+        return reply.unpack()[0] if reading else True
+    except GLib.Error:
+        if not reading:
+            raise
+
+def walk(node):
+    yield node
+    for child in node:
+        if child:
+            yield from walk(child)
+
+def find(name):
+    return next((x for x in walk(app) if x.name == name), None)
+
+def clicked(name):
+    target = wait_for(name, lambda: find(name))
+    rect = target.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    assert rect.width > 0 and rect.height > 0
+    subprocess.run(['xdotool', 'mousemove', '--window', wid, str(rect.x + rect.width // 2),
+                    str(rect.y + rect.height // 2), 'click', '1'], check=True)
+
+def key(k):
+    subprocess.run(['xdotool', 'windowfocus', wid, 'key', '--clearmodifiers', k], check=True)
+
+def application():
+    return next((x for x in desktop if x and x.name == 'Pagehound'), None)
+
+def observe(event):
+    if event.detail1:
+        try:
+            events.append((event.type, event.source.name))
+        except GLib.Error:
+            pass  # The emitting control has already been removed.
+
+try:
+    wait_for('private bus', lambda: status() is True)
+    import pyatspi
+    desktop = pyatspi.Registry.getDesktop(0)
+    focused = 'object:state-changed:focused'
+    checked = 'object:state-changed:checked'
+    pyatspi.Registry.registerEventListener(observe, focused, checked)
+    # Hold only this fixture's status service past the 1.2 s query timeout.
+    # The registry is already up. Resuming the service sends no change event.
+    launcher.send_signal(signal.SIGSTOP)
+    program = subprocess.Popen([sys.argv[1]])
+    wid = subprocess.check_output(['xdotool', 'search', '--sync', '--onlyvisible', '--name',
+                                   '^Pagehound$'], text=True).splitlines()[0]
+    key('Tab')
+    time.sleep(1.8)
+    assert application() is None
+    launcher.send_signal(signal.SIGCONT)
+    app = wait_for('registration', application)
+    fields = [(x.name, x.getRole()) for x in walk(app) if x.name in ('Server address', 'Username', 'Password')]
+    assert fields == [('Server address', pyatspi.ROLE_ENTRY), ('Username', pyatspi.ROLE_ENTRY),
+                      ('Password', pyatspi.ROLE_PASSWORD_TEXT)], fields
+    clicked('Server address')
+    for name in ('Server address', 'Username', 'Password'):
+        wait_for(name, lambda: (focused, name) in events and find(name).getState().contains(pyatspi.STATE_FOCUSED))
+        if name != 'Password':
+            key('Tab')
+    marker = 'fixture987654'
+    subprocess.run(['xdotool', 'type', marker], check=True)
+    key('Tab')
+    wait_for('leave password', lambda: not find('Password').getState().contains(pyatspi.STATE_FOCUSED))
+    for x in walk(app):
+        assert marker not in str([x.name, x.description, x.getAttributes()])
+    assert marker not in str(events)
+    clicked('On this device')
+    clicked('Style')
+    wait_for('style dialog', lambda: any(x.getRole() == pyatspi.ROLE_DIALOG for x in walk(app)))
+    def light():
+        return next((x for x in walk(app) if x.getRole() == pyatspi.ROLE_RADIO_BUTTON and x.name.startswith('Light,')), None)
+    choice = wait_for('Light', light)
+    assert not choice.getState().contains(pyatspi.STATE_CHECKED)
+    key('Right')
+    wait_for('selection', lambda: (checked, choice.name) in events and (focused, choice.name) in events and
+             choice.getState().contains(pyatspi.STATE_CHECKED))
+    key('Escape')
+    wait_for('return to library', lambda: find('Add books'))
+    status(False)
+    wait_for('unregister', lambda: application() is None)
+    status(True)
+    app = wait_for('register again', application)
+    assert find('Add books') and not find('Password')
+    key('ctrl+q')
+    assert program.wait(timeout=8) == 0
+    print('AT-SPI registration, field roles, focus, coordinates, dialog, selection and reconnect passed')
+finally:
+    launcher.send_signal(signal.SIGCONT)
+    for child in (program, launcher):
+        if child and child.poll() is None:
+            child.terminate()
+            child.wait(timeout=4)
+PY

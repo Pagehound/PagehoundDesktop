@@ -1,0 +1,81 @@
+namespace pagehound_desktop
+
+// The Linux shell does not publish Blood's semantic tree. The native
+// adapter opts in only while the desktop screen reader is enabled.
+extern service ScreenAccess {
+    fn generation() -> u64 = "ph_access_generation"
+    fn publish(epoch: u64, nodes: [ui.engine.A11yNode], labels: [u8], focus: u64, active: u64,
+        x: f32, y: f32, width: f32, height: f32, scale: f32) = "ph_access_publish"
+}
+
+@derive(Copy)
+struct ReaderAccess {
+    epoch: u64 = 0
+    revision: u64 = 0
+    focus: ui.Id = ui.Id.none()
+    active: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    scale: f32 = 0.0
+    origin_at: u64 = 0
+}
+
+// The adapter extends Blood's 0–13 role range with password text.
+priv const PASSWORD_ROLE: u8 = 14u8
+
+// Keep field contents out of the native snapshot. The adapter knows
+// password roles even when a field is empty or uses a masked editor.
+fn access_labels(mut nodes: Vec<ui.engine.A11yNode>, packed: Vec<u8>) -> Vec<u8> {
+    let labels: Vec<u8> = []
+    let login = login_target(.Password).bits
+    let invite = invite_root().child("password").bits
+    let member = admin_root().child("password").bits
+    for i in 0..nodes.len() {
+        let node = nodes[i]
+        let from = node.label_at.to_u64()
+        let n = node.label_len.to_u64()
+        nodes[i].value_at = 0
+        nodes[i].value_len = 0
+        nodes[i].label_at = labels.len().to_u32()
+        if node.id == login || node.id == invite || node.id == member { nodes[i].role = PASSWORD_ROLE }
+        if n == 0 { continue }
+        let at = labels.len()
+        labels.reserve(n)
+        std.buf.copy_from_slice(mut labels.items, at, packed, from, n)
+    }
+    move labels
+}
+
+// A paint-only step clears the incremental update even when a preceding
+// step committed a change. Track the revision of the last full snapshot.
+fn ReaderAccess.changed(a: ReaderAccess, tree: ui.engine.Access) -> bool {
+    tree.diffs != a.revision || tree.focus != a.focus
+}
+
+fn ReaderAccess.publish(mut a: ReaderAccess, mut app: ui.app.Runner<u8, Msg>, info: ui.WindowInfo) needs { ui.WindowHost, ScreenAccess, std.sys.Clock } {
+    let epoch = ScreenAccess.generation()
+    if epoch == 0 { return }
+    let .Some(ix) = app.find_slot(1) else { return }
+    let .Some(slot) = app.take_slot(ix) else { return }
+    let now = std.sys.Clock.now() / 1000000
+    let window_changed = epoch != a.epoch || info.w != a.w || info.h != a.h || info.scale != a.scale || info.focused != a.active
+    // X11 needs a round trip to locate the window. Avoid one per playback frame.
+    let (x, y) = if window_changed || now >= a.origin_at + 250 {
+        a.origin_at = now
+        slot.sh.panel_origin() ?? (0.0f32, 0.0f32)
+    } else { (a.x, a.y) }
+    let tree = slot.session.scene.a11y
+    if window_changed || a.changed(tree) || x != a.x || y != a.y {
+        a = ReaderAccess { epoch, revision: tree.diffs, focus: tree.focus, active: info.focused, x, y,
+            w: info.w, h: info.h, scale: info.scale, origin_at: a.origin_at }
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let removed: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = tree.pack_full(mut nodes, mut removed, mut bytes)
+        let labels = access_labels(mut nodes, bytes)
+        ScreenAccess.publish(epoch, nodes, labels, a.focus.bits, if a.active { 1 } else { 0 }, x, y, info.w, info.h, info.scale)
+    }
+    app.restore_slot(ix, move slot)
+}

@@ -91,12 +91,14 @@ priv fn member_edit(mut v: ui.View<Msg>, m: Members, t: Palette) {
         let msg = member_msg(.Field { key: f.key.clone() })
         if f.kind == "password" {
             v.text("pass", "New password", label)
+            v.decorative()
             v.text_field("password", "12–1,024 bytes", m.secret.field, spec, |move change| { member_msg(.Password { change: move change }) })
             v.describe_label("New password, 12 to 1,024 bytes")
         } else if f.kind == "text" {
             let key = f.key.clone()
             let name = if key == "quota" { "Private storage limit" } else { "Username" }
             v.text("label-$i", name, label)
+            v.decorative()
             v.field(key, if key == "quota" { "Server default" } else { "" }, value, spec,
                 |move text| { member_msg(.Change { key: key.clone(), text: move text }) })
             v.describe_label(name)

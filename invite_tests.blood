@@ -204,6 +204,7 @@ test "add reader keyboard reaches every grant and restores Settings focus" {
             expect_in_view(scene, root, root.child("username"))
             form_key(mut s, mut scene, mut shell, .Enter)
             expect_in_view(scene, root, root.child("password"))
+            expect_password_role(scene, root.child("password"))
             for i in 0..12 {
                 form_key(mut s, mut scene, mut shell, .Tab)
                 expect_in_view(scene, root, root.child("libraries").child("lib-$i"))

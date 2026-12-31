@@ -559,7 +559,7 @@ fn bundle_prefix(executable: str) -> str {
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Audio, Desktop, HTTPS, Media } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Audio, Desktop, ScreenAccess, HTTPS, Media } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "--check-audio" { return if check_decoder(args[1]) { 0 } else { 3 } }
         let root = ""
@@ -606,6 +606,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
         shell(state, mut app.sh)
         app.reconcile_windows()
         let window = fit_launch(mut app, state.launch_size)
+        let accessibility = ReaderAccess {}
         let ok = app.with_window(1) { mut w =>
             let _ = w.font(ui.FACE_USER, "${root}assets/fonts/source_serif.ttf", 2)
             let _ = w.font(ui.FACE_USER + 1, "${root}assets/fonts/literata.ttf", 0)
@@ -648,6 +649,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
                 app.invalidate(1)
             }
             if app.window(1) is .Some(info) {
+                accessibility.publish(mut app, info)
                 window.observe(mut app, info)
                 state.measure_shelf(mut app, info.w)
                 if !state.online() { state.net.foreground = info.focused }

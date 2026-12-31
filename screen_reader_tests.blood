@@ -1,0 +1,42 @@
+namespace pagehound_desktop
+
+priv fn expect_password_role(scene: ui.Scene<Msg>, field: ui.Id) {
+    let (nodes, packed) = controls(scene)
+    let labels = access_labels(mut nodes, packed)
+    let next = 0u64
+    let passwords = 0u64
+    for n in nodes {
+        assert n.value_len == 0 && n.value_at == 0
+        assert n.label_at.to_u64() == next
+        next += n.label_len.to_u64()
+        if n.role == PASSWORD_ROLE {
+            assert n.id == field.bits
+            passwords += 1
+        }
+    }
+    assert passwords == 1 && next == labels.len()
+}
+
+test "screen reader only exports labels from sign-in, never typed values or password length" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = State { books: [], settings: .Account }
+        let scene = ui.Scene.new<Msg>(900.0, 780.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let (empty, first) = controls(scene)
+        let initial = access_labels(mut empty, first)
+        let prior = ReaderAccess { revision: scene.a11y.diffs, focus: scene.a11y.focus }
+        s.net.origin = "example.invalid"
+        s.net.username = "syntheticReader"
+        s.net.edit_password(ui.FieldChange { operation: .Type, text: "Éβ3", selection: s.net.masked.selection })
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        assert scene.a11y.update.is_empty() && prior.changed(scene.a11y)
+        expect_password_role(scene, login_target(.Password))
+        let (nodes, packed) = controls(scene)
+        assert packed.to_str()?.contains("syntheticReader")
+        let labels = access_labels(mut nodes, packed)
+        assert labels.to_str()? == initial.to_str()?
+    }
+}

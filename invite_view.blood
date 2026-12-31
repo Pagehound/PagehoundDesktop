@@ -107,6 +107,7 @@ fn invite_fields(mut v: ui.View<Msg>, q: Invitation, t: Palette) {
     let spec = field_style(mut v, t)
     let label = v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))
     v.text("user", "Username", label)
+    v.decorative()
     v.field("username", "", q.username, spec, |move text| { .Invite { event: .Username { text: move text } } })
     v.describe_label("Username")
     v.on_key(.Enter, ui.Mods {}, .Invite { event: .Next })
@@ -116,6 +117,7 @@ fn invite_fields(mut v: ui.View<Msg>, q: Invitation, t: Palette) {
         v.describe_live_polite()
     }
     v.text("pass", "New password", label)
+    v.decorative()
     v.text_field("password", "12 or more characters recommended", q.secret.field, spec, |move change| { .Invite { event: .Password { change: move change } } })
     v.describe_label("New password, 12 to 1,024 bytes")
     if q.invalid == .Password {

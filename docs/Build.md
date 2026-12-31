@@ -12,7 +12,7 @@ Choose a file from [GitHub Releases](https://github.com/Pagehound/PagehoundDeskt
 
 - On macOS, open the disk image and drag Pagehound to Applications.
 - On Windows, run Setup. Find Pagehound in Start. To remove it, use Settings → Apps → Installed apps. Uninstalling leaves your application data in place.
-- On Linux, make the file executable with `chmod +x Pagehound-Linux-*.AppImage` and open it. The build targets Ubuntu 24.04 or a compatible desktop with glibc 2.38 or newer, Vulkan, X11 or Wayland, libxcb-randr, libxkbcommon, libcurl, Fontconfig, FreeType and HarfBuzz. GTK 3 provides the file chooser. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
+- On Linux, make the file executable with `chmod +x Pagehound-Linux-*.AppImage` and open it. The build targets Ubuntu 24.04 or a compatible desktop with glibc 2.38 or newer, Vulkan, X11 or Wayland, libxcb-randr, libxkbcommon, libcurl, GLib with GIO, Fontconfig, FreeType and HarfBuzz. GTK 3 provides the file chooser. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
 
 The release includes `SHA256SUMS.txt`. Compare your file’s digest with the matching line using `shasum -a 256` on macOS, `Get-FileHash` in PowerShell or `sha256sum` on Linux.
 
@@ -56,7 +56,7 @@ Use a Vulkan-capable desktop. The native upload chooser uses GTK 3. On Ubuntu 24
 
 ```sh
 sudo apt install build-essential bubblewrap curl dpkg-dev unzip \
-  libglib2.0-dev libwayland-dev libxcb1-dev libxcb-randr0 libxkbcommon-dev \
+  libglib2.0-dev libatspi2.0-dev libwayland-dev libxcb1-dev libxcb-randr0 libxkbcommon-dev \
   libharfbuzz-dev libfreetype-dev libfontconfig-dev libsdl2-2.0-0 libcurl4t64 libgtk-3-0t64
 ```
 
@@ -75,7 +75,7 @@ Launch `./pagehound_desktop` from the repository root so it can find `assets/` a
 
 ### Audiobook checks
 
-Run [tools/test-media-keys](../tools/test-media-keys) after building to exercise the Linux player on a private session bus and virtual display. It uses Python 3, FFmpeg, dbus-run-session, gdbus, Xvfb, xauth, xwininfo and xdotool. Use `tools/test-media-keys ./pagehound_desktop --routes` to also check output changes. This test runs a private PulseAudio daemon with two silent sinks and uses pactl. Both Linux AppImage jobs run the extended test on the extracted executable. The app loads GIO on demand. Playback works without a session bus or with PAGEHOUND_NO_MPRIS=1.
+Run [tools/test-media-keys](../tools/test-media-keys) after building to exercise the Linux player on a private session bus and virtual display. It uses Python 3, FFmpeg, dbus-run-session, gdbus, Xvfb, xauth, xwininfo and xdotool. Use `tools/test-media-keys ./pagehound_desktop --routes` to also check output changes. This test runs a private PulseAudio daemon with two silent sinks and uses pactl. Both Linux AppImage jobs run the extended test on the extracted executable. The Linux build links GIO for accessibility. Playback works without a session bus or with PAGEHOUND_NO_MPRIS=1.
 
 After building on Linux, run `tools/test-audio-tempo` to measure pitch, duration and the playback clock. Run `tools/test-audio-seek` to check the number of reads for late MP3 seeks. Both checks use Python 3 and the FFmpeg command-line tool to generate temporary fixtures. They use SDL's disk and dummy drivers so playback stays silent.
 
@@ -116,6 +116,7 @@ The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tes
 | macOS | Launched DMG on Intel | Launched DMG on Apple Silicon |
 | Windows | Installed and launched on Windows Server 2025 | Installed and launched on Windows 11 |
 
+- Run [tools/test-accessibility](../tools/test-accessibility) with a Linux build, at-spi2-core, python3-pyatspi, dbus-daemon, Xvfb, xauth and xdotool. It inspects the app through a separate accessibility bus on a virtual display. Both Linux AppImage jobs run this check.
 - Run [tools/test-appearance](../tools/test-appearance) with a Linux build, Python 3 with PyGObject, ImageMagick, D-Bus, Xvfb and xdotool. It checks a delayed high contrast change on a private desktop and exercises missing and cleared portal keys.
 - [Window tests](../tools/test-window) resize and reopen the app on X11 using a temporary data directory. Both AppImage jobs run them on the extracted executable. The checks include moving to a smaller virtual display, restoring the previous size and recovering from damaged settings.
 - **Linux** runs used Xvfb and Mesa’s software Vulkan driver. Both architectures ran natively on Ubuntu 24.04 GitHub runners. Wayland remains untested.
