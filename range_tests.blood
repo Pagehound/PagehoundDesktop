@@ -7,6 +7,12 @@ test "only temporary media failures are retried" {
 
 // A separate loopback origin accepts only the synthetic edit_sample account.
 // Never pass a session from the normal server to this fixture.
+test "disposable HTTPS streaming recovery" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        check_range_recovery()
+    }
+}
+
 fn check_range_recovery() needs { std.sys.Env, HTTPS, Media, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     let .Some(port) = std.sys.Env.var("PAGEHOUND_RANGE_PORT") else { return }
     let number: Option<u64> = try std.num.parse_u64(port)

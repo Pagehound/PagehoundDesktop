@@ -38,7 +38,7 @@ The packages include SDL2 and [PagehoundAudio](../stream.c). The build compiles 
 
 Automatic sign-in uses macOS Keychain, Windows Credential Manager or an unlocked Secret Service provider on Linux. Without a working store, you can sign in for the current session.
 
-On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. Run [tools/test-network](../tools/test-network) for artwork, audio, session renewal and error responses. The network test also uses FFmpeg to generate silent audio. Both use Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
+On Linux, run [tools/test-login](../tools/test-login) to check busy-library recovery and sign-out. Run [tools/test-network](../tools/test-network) for artwork, audio, session renewal and error responses. Add `--ranges` to test EPUB opening, dropped connections, cancellation and timeout recovery without a Pagehound server. The network test uses FFmpeg to generate silent audio. Both use Python 3, OpenSSL and bubblewrap to give only the test process trust in a temporary localhost certificate.
 
 ### Test speech alignment on Linux
 
@@ -103,6 +103,8 @@ Only a pushed version tag publishes a release. Match the version in [package.blo
 ## Platform checks
 
 The HTTPS client uses system libcurl on Linux and macOS and WinHTTP on Windows. Include `-lwinhttp` when linking manually with LLVM-MinGW. The server integration test runs on Linux. The window and playback checks below also include earlier builds.
+
+The [desktop workflow](../.github/workflows/desktop.yml) runs separate HTTPS tests on disposable GitHub-hosted Apple silicon and Windows x64 machines. Each job generates its own one-day certificate for localhost and checks rejection before installing it. The [test helper](../tools/hosted_https.py) adds it to the system trust store for the job. The client must accept localhost and reject the numeric address. The job removes the certificate by identity, checks rejection again and runs cleanup on failure. The keys stay on that runner. The jobs use a silent output and synthetic accounts.
 
 | Platform | x86-64 | ARM64 |
 | --- | --- | --- |

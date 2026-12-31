@@ -39,23 +39,7 @@ priv fn cross_tracks(mut s: State, i: u64) needs { Media, HTTPS, std.sys.Clock, 
     assert s.books[i].editions[0].saved().seconds == 1.0
     advance_stream(mut s, 2 * RATE)
     let handle = s.stream.handle
-    let old = s.net.tokens.accessToken.clone()
-    assert s.net.request == 0 && s.net.job == .Idle
-    s.net.tokens.accessToken = "expired-disposable-token"
-    let rotations = 0u64
-    for _ in 0..1800 {
-        s.stream_step(false)
-        assert s.player.playing && s.stream.handle == handle
-        if s.net.job == .Renew && s.net.request == 0 {
-            assert s.stream.renew && s.stream.start > 0
-            rotations += 1
-        }
-        if s.net.job == .Renew { s.pump(true) }
-        if rotations == 1 && !s.stream.retried && !s.stream.renew { break }
-        std.time.sleep(std.time.millis(10))
-    }
-    assert rotations == 1 && s.net.tokens.accessToken != old && s.net.tokens.accessToken != "expired-disposable-token"
-    assert !s.stream.retried && !s.stream.renew && !s.player.reconnecting
+    expire_during_playback(mut s)
     let before = s.books[i].frame
     advance_stream(mut s, before + RATE / 2)
     assert s.stream.handle == handle && s.stream.track == 0
@@ -226,4 +210,25 @@ fn server_audio(mut s: State, download: bool) needs { Media, HTTPS, std.sys.Cloc
 test "long audio clocks retain hours" {
     assert timestamp(3662 * RATE) == "1:01:02"
     assert timestamp(59 * RATE) == "0:59"
+}
+
+fn expire_during_playback(mut s: State) needs { Media, HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let handle = s.stream.handle
+    let old = s.net.tokens.accessToken.clone()
+    assert s.net.request == 0 && s.net.job == .Idle
+    s.net.tokens.accessToken = "expired-disposable-token"
+    let rotations = 0u64
+    for _ in 0..1800 {
+        s.stream_step(false)
+        assert s.player.playing && s.stream.handle == handle
+        if s.net.job == .Renew && s.net.request == 0 {
+            assert s.stream.renew && s.stream.start > 0
+            rotations += 1
+        }
+        if s.net.job == .Renew { s.pump(true) }
+        if rotations == 1 && !s.stream.retried && !s.stream.renew { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert rotations == 1 && s.net.tokens.accessToken != old && s.net.tokens.accessToken != "expired-disposable-token"
+    assert !s.stream.retried && !s.stream.renew && !s.player.reconnecting
 }

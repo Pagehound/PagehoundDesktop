@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Test native foreground queueing and error handling against disposable HTTPS."""
 from collections import Counter
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from fixture_https import loopback
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event
 from uuid import UUID
 import json
 from hashlib import sha256
 import os
-import ssl
+import re
+import shutil
+import sys
 import subprocess
 
 started, saved, done, delivered = Event(), Event(), Event(), Event()
@@ -21,6 +24,18 @@ hits = Counter()
 failures = []
 cover = "/v1/covers/a"
 file = "/v1/files/a/1"
+
+
+info = dict(product="Pagehound", version=1, generation=9007199254740993, instance="one")
+grants = ("files", "playback")
+voice = {"Bearer voice-" + prefix + grant: grant for grant in grants for prefix in ("", "fresh-")}
+positions = {grant: [] for grant in grants}
+retry = {}
+handshakes = []
+
+
+def account(grant):
+    return dict(**info, userId="voice", username=grant, download=grant == "files", libraries=[])
 
 
 class Server(BaseHTTPRequestHandler):
@@ -49,6 +64,43 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/v1/info":
+            return self.reply(200, info)
+        if auth == "Bearer expired-disposable-token":
+            assert self.path in ("/v1/files/voice/2", "/v1/playback/voice/2")
+            assert self.path not in retry and not self.headers["Range"].startswith("bytes=0-")
+            retry[self.path] = (self.headers["Range"], self.headers["If-Range"])
+            return self.reply(401)
+        if auth in voice:
+            grant = voice[auth]
+            if self.path == "/v1/activity":
+                return self.reply(200, {"jobs": []})
+            if self.path == "/v1/catalog":
+                tracks = [dict(path=f"/v1/{grant}/voice/{i}", mime=mime, bytes=len(data),
+                               sha256=sha256(data).hexdigest(), seconds=seconds, offset=offset)
+                          for i, (data, mime, seconds, offset) in enumerate(recordings, 1)]
+                generation = sha256("|".join(t["sha256"] for t in tracks).encode()).hexdigest()
+                item = dict(id="voice", kind="audio", title="Dawn", author="Ellis North",
+                            generation=generation, pair=None, tracks=tracks)
+                return self.reply(200, dict(**account(grant), snapshot="voice", cursor=None,
+                                            collections=[], items=[item]))
+            for i, (data, mime, _, _) in enumerate(recordings, 1):
+                if self.path == f"/v1/{grant}/voice/{i}":
+                    validator = '"' + sha256(data).hexdigest() + '"'
+                    span = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"])
+                    start, end = map(int, span.groups())
+                    assert start < len(data) and end == min(start + 262144, len(data)) - 1
+                    assert self.headers.get("If-Range") == validator
+                    if self.path in retry:
+                        assert auth == "Bearer voice-fresh-" + grant
+                        assert retry.pop(self.path) == (self.headers["Range"], validator)
+                    return self.reply(206, data[start:end+1], mime, extra=[
+                        ("ETag", validator), ("Content-Range", f"bytes {start}-{end}/{len(data)}")])
+            if self.path not in ("/v1/reading", "/v1/appearance"):
+                failures.append(self.path)
+            return self.reply(404)
+        if self.path == "/probe":
+            return self.reply(200, b"ok")
         if self.path == "/v1/files/e/1" and auth.startswith("Bearer chapter-"):
             assert self.headers.get("Range") and self.headers.get("If-Range")
             return self.reply(int(auth.split("-")[-1]))
@@ -136,6 +188,14 @@ class Server(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/session":
+            login = json.loads(body)
+            grant = login["username"]
+            assert grant in grants and login == dict(username=grant, password="test-only") and auth is None
+            return self.reply(200, dict(**account(grant), accessToken="voice-" + grant, refreshToken="voice-" + grant))
+        if self.path == "/v1/session/activity":
+            assert auth in voice and not body
+            return self.reply(200, {"ok": True})
         if self.path == "/v1/preview/themes":
             assert auth == "Bearer theme"
             assert self.headers.get_content_type() == "multipart/form-data"
@@ -192,6 +252,12 @@ class Server(BaseHTTPRequestHandler):
                             values=dict(nonce=key), confirmation="Use this cover?")
                        for key in ("expired", "valid")]
             return self.reply(200, dict(changed=False, revision="r1", sections=[dict(actions=actions)]))
+        if self.path == "/v1/change" and auth in voice:
+            timeline = positions[voice[auth]]
+            assert op["item"] == "voice" and op["base"] == len(timeline) and op["id"]
+            timeline.append(op["seconds"])
+            return self.reply(200, dict(revision=len(timeline), tied=False,
+                                        place=dict(revision=len(timeline), seconds=op["seconds"])))
         if self.path == "/v1/change" and auth.startswith("Bearer parallel-"):
             key = auth.removeprefix("Bearer parallel-")
             if key in ("rating", "denyedit"):
@@ -210,6 +276,10 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
         if self.path == "/v1/change" and auth == "Bearer fresh-both":
             return self.reply(200, dict(revision=1, place=dict(revision=1, seconds=4), tied=False))
+        if self.path == "/v1/refresh" and op["refreshToken"].startswith("voice-"):
+            grant = op["refreshToken"].removeprefix("voice-")
+            assert grant in grants
+            return self.reply(200, dict(**account(grant), accessToken="voice-fresh-" + grant, refreshToken="rotated"))
         if self.path == "/v1/refresh" and op["refreshToken"].startswith("renew-"):
             key = op["refreshToken"].removeprefix("renew-")
             hits["refresh", key] += 1
@@ -232,37 +302,96 @@ class Server(BaseHTTPRequestHandler):
         self.reply(404)
 
 
+def run_probe(command, env, expectation):
+    before = hits["/probe", None]
+    handshakes.clear()
+    output = subprocess.check_output([*command[:-1], "--json", "test", "-k", "disposable HTTPS trust probe",
+                                      "--timeout", "30"],
+                                     env=dict(env, PAGEHOUND_NETWORK_TRUST=expectation))
+    report = json.loads(output)
+    assert report["executed"] == report["passed"] == 1 and not report["cached"], report
+    assert handshakes, "No TLS ClientHello reached the fixture"
+    assert hits["/probe", None] == before + int(expectation == "yes"), "Unexpected number of accepted HTTPS probes"
+
+
 os.chdir(Path(__file__).resolve().parents[1])
-with TemporaryDirectory(dir=".blood") as folder:
+if sys.flags.optimize or sys.argv[1:] not in ([], ["--ranges"], ["--hosted"]):
+    raise SystemExit("Run tools/test-network [--ranges | --hosted] with assertions enabled")
+hosted = "--hosted" in sys.argv
+if hosted:
+    import hosted_https
+    hosted_https.checked_folder()
+elif sys.platform != "linux":
+    raise SystemExit("Local network tests use a Linux mount namespace")
+
+with TemporaryDirectory(prefix="https.", dir=".blood") as folder:
     root = Path(folder).resolve()
     cert, key = root / "cert.pem", root / "key.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    openssl = shutil.which("openssl")
+    if sys.platform == "darwin":
+        prefix = subprocess.check_output(["brew", "--prefix", "openssl@3"], text=True).strip()
+        openssl = str(Path(prefix) / "bin/openssl")
+    elif not openssl and sys.platform == "win32":
+        openssl = Path(os.environ["ProgramFiles"]) / "Git/usr/bin/openssl.exe"
+    if not openssl or not Path(openssl).is_file():
+        raise SystemExit("OpenSSL is required to generate the disposable localhost certificate")
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
+                    "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-                    "-t", "10", "-b:a", "128k", root / "audio.mp3"], check=True)
-    preview = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "fixtures/mail.png", "-vf",
-                                       "scale=160:-2", "-threads", "1", "-f", "mjpeg", "-frames:v", "1", "pipe:1"])
-    audio = (root / "audio.mp3").read_bytes()
+    media = Path(".blood/network-media") if hosted else root
+    if not hosted:
+        subprocess.run([sys.executable, "tools/network-media", media], check=True)
+    preview = (media / "preview.jpg").read_bytes()
+    audio = (media / "audio.mp3").read_bytes()
     tag = '"' + "a" * 64 + '"'
     assert 0 < len(audio) < 262144
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        Thread(target=server.serve_forever, daemon=True).start()
+    recordings = [(Path("fixtures/audio/test.m4b").read_bytes(), "audio/mp4", 2, 0),
+                  ((media / "recording.mp3").read_bytes(), "audio/mpeg", 20, 2)]
+    for name in (*parallel, "voice-files", "voice-playback"):
+        (root / name).mkdir()
+    with loopback(root, Server, handshakes) as port:
         env = dict(os.environ, XDG_DATA_HOME=str(root), BLOOD_NO_VERDICT_CACHE="1",
-                   SDL_AUDIODRIVER="dummy", PAGEHOUND_NETWORK_HOME=str(root),
-                   PAGEHOUND_NETWORK_PORT=str(server.server_port), PAGEHOUND_NETWORK_BYTES=str(len(audio)))
+                   SDL_AUDIODRIVER="dummy", PAGEHOUND_NETWORK_HOME=str(root) + os.sep,
+                   PAGEHOUND_NETWORK_PORT=str(port), PAGEHOUND_NETWORK_BYTES=str(len(audio)))
+        bare = ["blood", "--frozen", "test"] if hosted else ["tools/blood-linux", "test"]
+        command = bare if hosted else ["bwrap", "--bind", "/", "/", "--dev", "/dev", "--ro-bind",
+                                       cert, "/etc/ssl/certs/ca-certificates.crt", "--", *bare]
+        tests = [*command, "-k", "disposable HTTPS foreground", "--timeout", "120"]
+        if hosted or "--ranges" in sys.argv:
+            (root / "books/recording").mkdir(parents=True)
+            (root / "sections").mkdir()
+            (root / "storage").mkdir()
+            shutil.copyfile(media / "recording.mp3", root / "books/recording/1.mp3")
+            subprocess.run([sys.executable, "tools/section-fixture", root], check=True)
+            env["PAGEHOUND_TEST_CLIENTS"] = str(root)
+            tests = [sys.executable, "tools/range-fixture", root, *tests, "-k", "disposable HTTPS streaming"]
         try:
-            subprocess.run(["bwrap", "--bind", "/", "/", "--dev", "/dev", "--ro-bind", cert,
-                            "/etc/ssl/certs/ca-certificates.crt", "--", "tools/blood-linux",
-                            "test", "-k", "disposable HTTPS foreground", "--timeout", "40"], env=env, check=True)
+            run_probe(bare, env, "no")
+            if hosted:
+                hosted_https.install(cert)
+            run_probe(command, env, "yes")
+            run_probe(command, env, "mismatch")
+            subprocess.run(tests, env=env, check=True)
         finally:
             done.set()
-            server.shutdown()
+            if hosted:
+                hosted_https.cleanup()
+        run_probe(bare, env, "no")
+
 
 assert not failures, failures
+assert not retry, retry
+assert hits["/v1/session", None] == 2
+for grant in grants:
+    assert hits["/v1/catalog", "Bearer voice-" + grant] == 1
+    assert hits["/v1/session/activity", "Bearer voice-" + grant] == 1
+    assert positions[grant][:2] == [8, 1] and 2 < positions[grant][-1] < 22, positions
+    assert hits[f"/v1/{grant}/voice/2", "Bearer expired-disposable-token"] == 1
+    assert hits[f"/v1/{grant}/voice/2", "Bearer voice-fresh-" + grant] >= 1
+    for track in (1, 2):
+        assert hits[f"/v1/{grant}/voice/{track}", "Bearer voice-" + grant] >= 2, hits
 for code in (403, 404, 426):
     assert hits["/v1/files/e/1", f"Bearer chapter-{code}"] == 1
 assert hits["/v1/catalog", "Bearer parallel-collection"] == 1
@@ -281,7 +410,7 @@ for key in parallel:
     assert hits["/v1/appearance", auth] == 0
     assert hits["refresh", key] == hits[cover, "Bearer fresh-" + key] == int(key in ("expired", "both"))
     assert hits["/v1/change", "Bearer fresh-" + key] == int(key == "both")
-assert hits["/v1/refresh", None] == 3 and hits[cover, "Bearer first"] == 2
+assert hits["/v1/refresh", None] == 3 + len(grants) and hits[cover, "Bearer first"] == 2
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
-print("Verified independent artwork and checkpoints, access changes, shared renewal, playback, catalog search, expired results, multipart previews and bounded JSON errors.")
+print("Verified sign-in, two-track playback with and without downloads, independent artwork and checkpoints, access changes, shared renewal, catalog search, expired results, multipart previews and bounded JSON errors.")

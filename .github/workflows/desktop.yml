@@ -74,6 +74,26 @@ jobs:
       - name: Build and mount both disk images
         if: runner.os == 'macOS'
         run: tools/release/macos
+      - name: Prepare synthetic network fixtures
+        if: matrix.package == 'Linux-x86_64'
+        run: python3 tools/network-media network-media
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.package == 'Linux-x86_64'
+        with:
+          name: network-media
+          path: network-media/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Preserve native test libraries and symlinks
+        if: runner.os == 'macOS'
+        run: tar -cf sdk.tar .blood/macos/sdl/include .blood/macos/sdl/lib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'macOS'
+        with:
+          name: network-macos
+          path: sdk.tar
+          if-no-files-found: error
+          retention-days: 1
       - name: Launch the Apple silicon DMG on the build runner
         if: runner.os == 'macOS'
         run: |
@@ -128,9 +148,49 @@ jobs:
         if: runner.os == 'macOS'
         run: tools/release/test-dmg dist/Pagehound-macOS-${{ matrix.arch }}.dmg ${{ matrix.arch }} launch
 
+  transport:
+    name: Native HTTPS on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: network-media
+          path: .blood/network-media
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: runner.os == 'macOS'
+        with:
+          name: network-macos
+          path: .blood/network-macos
+      - if: runner.os == 'macOS'
+        run: |
+          tar -xf .blood/network-macos/sdk.tar
+          tools/release/blood
+      - if: runner.os == 'macOS'
+        run: BLOOD_CC="$PWD/tools/macos-clang" MACOSX_DEPLOYMENT_TARGET=15.0 python3 tools/test-network --hosted
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: runner.os == 'Windows'
+        with:
+          name: audio-x64
+          path: .blood/release/windows-x64
+      - if: runner.os == 'Windows'
+        run: ./tools/release/windows-x64.ps1 -NetworkTest
+      - if: always() && runner.os == 'macOS'
+        run: python3 tools/hosted_https.py
+      - if: always() && runner.os == 'Windows'
+        run: python tools/hosted_https.py
+
   verify:
     runs-on: ubuntu-24.04
-    needs: [build, smoke]
+    needs: [build, smoke, transport]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

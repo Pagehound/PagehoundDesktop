@@ -1,11 +1,10 @@
 """Exercise the native range client with synthetic responses on loopback."""
 from collections import Counter
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from fixture_https import loopback
 from pathlib import Path
-from threading import Thread
 import os
 import re
-import ssl
 import subprocess
 import sys
 import time
@@ -79,17 +78,10 @@ class RangeHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(root / "cert.pem", root / "key.pem")
-with ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler) as server:
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    Thread(target=server.serve_forever, daemon=True).start()
-    env = dict(os.environ, PAGEHOUND_RANGE_PORT=str(server.server_port),
+with loopback(root, RangeHandler) as port:
+    env = dict(os.environ, PAGEHOUND_RANGE_PORT=str(port),
                PAGEHOUND_RANGE_BYTES=str(len(audio)), PAGEHOUND_EPUB_BYTES=str(len(epub)))
-    try:
-        subprocess.run(sys.argv[2:], check=True, env=env)
-    finally:
-        server.shutdown()
+    subprocess.run(sys.argv[2:], check=True, env=env)
 
 assert not failures, failures
 for name in ("whole", "total", "changed", "short", "duplicate", "cancel"):

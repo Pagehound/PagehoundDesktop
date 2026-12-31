@@ -91,6 +91,80 @@ priv fn await_stream_rejection(mut s: State) needs { HTTPS, Media, std.sys.Clock
     }
 }
 
+// Each probe uses a new native test process and no authorization header.
+// The server also counts requests so a skipped test cannot turn the suite green.
+test "disposable HTTPS trust probe" {
+    provide { std.sys.Host, HTTPS } {
+        let target = std.sys.Env.var("PAGEHOUND_NETWORK_PORT")
+        let expected = std.sys.Env.var("PAGEHOUND_NETWORK_TRUST")
+        assert target.is_some() == expected.is_some()
+        let .Some(port) = target else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535
+        let host = if expected == .Some("mismatch") { "127.0.0.1" } else { "localhost" }
+        let url = "https://$host:$n/probe"
+        let id = HTTPS.request(0, std.bytes.of_str(url), [], [], 16, 5000, 0)
+        assert id != 0
+        wait_for_reply(id)
+        let status = HTTPS.status(id)
+        HTTPS.drop(id)
+        if expected == .Some("yes") { assert status == 200 }
+        else { assert status < 0 }
+    }
+}
+
+// Exercise the real sign-in, catalog and byte-range paths for both grants.
+// Only the fixture's public, synthetic account is sent to this loopback port.
+priv fn signed_in_audio(origin: str, grant: str, home: str) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
+    let s = State { books: [], settings: .Account, decoder: true }
+    defer HTTPS.drop(s.net.request)
+    defer s.stop_stream()
+    s.stream.silent = true
+    s.login.home = "${home}voice-$grant/"
+    s.net.origin = origin.clone()
+    s.net.username = grant.clone()
+    s.net.password = "test-only"
+    s.net.usage.now = wall_ms()
+    s.begin_login()
+    exchange(mut s)
+    assert s.online() && s.books.len() == 1 && s.net.password.is_empty()
+    assert s.net.account is .Some(a) && a.download == (grant == "files")
+    s.inspect_book(0, ui.Id.none())
+    s.listen_book()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.mode == .Listen && s.books[0].duration == 22 * RATE
+    assert s.stream_event(.Play, mut cmds)
+    assert wait_for_clock(mut s, 0.2) >= 0.2 && s.stream.track == 0
+    assert s.stream_event(.Seek { frame: 8 * RATE }, mut cmds)
+    exchange(mut s)
+    assert wait_for_clock(mut s, 6.1) >= 6.1 && s.stream.track == 1
+    assert s.stream_event(.Seek { frame: RATE }, mut cmds)
+    exchange(mut s)
+    assert wait_for_clock(mut s, 1.1) >= 1.1 && s.stream.track == 0
+    for _ in 0..500 {
+        s.stream_step(false)
+        if !s.player.playing || s.stream.track == 1 { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert s.stream.track == 1 && wait_for_clock(mut s, 0.1) >= 0.1
+    let handle = s.stream.handle
+    expire_during_playback(mut s)
+    // At 256 kbit/s even two complete 256 KiB blocks cannot reach
+    // 17.5 seconds. Require actual playback from the last block.
+    for _ in 0..2200 {
+        s.stream_step(false)
+        assert s.player.playing && s.stream.handle == handle && s.stream.track == 1
+        if Media.clock(handle) >= 17.5 { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert Media.clock(handle) >= 17.5
+    assert s.stream_event(.Play, mut cmds) && !s.player.playing
+    assert s.books[0].frame > 2 * RATE && !s.books[0].finished && s.net.progress.pending.is_some()
+    exchange(mut s)
+    assert s.net.progress.pending.is_none() && s.net.progress.problem.is_empty()
+    assert to_frame(s.books[0].editions[0].saved().seconds) == s.books[0].frame
+}
+
 test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
     provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
         let s = art_sample()
@@ -99,6 +173,10 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         let n = std.num.parse_u64(port)?
         assert n >= 1024 && n <= 65535
         let origin = "https://localhost:$n"
+        let home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+        assert !home.is_empty()
+        signed_in_audio(origin, "files", home)
+        signed_in_audio(origin, "playback", home)
         check_error_cases(origin)
         check_turn_denials(origin)?
         early_cover(origin)
@@ -235,7 +313,7 @@ priv fn early_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs,
         s.net.origin = origin.clone()
         s.net.tokens.accessToken = "parallel-$name"
         s.net.tokens.refreshToken = "renew-$name"
-        s.login.home = "$home/$name"
+        s.login.home = "${home}$name/"
         s.pump(false)
         let picture = s.net.request
         assert picture != 0 && s.net.job == .Cover
@@ -390,7 +468,7 @@ priv fn late_cover(origin: str) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, 
         s.net.usage.unsupported = true
         s.net.origin = origin.clone()
         s.net.tokens.accessToken = "parallel-$name"
-        s.login.home = "$home/$name"
+        s.login.home = "${home}$name/"
         s.pump(false)
         let picture = s.net.request
         assert picture != 0 && s.net.job == .Cover

@@ -1,4 +1,5 @@
 # Build on an x64 Windows host with the Visual Studio C++ workload and LLVM.
+param([switch]$NetworkTest)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location "$PSScriptRoot\..\.."
@@ -31,6 +32,11 @@ blood --version
 blood pkg fetch
 git diff --exit-code HEAD -- package.lock
 blood --frozen check
+if ($NetworkTest) {
+    $env:Path = "$app;$sdl\lib\x64;$env:Path"
+    python tools/test-network --hosted
+    exit $LASTEXITCODE
+}
 blood --frozen build --release -o "$app\Pagehound.exe"
 
 Copy-Item assets, LICENSE, NOTICE, PRIVACY.md -Destination $app -Recurse -Force
