@@ -192,6 +192,8 @@ The [disposable HTTPS check](../tools/test-server) opens a 25 MiB book with a da
 
 [Read Along analysis](../analysis_focus_tests.blood) opens confirmation on **Back**. Tab stays with the question and Escape returns to the action that opened it. If the server replaces the job, changes the revision or withdraws permission, Desktop closes the outdated prompt. After a pause or resume, focus follows the verified state unless you moved it elsewhere.
 
+[Upload and sharing](../transfer_focus_tests.blood) let you browse destinations with the arrow keys. Press Enter or Space to choose one. A missing private destination stays unselected. When an upload matches a shared edition, **Keep private** has focus. Sharing an existing book opens on **Cancel**. Desktop keeps the warning and buttons together when they fit.
+
 [Keyboard navigation](../keyboard_tests.blood) scrolls to the focused filter, chapter, passage or text setting. Arrow keys move between choices. Enter or Space applies the focused filter, reading mode or playback speed. Ctrl+F or ⌘F opens Find in an EPUB, including when the controls are hidden. Pressing it again keeps the query and results page. Read Along keeps playing while Find is open. Selecting a passage takes you to that text.
 
 On Linux, a disposable HTTPS library at 430×550 opened a whole-book result at the fourth paragraph. Alt+Left returned to Home with that location. Device tests quit and reopen the stored book. Server tests check that the last paragraph or playback time enters the save queue. An interrupted connection can still leave a save pending.

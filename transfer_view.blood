@@ -17,6 +17,11 @@ fn share_label(value: str) -> str {
     }
 }
 
+priv fn transfer_message(mut v: ui.View<Msg>, t: Palette, message: str) {
+    account_text(mut v, t, "message", message)
+    v.describe_live_polite()
+}
+
 priv fn destination_list(mut v: ui.View<Msg>, u: Transfer, t: Palette, sharing: bool) {
     let current = if sharing { u.sharing.library.clone() } else { u.library.clone() }
     v.col("destinations", ui.Box { gap: 2.0 }) { mut v =>
@@ -29,17 +34,26 @@ priv fn destination_list(mut v: ui.View<Msg>, u: Transfer, t: Palette, sharing: 
             if only.visibility == "shared" { account_text(mut v, t, "audience", "Everyone in ${only.label()} can open this book.") }
             return
         }
-        if !sharing { v.text("heading", "Add to", v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))) }
+        let missing = !sharing && u.destination(current).is_none() && !u.message.is_empty()
+        if !sharing && !missing { v.text("heading", "Add to", v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD))) }
+        let ids: Vec<ui.Id> = []
+        for d in u.destinations {
+            if !sharing || d.visibility == "shared" { ids.push(v.scope_id().child("library-${d.id}").child("choose")) }
+        }
         let count: u64 = 0
         for d in u.destinations {
             if sharing && d.visibility != "shared" { continue }
             let selected = current == d.id
             let label = d.label()
             let bg = if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.12) } else { t.paper }
-            v.row(d.id, ui.Box { min_h: 44.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0),
+            let option = v.open_col("library-${d.id}", ui.Box { gap: 6.0 })
+            if missing && count == 0 { transfer_message(mut v, t, u.message) }
+            v.row("choose", ui.Box { min_h: 44.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0),
                 style: v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(t.tint(0.10)) }) }) { mut v =>
                 activate(mut v, .Destination { id: d.id.clone() }, label)
                 if !sharing { v.describe_radio(selected) }
+                // Browsing destinations must never change who can see the book.
+                focus_keys(mut v, ids, count)
                 glyph(mut v, "symbol", if d.visibility == "private" { .Lock } else { .Library }, 19.0, t.accent)
                 v.decorative()
                 v.text_box("library", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
@@ -48,6 +62,7 @@ priv fn destination_list(mut v: ui.View<Msg>, u: Transfer, t: Palette, sharing: 
                     v.decorative()
                 } else if selected { glyph(mut v, "tick", .Tick, 20.0, t.accent); v.decorative() }
             }
+            v.end(move option)
             count += 1
         }
         if !sharing && u.destination(current) is .Some(chosen) && chosen.visibility == "shared" {
@@ -106,19 +121,21 @@ priv fn review_files(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32)
         let book = ShareEdition { item: found.item.clone(), kind: found.kind.clone(), title: found.title.clone(),
             author: found.author.clone(), status: "match", bytes: 0, audienceRevision: 0 }
         sharing_book(mut v, t, book, jacket, shared_label(found.name), width)
-        if found.duplicate { account_text(mut v, t, "same", "The files are identical.") }
-        else {
-            let kind = if found.kind == "audio" { "ebook" } else { "audiobook" }
-            account_text(mut v, t, "match", "Share your $kind with everyone in ${shared_label(found.name)}?")
+        v.col("decision", ui.Box { gap: 12.0 }) { mut v =>
+            if found.duplicate { account_text(mut v, t, "same", "The files are identical.") }
+            else {
+                let kind = if found.kind == "audio" { "ebook" } else { "audiobook" }
+                account_text(mut v, t, "match", "Share your $kind with everyone in ${shared_label(found.name)}?")
+            }
+            let other = if found.duplicate { "Open shared edition" } else { "Share with ${shared_label(found.name)}" }
+            let msg = Msg.ConfirmUpload { action: if found.duplicate { "open_shared" } else { "share" } }
+            let keep = Msg.ConfirmUpload { action: "keep_private" }
+            let row = width >= 376.0 && action_width(mut v, other, msg) + action_width(mut v, "Keep private", keep) + 16.0 <= width
+            let group = if row { v.open_row("choices", ui.Box { gap: 12.0 }) } else { v.open_col("choices", ui.Box { gap: 6.0 }) }
+            action(mut v, t, "Keep private", keep, true)
+            action(mut v, t, other, msg)
+            v.end(move group)
         }
-        let other = if found.duplicate { "Open shared edition" } else { "Share with ${shared_label(found.name)}" }
-        let msg = Msg.ConfirmUpload { action: if found.duplicate { "open_shared" } else { "share" } }
-        let keep = Msg.ConfirmUpload { action: "keep_private" }
-        let row = width >= 376.0 && action_width(mut v, other, msg) + action_width(mut v, "Keep private", keep) + 16.0 <= width
-        let group = if row { v.open_row("choices", ui.Box { gap: 12.0 }) } else { v.open_col("choices", ui.Box { gap: 6.0 }) }
-        action(mut v, t, "Keep private", keep, true)
-        action(mut v, t, other, msg)
-        v.end(move group)
         action(mut v, t, "Back", .BackTransfer)
         return
     }
@@ -132,6 +149,9 @@ priv fn review_files(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32)
                     if author { v.field("author", "", u.author, spec, |move x| { .UploadAuthor { text: move x } }) }
                     else { v.field("title", "", u.title, spec, |move x| { .UploadTitle { text: move x } }) }
                     v.describe_label(title)
+                    if !author && !u.message.is_empty() && u.destination(u.library).is_some() {
+                        transfer_message(mut v, t, u.message)
+                    }
                 }
             }
         }
@@ -237,12 +257,14 @@ fn transfer_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         _ => "Upload book"
     }
     v.col("transfer", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        if stage == .Recover { form_tabs(mut v) }
-        v.scroll(if stage == .Decide { "review-decision" } else { "stage-$stage" }, ui.Box { h: .Fill, w: .Fixed { pt: std.num.min(width, 624.0) },
+        form_tabs(mut v)
+        v.scroll(transfer_scroll(stage), ui.Box { h: .Fill, w: .Fixed { pt: std.num.min(width, 624.0) },
             gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
             v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, if width < 420.0 { 28.0 } else { 34.0 }, ui.FACE_USER)))
             v.describe_heading()
-            if !u.message.is_empty() { account_text(mut v, t, "message", u.message); v.describe_live_polite() }
+            let inline = (stage == .SelectFiles || stage == .EditInfo) && u.destination(u.library).is_none() ||
+                (stage == .EditInfo && !u.restoring && !(u.reviewed is .Some(r) && r.existing.is_some()))
+            if !u.message.is_empty() && !inline { transfer_message(mut v, t, u.message) }
             if stage == .SelectFiles {
                 destination_list(mut v, u, t, false)
                 if s.net.options is .Some(opts) && opts.quotaBytes is .Some(bytes) &&

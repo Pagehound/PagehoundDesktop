@@ -171,11 +171,16 @@ fn State.transfer_event(mut s: State, msg: Msg) -> bool {
         }
         if !s.net.transfer.restoring {
             if msg is .UploadTitle { text } && text.len() <= 16384 { s.net.transfer.title = text.clone() }
+            if (msg is .UploadTitle || msg is .UploadAuthor) && s.net.transfer.destination(s.net.transfer.library).is_some() {
+                s.net.transfer.message = ""
+            }
             if msg is .UploadAuthor { text } && text.len() <= 16384 { s.net.transfer.author = text.clone() }
         }
         if msg is .ReviewFiles && s.net.transfer.destination(s.net.transfer.library).is_some() {
             if !valid_info(s.net.transfer.title, s.net.transfer.author) {
-                s.net.transfer.message = "Enter a title and check the length of the title and author."
+                s.net.transfer.message = if s.net.transfer.title.trim().is_empty() { "Enter a title." }
+                    else { "Check the length and characters in the title and author." }
+                s.net.transfer.focus = true
             } else if s.net.advertised {
                 s.net.transfer.stage = .Review
                 s.net.transfer.message = ""

@@ -1,0 +1,105 @@
+namespace pagehound_desktop
+
+fn transfer_root() -> ui.Id { ui.key("window").child("page").child("transfer") }
+
+fn transfer_scroll(stage: Stage) -> str {
+    if stage == .Decide { "review-decision" } else { "stage-$stage" }
+}
+
+fn Transfer.reveal_choice(u: Transfer, scene: ui.Scene<Msg>, target: ui.Id) -> ui.Id {
+    let scroll = transfer_root().child(transfer_scroll(u.stage))
+    if u.stage == .Decide || u.stage == .ConfirmShare {
+        let decision = scroll.child("decision")
+        let actions = decision.child(if u.stage == .Decide { "choices" } else { "actions" })
+        if target == actions.child("confirm") || target == actions.child("cancel") ||
+            target == actions.child("decision-keep_private") || target == actions.child("decision-share") ||
+            target == actions.child("decision-open_shared") {
+            return context_row(scene, scroll, decision, target)
+        }
+    }
+    if (u.stage == .EditInfo || u.stage == .SelectFiles) && !u.destinations.is_empty() {
+        let first = scroll.child("destinations").child("library-${u.destinations[0].id}")
+        if target == first.child("choose") { return context_row(scene, scroll, first, target) }
+    }
+    if u.stage == .EditInfo {
+        if target == scroll.child("Title").child("title") { return context_row(scene, scroll, scroll.child("Title"), target) }
+        if target == scroll.child("Author").child("author") { return context_row(scene, scroll, scroll.child("Author"), target) }
+    }
+    target
+}
+
+// Cancel clears the transfer. Resolve its source while the edition or
+// series is still known, using the current layout after any resize.
+fn State.share_trigger(s: State) -> ui.Id {
+    let origin = s.net.transfer.sharing
+    if s.current is .Some(i) && i < s.books.len() && s.book_page == .Information &&
+        !origin.item.is_empty() && s.books[i].edition_index(origin.item) is .Some(j) {
+        return ui.key("window").child("page").child("information-${s.books[i].id()}").child("body")
+            .child("panes").child("editions").child("formats").index(j).child("format-info").child("access")
+    }
+    if !origin.series.is_empty() && s.browser.section == .Series && s.browser.group == origin.series {
+        let root = s.browser.scroller()
+        let wide = s.window_width - 2.0 * page_margin(s.window_width) >= 540.0
+        return (if wide { root.child("crumb") } else { root }).child("Share series")
+    }
+    ui.Id.none()
+}
+
+fn State.transfer_focus(mut s: State, before: Stage, mut cmds: ui.Cmds<Msg>, trigger: ui.Id = ui.Id.none()) {
+    s.net.transfer.focus = false
+    let u = s.net.transfer
+    let stage = u.stage
+    if stage == .Closed {
+        if !s.online() || s.net.reload || s.settings != .Closed { return }
+        if !trigger.is_none() { s.form_target(trigger, mut cmds) }
+        else if s.current is .Some(i) && s.panel == .Details && i < s.books.len() && s.book_page == .Summary {
+            s.form_target(s.detail_controls_id(i).child("modes").child("more"), mut cmds)
+        } else if s.current.is_none() && !s.browser.filters && s.transfer_ready() &&
+            (s.net.can_upload() || !s.net.saved_draft.is_empty()) {
+            let toolbar = ui.key("window").child("page").child("shelf").child("browse").child("navigation").child("commands").child("toolbar")
+            s.form_target(toolbar.child(s.net.upload_label()), mut cmds)
+        }
+        return
+    }
+    let root = transfer_root().child(transfer_scroll(stage))
+    let actions = root.child("actions")
+    let choices = root.child("destinations")
+    let target = ui.Id.none()
+    if stage == .Recover {
+        let retry = u.retry_stage == .Inspect && s.net.can_upload()
+        target = actions.child(if retry { "retry" } else { "Later" })
+    } else if stage == .SelectFiles || stage == .EditInfo {
+        if u.destination(u.library).is_none() {
+            target = if u.destinations.is_empty() { root.child("cancel") } else { choices.child("library-${u.destinations[0].id}").child("choose") }
+        } else if stage == .SelectFiles {
+            if u.files.is_empty() && u.destinations.len() > 1 { target = choices.child("library-${u.library}").child("choose") }
+            else { target = actions.child(if u.files.is_empty() { "Choose files" } else { "upload" }) }
+        } else if u.reviewed is .Some(info) && info.existing.is_some() { target = actions.child("open-existing") }
+        else if u.restoring || (u.reviewed is .Some(r) && !r.decisionId.is_empty() && valid_info(u.title, u.author)) {
+            target = actions.child("review")
+        } else { target = root.child("Title").child("title") }
+    } else if stage == .Decide {
+        target = root.child("decision").child("choices").child("decision-keep_private")
+    } else if stage == .ConfirmShare {
+        target = root.child("decision").child("actions").child("cancel")
+    } else if stage == .ChooseAction {
+        target = root.child("cancel")
+        if u.actions.contains("share") {
+            for d in u.destinations {
+                if d.visibility != "shared" { continue }
+                if before != .ConfirmShare || d.id == u.sharing.library {
+                    target = choices.child("library-${d.id}").child("choose")
+                    break
+                }
+            }
+        }
+        if before == .ConfirmShare && u.sharing.action != "share" && u.actions.contains(u.sharing.action) {
+            target = root.child("share-${u.sharing.action}")
+        }
+    } else if stage == .Failed {
+        target = if u.retry_stage != .Closed && !u.blocked_move { actions.child("cancel") } else { root.child("cancel") }
+    }
+    // During network transitions and uncertain saves no command is safe
+    // to activate by default. Tab can still reach the choices on screen.
+    s.form_target(target, mut cmds)
+}

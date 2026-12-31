@@ -1,0 +1,233 @@
+namespace pagehound_desktop
+
+priv fn transfer_sample() -> State {
+    let s = State { books: [] }
+    let page = mixed_login(mut s)
+    reply(mut s, 200, page)
+    s.net.request = 1
+    s.net.job = .Idle
+    s.net.usage = SessionUse {}
+    move s
+}
+
+test "transfer keyboard reaches destinations outside the clip without sharing or changing the audience" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = transfer_sample()
+        s.net.transfer = Transfer { stage: .SelectFiles, library: "mine", focus: true,
+            destinations: [Destination { id: "mine", name: "Private", visibility: "private" }] }
+        for j in 0..26 {
+            s.net.transfer.destinations.push(Destination { id: "s$j", name: "Library $j", visibility: "shared" })
+        }
+        let scene = ui.Scene.new<Msg>(320.0, 340.0)
+        let shell = ui.FakeShell {}
+        let root = transfer_root().child(transfer_scroll(.SelectFiles))
+        let row = root.child("destinations")
+        let c = ui.Cmds.new<Msg>()
+        s.transfer_focus(.Closed, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, row.child("library-mine").child("choose"))
+        form_key(mut s, mut scene, mut shell, .Up)
+        expect_in_view(scene, root, row.child("library-s25").child("choose"))
+        assert s.net.transfer.library == "mine" && s.net.transfer.confirmed.is_none()
+        form_key(mut s, mut scene, mut shell, .Down)
+        expect_in_view(scene, root, row.child("library-mine").child("choose"))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, root.child("actions").child("cancel"))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, root.child("actions").child("Choose files"))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, row.child("library-s25").child("choose"))
+        assert s.net.transfer.library == "mine"
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.transfer.library == "s25" && s.net.transfer.stage == .SelectFiles
+        form_key(mut s, mut scene, mut shell, .Down)
+        assert s.net.transfer.library == "s25"
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.net.transfer.library == "mine" && s.net.transfer.confirmed.is_none()
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.net.transfer.stage == .Closed
+        scene.close()
+    }
+}
+
+test "transfer keyboard starts private, groups the audience with the choice and returns to the draft" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = transfer_sample()
+        let u = upload_example()
+        let reply = upload_review(u)
+        reply.r#match = .Some(FoundEdition { item: "a", author: "Anne", title: "Voyage", name: "Household", library: "home", kind: "audio", duplicate: false })
+        assert u.inspect(reply, true)
+        s.net.transfer = move u
+        let scene = ui.Scene.new<Msg>(340.0, 380.0)
+        let shell = ui.FakeShell {}
+        let root = transfer_root().child(transfer_scroll(.Decide))
+        let group = root.child("decision")
+        let buttons = group.child("choices")
+        let c = ui.Cmds.new<Msg>()
+        s.transfer_focus(.Review, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, buttons.child("decision-keep_private"))
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, root, buttons.child("decision-share"))
+        let .Some(question) = scene.rect_of(group.child("match")) else { assert false; return }
+        let .Some(view) = scene.rect_of(root) else { assert false; return }
+        assert question.y >= view.y - 0.1
+        scene.input_with(mut s, .Resize { width: 920.0, height: 420.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, buttons.child("decision-share"))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.net.transfer.stage == .EditInfo && s.net.transfer.library == "mine" && s.net.transfer.confirmed.is_none()
+        let edit = transfer_root().child(transfer_scroll(.EditInfo))
+        expect_in_view(scene, edit, edit.child("actions").child("review"))
+        s.net.transfer.title = ""
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, edit, edit.child("Title").child("title"))
+        let .Some(warning) = scene.rect_of(edit.child("Title").child("message")) else { assert false; return }
+        let .Some(area) = scene.rect_of(edit) else { assert false; return }
+        assert warning.y >= area.y && warning.y + warning.h <= area.y + area.h + 0.1
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, edit, edit.child("Author").child("author"))
+        scene.close()
+    }
+}
+
+test "transfer keyboard starts on Cancel for sharing, preserves the warning and returns to the selected library" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = transfer_sample()
+        let u = upload_example()
+        u.stage = .ConfirmShare
+        u.actions = ["share"]
+        u.sharing = ShareChoice { action: "share", library: "home", series: "series" }
+        let ed = ShareEdition { title: "Voyage", author: "Anne", kind: "epub", item: "e", status: "ready", bytes: 45, audienceRevision: 1 }
+        u.preview = .Some(SharePreview { name: "Household", library: "home", action: "share", decisionId: "key",
+            canConfirm: true, message: "Everyone in Household can open this book.", editions: [ed] })
+        s.net.transfer = move u
+        let scene = ui.Scene.new<Msg>(320.0, 377.0)
+        let shell = ui.FakeShell {}
+        let root = transfer_root().child(transfer_scroll(.ConfirmShare))
+        let group = root.child("decision")
+        let buttons = group.child("actions")
+        let c = ui.Cmds.new<Msg>()
+        s.transfer_focus(.Preview, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, buttons.child("cancel"))
+        let .Some(warning) = scene.rect_of(group.child("effect")) else { assert false; return }
+        let .Some(view) = scene.rect_of(root) else { assert false; return }
+        assert warning.y >= view.y - 0.1
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, buttons.child("confirm"))
+        scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        let choose = transfer_root().child(transfer_scroll(.ChooseAction))
+        assert s.net.transfer.confirmed.is_none() && s.net.transfer.stage == .ChooseAction
+        expect_in_view(scene, choose, choose.child("destinations").child("library-home").child("choose"))
+        scene.close()
+    }
+}
+
+test "transfer keyboard requires a choice when Private is missing and follows the track expander" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = transfer_sample()
+        s.net.options = .Some(UploadOptions { enabled: true, defaultPrivate: true, usedBytes: 0,
+            destinations: [Destination { id: "shared", name: "Reading club", visibility: "shared" }] })
+        let scene = ui.Scene.new<Msg>(360.0, 376.0)
+        let shell = ui.FakeShell {}
+        let toolbar = ui.key("window").child("page").child("shelf").child("browse").child("navigation").child("commands").child("toolbar")
+        let upload = toolbar.child(s.net.upload_label())
+        s.form.target = upload
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, ui.key("window").child("page").child("shelf"), upload)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        let root = transfer_root().child(transfer_scroll(.SelectFiles))
+        expect_in_view(scene, root, root.child("destinations").child("library-shared").child("choose"))
+        assert s.net.transfer.library.is_empty() && scene.control(root.child("actions").child("Choose files")).is_none()
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.transfer.library == "shared"
+        expect_in_view(scene, root, root.child("actions").child("Choose files"))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, ui.key("window").child("page").child("shelf"), upload)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.transfer.library.is_empty()
+        form_key(mut s, mut scene, mut shell, .Enter)
+        for i in 0..32 { assert s.net.transfer.add_part("Part $i.mp3", 670) }
+        let more = root.child("files").child("expand")
+        s.form.target = more
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        for expanded in [true, false] {
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.transfer.show_tracks == expanded && s.net.transfer.confirmed.is_none()
+            expect_in_view(scene, root, more)
+        }
+        scene.close()
+    }
+}
+
+test "transfer keyboard shows the reason above the first replacement destination in a long list" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = transfer_sample()
+        let u = upload_example()
+        u.stage = .EditInfo
+        u.destinations.clear()
+        for j in 0..24 { u.destinations.push(Destination { id: "d$j", name: "Library $j", visibility: "shared" }) }
+        u.library = ""
+        u.message = "Your destination is no longer available. Choose where to add this book."
+        s.net.transfer = move u
+        let scene = ui.Scene.new<Msg>(320.0, 310.0)
+        let shell = ui.FakeShell {}
+        let root = transfer_root().child(transfer_scroll(.EditInfo))
+        let first = root.child("destinations").child("library-d0")
+        let c = ui.Cmds.new<Msg>()
+        s.transfer_focus(.Inspect, mut c)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, first.child("choose"))
+        let .Some(warning) = scene.rect_of(first.child("message")) else { assert false; return }
+        let .Some(area) = scene.rect_of(root) else { assert false; return }
+        assert warning.y >= area.y && warning.y + warning.h <= area.y + area.h + 0.1
+        assert s.net.transfer.library.is_empty()
+        scene.close()
+    }
+}
+
+test "transfer keyboard returns to the exact edition or series action after resizing and canceling" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for series in [false, true] {
+            for wide in [false, true] {
+                let s = transfer_sample()
+                let .Some(j) = s.books[0].edition_index("e") else { assert false; return }
+                s.books[0].editions[j].sharingActions = .Some(["share"])
+                s.books[0].editions[j].seriesList = [Series { id: "group", name: "Coast", number: "1" }]
+                let area = ui.key("window").child("page").child("information-${s.books[0].id()}")
+                let source = area.child("body").child("panes").child("editions").child("formats").index(j).child("format-info").child("access")
+                let dest = source
+                if series {
+                    s.browser.section = .Series
+                    s.browser.group = "group"
+                    area = s.browser.scroller()
+                    source = (if wide { area.child("crumb") } else { area }).child("Share series")
+                    dest = (if wide { area } else { area.child("crumb") }).child("Share series")
+                } else {
+                    s.current = .Some(0)
+                    s.panel = .Details
+                    s.book_page = .Information
+                }
+                s.window_width = if wide { 950.0 } else { 350.0 }
+                let scene = ui.Scene.new<Msg>(s.window_width, 390.0)
+                let shell = ui.FakeShell {}
+                s.form.target = source
+                settle_form(mut s, mut scene, mut shell)
+                expect_in_view(scene, area, source)
+                form_key(mut s, mut scene, mut shell, .Enter)
+                assert s.net.transfer.stage != .Closed
+                let width: f32 = if wide { 350.0 } else { 950.0 }
+                scene.input_with(mut s, .Resize { width, height: 360.0 }, draw_book_window, test_reader_event)
+                // No intervening layout or update of window_width.
+                form_key(mut s, mut scene, mut shell, .Escape)
+                assert s.net.transfer.stage == .Closed
+                expect_in_view(scene, area, dest)
+                scene.close()
+            }
+        }
+    }
+}

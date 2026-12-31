@@ -129,13 +129,15 @@ fn review_sharing(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32) {
             sharing_book(mut v, t, p.editions[i], jacket, p.destination_label(), width)
         }
     }
-    if p.canConfirm { account_text(mut v, t, "effect", p.message) }
-    let trigger = action_width(mut v, label, .ConfirmShare)
-    let aside = action_width(mut v, "Cancel", .CancelTransfer)
-    let row = trigger + aside + 16.0 <= width && width >= 376.0
-    let g = if row { v.open_row("actions", ui.Box { gap: 12.0, align: .Center }) }
-        else { v.open_col("actions", ui.Box { gap: 6.0 }) }
-    if p.canConfirm { action(mut v, t.for_action(p.action), label, .ConfirmShare, true) }
-    action(mut v, t, if p.canConfirm { "Cancel" } else { "Close" }, .CancelTransfer)
-    v.end(move g)
+    v.col("decision", ui.Box { gap: 12.0 }) { mut v =>
+        if p.canConfirm { account_text(mut v, t, "effect", p.message) }
+        let trigger = action_width(mut v, label, .ConfirmShare)
+        let aside = action_width(mut v, "Cancel", .CancelTransfer)
+        let row = trigger + aside + 16.0 <= width && width >= 376.0
+        let g = if row { v.open_row("actions", ui.Box { gap: 12.0, align: .Center }) }
+            else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+        if p.canConfirm { action(mut v, t.for_action(p.action), label, .ConfirmShare, true) }
+        action(mut v, t, if p.canConfirm { "Cancel" } else { "Close" }, .CancelTransfer)
+        v.end(move g)
+    }
 }

@@ -14,8 +14,7 @@ fn picker_sheet() -> ui.Id { ui.key("window").child("look").child("center").chil
 
 fn State.form_root(s: State) -> ui.Id {
     if s.preview.is_some() { return picker_sheet() }
-    if s.net.transfer.stage == .Recover { return ui.key("window").child("page").child("transfer") }
-    if s.net.transfer.stage != .Closed { return ui.Id.none() }
+    if s.net.transfer.stage != .Closed { return transfer_root() }
     if s.settings == .Account && s.current.is_none() {
         if s.kept.forgetting && s.net.saved && !s.net.loading() && !s.net.walk.paused && !s.net.delete_failed {
             return login_form().child("forget")
@@ -215,6 +214,16 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
     }
     let request = s.form
     s.form = FormFocus {}
+    // Escape and a resize can share a turn. Resolve Share series against
+    // the rendered shelf, even if the previous frame still had the form.
+    if s.current.is_none() && s.browser.section == .Series && !s.browser.group.is_empty() &&
+        s.net.transfer.stage == .Closed && !request.target.is_none() {
+        let shelf = s.browser.scroller()
+        let below = shelf.child("Share series")
+        let inline = shelf.child("crumb").child("Share series")
+        if request.target == below && scene.rect_of(inline).is_some() { request.target = inline }
+        else if request.target == inline && scene.rect_of(below).is_some() { request.target = below }
+    }
     let root = s.form_root()
     if root.is_none() { return ui.Id.none() }
     let order = form_order(scene, root)
@@ -246,6 +255,15 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             }
             reveal = context_row(scene, form, group, target)
             break
+        }
+    } else if root == transfer_root() {
+        reveal = s.net.transfer.reveal_choice(scene, target)
+        let u = s.net.transfer
+        let title = transfer_root().child(transfer_scroll(.EditInfo)).child("Title")
+        if request.attempts == 0 && target == title.child("title") && !u.message.is_empty() &&
+            u.destination(u.library).is_some() && scene.rect_of(title.child("message")).is_none() {
+            s.form = FormFocus { target, attempts: 1 }
+            return ui.Id.none()
         }
     } else if s.editing_list() {
         reveal = context_row(scene, s.collection_root(), root, target)

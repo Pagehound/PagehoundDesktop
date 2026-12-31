@@ -748,6 +748,11 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
 
 fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
     if s.offline_event(msg, mut cmds) { return }
+    let stage_before = s.net.transfer.stage
+    let share_trigger = if stage_before != .Closed { s.share_trigger() } else { ui.Id.none() }
+    let expanding = msg is .ExpandTracks && (stage_before == .SelectFiles || stage_before == .EditInfo)
+    let only_destination = msg is .Destination && (stage_before == .SelectFiles || stage_before == .EditInfo) &&
+        s.net.transfer.destinations.len() == 1 && s.net.transfer.library.is_empty()
     let prior_request = s.net.request
     if msg is .WaveActivity && s.mini.is_none() && s.wave_owner().is_some() &&
         s.player_navigation(.Shelf, mut cmds) && s.current.is_none() {
@@ -835,37 +840,11 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     else if s.download.handle != 0 { s.poll_export(mut cmds) }
     else if poll { s.queue_automatic(wall_ms()) }
     s.align_reader()
-    if s.net.transfer.focus {
-        s.net.transfer.focus = false
-        if s.net.transfer.stage == .Decide && s.net.transfer.destination(s.net.transfer.library) is .Some(d) &&
-            d.visibility == "private" {
-            let parent = ui.key("window").child("page").child("transfer").child("review-decision")
-            if s.net.transfer.reviewed is .Some(review) && review.r#match.is_some() { parent = parent.child("choices") }
-            cmds.focus(parent.child("decision-keep_private"))
-        } else {
-            let stage = s.net.transfer.stage
-            let root = ui.key("window").child("page").child("transfer").child("stage-$stage")
-            if stage == .ConfirmShare { cmds.focus(root.child("actions").child("cancel")) }
-            if stage == .Recover {
-                let retry = s.net.transfer.retry_stage == .Inspect && s.net.can_upload()
-                s.form_target(root.child("actions").child(if retry { "retry" } else { "Later" }), mut cmds)
-            }
-            if stage == .SelectFiles {
-                if s.net.transfer.library.is_empty() && !s.net.transfer.destinations.is_empty() {
-                    cmds.focus(root.child("destinations").child(s.net.transfer.destinations[0].id))
-                } else { cmds.focus(root.child("actions").child("upload")) }
-            }
-            if stage == .EditInfo {
-                let u = s.net.transfer
-                if u.library.is_empty() && !u.destinations.is_empty() {
-                    cmds.focus(root.child("destinations").child(u.destinations[0].id))
-                } else if u.reviewed is .Some(info) && info.existing.is_some() {
-                    cmds.focus(root.child("actions").child("open-existing"))
-                } else if u.restoring || (u.reviewed is .Some(r) && !r.decisionId.is_empty() && !u.title.trim().is_empty()) {
-                    cmds.focus(root.child("actions").child("review"))
-                } else { cmds.focus(root.child("Title").child("title")) }
-            }
-        }
+    if s.net.transfer.focus || s.net.transfer.stage != stage_before || only_destination {
+        s.transfer_focus(stage_before, mut cmds, share_trigger)
+    } else if expanding {
+        let files = if stage_before == .SelectFiles { "files" } else { "tracks" }
+        s.form_target(transfer_root().child(transfer_scroll(stage_before)).child(files).child("expand"), mut cmds)
     }
     if s.net.edits.flash is .Some(at) {
         s.net.edits.flash = .None
