@@ -176,13 +176,13 @@ fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.
         if texture.id.is_none() {
             s.net.clear_art_preview()
             s.net.art.message = "Couldn’t display the preview."
-            s.net.art.page = .Error
+            s.net.art.page = if s.net.art.gallery() { .Results } else { .Error }
         } else if s.net.art.nonce.is_empty() {
             s.net.art.original = texture
             s.net.art.page = .Options
         } else {
             s.net.art.picture = texture
-            s.net.art.page = .Review
+            s.net.art.page = if s.net.art.gallery() { .Results } else { .Review }
         }
     }
     if !s.net.image.is_empty() {

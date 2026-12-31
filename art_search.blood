@@ -1,0 +1,170 @@
+namespace pagehound_desktop
+
+@derive(std.Json)
+struct ArtSource { value: str }
+
+@derive(std.Json)
+struct ArtField {
+    key: str
+    kind: str = ""
+    required: bool = false
+    value: str = ""
+    choices: Vec<ArtSource> = []
+}
+
+struct ArtCandidate {
+    nonce: str
+    detail: str
+    confirmation: str
+}
+
+struct ArtLookup {
+    offered: bool = false
+    retry_image: bool = false
+    query: str = ""
+    source: str = ""
+    matches: Vec<ArtCandidate> = []
+    index: u64 = 0
+}
+
+fn catalog_name(source: str) -> str { if source == "audible" { "Audible" } else { "Open Library" } }
+
+fn ArtLookup.accepts(a: ArtLookup, portrait: bool) -> bool {
+    if portrait { return a.source == "author" }
+    a.source == "open" || a.source == "audible"
+}
+
+// Only the known catalog forms can send a search. Unknown fields and sources
+// never become additional parameters, destinations or links.
+fn ArtLookup.configure(mut a: ArtLookup, action: ArtAction, portrait: bool) {
+    a.offered = false
+    if action.fields.is_empty() || !action.confirmation.is_empty() || !action.image.is_empty() { return }
+    let field = action.fields[0]
+    if field.key != "query" || field.kind != "text" || !field.required || !field.choices.is_empty() ||
+        field.value.len() > 512 { return }
+    let suggested = "author"
+    if portrait {
+        if action.fields.len() != 1 || action.values.len() != 1 || action.values.lookup("source") != .Some("author") { return }
+    } else {
+        if action.fields.len() != 2 || !action.values.is_empty() { return }
+        let menu = action.fields[1]
+        if menu.key != "source" || menu.kind != "choice" || !menu.required ||
+            (menu.value != "open" && menu.value != "audible") || menu.choices.len() != 2 ||
+            menu.choices[0].value != "open" || menu.choices[1].value != "audible" { return }
+        suggested = menu.value.clone()
+    }
+    if !a.accepts(portrait) {
+        a.query = field.value.clone()
+        a.source = move suggested
+    }
+    a.offered = true
+}
+
+fn ArtLookup.problem(a: ArtLookup) -> str {
+    let query = a.query.trim()
+    if query.is_empty() { return "Enter a search term." }
+    if query.len() > 512 { return "Shorten your search." }
+    ""
+}
+
+fn ArtAction.candidate(a: ArtAction) -> Option<ArtCandidate> {
+    if a.id != "save" || !a.fields.is_empty() || a.destructive || a.confirmation.trim().is_empty() ||
+        a.confirmation.len() > 1024 || a.detail.len() > 2052 || !safe_item(a.image) || a.values.len() != 1 ||
+        a.values.lookup("nonce") != .Some(a.image.clone()) { return .None }
+    .Some(ArtCandidate { nonce: a.image.clone(), detail: a.detail.trim().clone(), confirmation: a.confirmation.clone() })
+}
+
+fn ArtEditor.select_candidate(mut q: ArtEditor, item: ArtCandidate) {
+    q.confirmation = item.confirmation.clone()
+    q.nonce = item.nonce.clone()
+    q.message = ""
+    q.page = .Image
+}
+
+fn ArtEditor.results(mut q: ArtEditor, actions: Vec<ArtAction>) -> bool {
+    if actions.len() > 8 { return false }
+    let entries: Vec<ArtCandidate> = []
+    for a in actions {
+        let .Some(item) = a.candidate() else { return false }
+        for prior in entries { if prior.nonce == item.nonce { return false } }
+        entries.push(move item)
+    }
+    if entries.is_empty() {
+        q.page = .Search
+        q.message = "No images found."
+        return true
+    }
+    q.select_candidate(entries[0])
+    q.lookup.matches = move entries
+    q.lookup.index = 0
+    true
+}
+
+fn ArtEditor.gallery(q: ArtEditor) -> bool {
+    q.lookup.index < q.lookup.matches.len() && (q.page == .Results || q.page == .Image || q.page == .Decode)
+}
+
+fn ArtEditor.selectable(q: ArtEditor) -> bool {
+    q.page == .Results && q.gallery() && !q.picture.id.is_none() && q.nonce == q.lookup.matches[q.lookup.index].nonce
+}
+
+fn Connection.interrupt_art(mut c: Connection) {
+    if c.job == .Art {
+        c.request = 0
+        c.job = .Idle
+        c.retry = .Idle
+    } else if c.job == .Renew && c.retry == .Art {
+        c.retry = .NoResume
+    }
+}
+
+fn State.lookup_event(mut s: State, event: ArtEvent, mut cmds: ui.Cmds<Msg>) {
+    let root = ui.key("window").child("page").child("art")
+    let form = root.child("lookup")
+    let q = s.net.art
+    if !q.lookup.offered { return }
+    if event is .Find && q.page == .Options {
+        s.net.art.message = ""
+        s.net.art.page = .Search
+        s.form_target(form.child("query"), mut cmds)
+    } else if q.page == .Search {
+        if event is .Query { text } {
+            s.net.art.lookup.query = text.clone()
+            s.net.art.message = ""
+        } else if event is .Source { code } && q.edition.is_some() && (code == "open" || code == "audible") {
+            s.net.art.lookup.source = code.clone()
+            s.net.art.message = ""
+        } else if event is .Submit {
+            let issue = q.lookup.problem()
+            if !issue.is_empty() {
+                s.net.art.message = move issue
+                s.form_target(form.child("query"), mut cmds)
+                return
+            }
+            s.net.art.message = ""
+            s.net.art.page = .Searching
+            s.form_target(root.child("Back"), mut cmds)
+        }
+    } else if event is .Retry && q.page == .Results && q.gallery() && q.lookup.retry_image {
+        let item = q.lookup.matches[q.lookup.index].clone()
+        s.net.art.lookup.retry_image = false
+        s.net.art.select_candidate(item)
+        s.form_target(root.child("Back"), mut cmds)
+    } else if event is .Result { index } && q.gallery() {
+        let count = q.lookup.matches.len()
+        if index >= count || index == q.lookup.index { return }
+        let entry = q.lookup.matches[index].clone()
+        let forward = index > q.lookup.index
+        let next = index + 1 < count && (forward || index == 0)
+        s.net.interrupt_art()
+        s.net.clear_art_preview()
+        s.net.art.lookup.index = index
+        s.net.art.select_candidate(entry)
+        let pages = root.child("gallery").child("pages")
+        let target = if next { pages.child("after").child("Next") } else { pages.child("before").child("Previous") }
+        s.form_target(target, mut cmds)
+    } else if event is .Choose { nonce } && q.selectable() && q.nonce == nonce {
+        s.net.art.page = .Review
+        s.form_target(root.child("Back"), mut cmds)
+    }
+}

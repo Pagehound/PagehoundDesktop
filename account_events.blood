@@ -749,12 +749,12 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
-    let saving_art = s.net.art.page == .Saving
+    let art_page = s.net.art.page
     let verifying = s.net.conversion.page == .Verify
     let comparing = s.net.decisions.comparing || s.net.opening() || (s.net.decisions.comparison.is_some() && !s.net.edits.free()) ||
         !s.net.decisions.checking.is_empty() && !s.net.decisions.failed
     s.pump(poll)
-    if saving_art && s.net.art.page == .Load {
+    if art_page != .Load && s.net.art.page == .Load {
         s.form_target(ui.key("window").child("page").child("art").child("Back"), mut cmds)
     }
     if comparing && s.net.edits.free() && !s.net.opening() && s.current is .Some(i) && s.panel == .Details && s.book_page == .Summary &&

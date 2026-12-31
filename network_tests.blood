@@ -100,6 +100,25 @@ test "disposable HTTPS foreground saves, playback rotation and bounded errors" {
         assert n >= 1024 && n <= 65535
         let origin = "https://localhost:$n"
         check_error_cases(origin)
+        let art = lookup_sample()
+        art.net.origin = origin.clone()
+        art.net.tokens.accessToken = "first"
+        art.login.home = std.sys.Env.var("PAGEHOUND_NETWORK_HOME") ?? ""
+        let cmds = ui.Cmds.new<Msg>()
+        art.art_event(.Find, mut cmds)
+        art.art_event(.Submit, mut cmds)
+        exchange(mut art)
+        assert art.net.art.gallery() && art.net.art.message.contains("expired") && !art.net.art.selectable()
+        art.art_event(.Result { index: 1 }, mut cmds)
+        exchange(mut art)
+        assert art.net.art.lookup.retry_image && !art.net.art.selectable()
+        art.art_event(.Retry, mut cmds)
+        exchange(mut art)
+        assert art.net.art.page == .Decode && art.net.art.nonce == "valid"
+        let pixels = image.decode(art.net.art.data, image.Caps { max_pixels: 4194304 })?
+        assert pixels.w == 160
+        art.art_event(.Back, mut cmds)
+        assert art.net.art.page == .Search && art.net.art.data.is_empty()
         let form = ArtEditor { data: std.sys.Fs.read("fixtures/mail.png")? }
         for code in [413i32, 422] {
             form.revision = "review-$code"

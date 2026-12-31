@@ -44,6 +44,14 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
+        if self.path == "/v1/art/image/expired":
+            assert auth == "Bearer first"
+            return self.reply(410)
+        if self.path == "/v1/art/image/valid":
+            assert auth == "Bearer first"
+            if hits[self.path, auth] == 1:
+                return self.reply(503)
+            return self.reply(200, preview, "image/jpeg")
         if self.path == "/v1/activity":
             return self.reply(200, {"jobs": []})  # Earlier server, no waveform pass.
         if self.path == "/ready":
@@ -100,6 +108,13 @@ class Server(BaseHTTPRequestHandler):
             )
             return self.reply(code, {"error": "image rejected"})
         op = json.loads(body)
+        if self.path == "/v1/manage" and auth == "Bearer first":
+            assert op == dict(area="covers", id="letter", action="search", revision="r1",
+                              values=dict(source="open", query="Night Mail"))
+            actions = [dict(id="save", label="Use cover", detail=key, image=key,
+                            values=dict(nonce=key), confirmation="Use this cover?")
+                       for key in ("expired", "valid")]
+            return self.reply(200, dict(changed=False, revision="r1", sections=[dict(actions=actions)]))
         if self.path == "/v1/change" and auth == "Bearer first":
             if op.get("item") != "a" or op.get("seconds") != 4 or not op.get("id"):
                 failures.append("wrong checkpoint")
@@ -125,6 +140,8 @@ with TemporaryDirectory(dir=".blood") as folder:
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
                     "-t", "10", "-b:a", "128k", root / "audio.mp3"], check=True)
+    preview = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "fixtures/mail.png", "-vf",
+                                       "scale=160:-2", "-threads", "1", "-f", "mjpeg", "-frames:v", "1", "pipe:1"])
     audio = (root / "audio.mp3").read_bytes()
     tag = '"' + "a" * 64 + '"'
     assert 0 < len(audio) < 262144
@@ -145,10 +162,12 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+assert hits["/v1/manage", "Bearer first"] == 1
+assert hits["/v1/art/image/expired", "Bearer first"] == 1 and hits["/v1/art/image/valid", "Bearer first"] == 2
 assert hits["/v1/preview/covers/letter", "Bearer first"] == 2
 assert hits["/v1/activity", "Bearer first"] == 1
 assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
 assert hits["/v1/refresh", None] == 1 and hits[cover, "Bearer first"] == 3
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
-print("Verified foreground checkpoint, one rotation for artwork and playback, multipart previews and bounded JSON errors.")
+print("Verified foreground checkpoint, one rotation for artwork and playback, catalog search, expired results, multipart previews and bounded JSON errors.")

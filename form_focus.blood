@@ -57,7 +57,7 @@ fn State.focus_picker(mut s: State, mut cmds: ui.Cmds<Msg>) {
 // Bind the arrows to the individual radio, so other controls keep normal
 // scrolling. In a grid, vertical movement stays in the current column.
 @derive(Copy, Eq)
-enum Radio { Theme, Night, Style, Follow }
+enum Radio { Theme, Night, Style, Follow, Catalog }
 
 fn option_next(key: ui.KeyIn, i: u64, n: u64, cols: u64) -> u64 {
     let first = i % cols
@@ -86,6 +86,7 @@ fn radio_keys(mut v: ui.View<Msg>, group: Radio, root: ui.Id, items: Vec<str>, i
             .Theme | .Night => root.index(j)
             .Style => root.child(items[j])
             .Follow => root.child(follow_label(items[j]))
+            .Catalog => root.child(catalog_name(items[j]))
         }
         v.on_key(key, ui.Mods {}, .RadioKey { group, target, value: items[j].clone() })
     }
@@ -107,6 +108,7 @@ fn State.form_input(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Opti
         return .Some(match group {
             .Style => .ChooseStyle { mode: value.clone() }
             .Follow => .SwitchDefault { mode: value.clone() }
+            .Catalog => .Art { event: .Source { code: value.clone() } }
             .Theme | .Night => .ChooseTheme { id: value.clone(), dark: group == .Night }
         })
     }

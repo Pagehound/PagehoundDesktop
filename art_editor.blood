@@ -3,19 +3,22 @@ namespace pagehound_desktop
 // A preview is scoped to a single management panel. It never enters the
 // catalog, the offline index or the thumbnail cache.
 @derive(Copy, Eq, std.Show)
-enum ArtPage { Closed, Load, Verify, Current, Options, Upload, Image, Decode, Review, Restore, Saving, Error }
+enum ArtPage { Closed, Load, Verify, Current, Options, Search, Searching, Results, Upload, Image, Decode, Review, Restore, Saving, Error }
 
 enum ArtEvent {
     Open { id: str, portrait: bool, trigger: ui.Id }
     Pick
+    Find
+    Query { text: str }
+    Source { code: str }
+    Submit
+    Result { index: u64 }
+    Choose { nonce: str }
     Restore
     Save
     Back
     Retry
 }
-
-@derive(std.Json)
-struct ArtField { key: str }
 
 @derive(std.Json)
 struct ArtAction {
@@ -24,6 +27,7 @@ struct ArtAction {
     confirmation: str = ""
     destructive: bool = false
     image: str = ""
+    detail: str = ""
     fields: Vec<ArtField> = []
     values: Map<str, str> = Map.new<str, str>()
 }
@@ -56,16 +60,19 @@ struct ArtEditor {
     data: Vec<u8> = []
     picture: ReviewArt = ReviewArt {}
     original: ReviewArt = ReviewArt {}
+    lookup: ArtLookup = ArtLookup {}
 }
 
 fn ArtEditor.area(q: ArtEditor) -> str { if q.edition.is_some() { "covers" } else { "portraits" } }
 
 fn ArtEditor.waiting(q: ArtEditor) -> bool {
-    q.page == .Load || q.page == .Verify || q.page == .Current || q.page == .Upload || q.page == .Image || q.page == .Saving
+    q.page == .Load || q.page == .Verify || q.page == .Current ||
+        q.page == .Searching || q.page == .Upload || q.page == .Image || q.page == .Saving
 }
 
 fn Connection.clear_art_preview(mut c: Connection) {
     if !c.art.picture.id.is_none() { c.release.push(c.art.picture.id) }
+    c.art.lookup.retry_image = false
     c.art.picture = ReviewArt {}
     c.art.data = []
     c.art.confirmation = ""
@@ -78,6 +85,9 @@ fn Connection.reset_art_form(mut c: Connection) {
     c.art.original = ReviewArt {}
     c.art.revision = ""
     c.art.restore = ""
+    c.art.lookup.offered = false
+    c.art.lookup.matches.clear()
+    c.art.lookup.index = 0
 }
 
 fn Connection.close_art(mut c: Connection) {
@@ -120,6 +130,13 @@ fn ArtEditor.request(q: ArtEditor, s: State, bearer: str) -> Option<Request> {
     if q.page == .Current {
         // A different curator may already have replaced the cached thumbnail.
         return .Some(Request { path: "/v1/${q.area()}/${q.id}", token: bearer.clone(), limit: 4194304 })
+    }
+    if q.page == .Searching {
+        let a = q.lookup
+        if !a.offered || !a.accepts(q.edition.is_none()) || !a.problem().is_empty() { return .None }
+        let values = "{\"source\":${std.json.encode(a.source)},\"query\":${std.json.encode(a.query.trim())}}"
+        return .Some(Request { method: 1, path: "/v1/manage", token: bearer.clone(), timeout_ms: 60000,
+            body: "$root,\"revision\":${std.json.encode(q.revision)},\"action\":\"search\",\"values\":$values}" })
     }
     if q.page == .Upload {
         if q.data.is_empty() || q.data.len() > 8388608 { return .None }
@@ -173,10 +190,12 @@ fn ArtEditor.read(mut q: ArtEditor, data: str) -> bool {
     let actions = reply.sections[0].actions
     if q.page == .Load {
         let search = false
+        let lookup = q.lookup.clone()
         let restore = ""
         for a in actions {
             if a.id == "search" {
                 if search || a.destructive { return false }
+                lookup.configure(a, q.edition.is_none())
                 search = true
                 continue
             }
@@ -186,19 +205,17 @@ fn ArtEditor.read(mut q: ArtEditor, data: str) -> bool {
             restore = a.confirmation.clone()
         }
         if !search { return false }
+        q.lookup = move lookup
         q.revision = reply.revision.clone()
         q.restore = move restore
         q.page = .Verify
         return true
     }
-    if q.page != .Upload || reply.revision != q.revision || actions.len() != 1 { return false }
-    let a = actions[0]
-    if a.id != "save" || !a.fields.is_empty() || a.destructive || a.confirmation.trim().is_empty() ||
-        a.confirmation.len() > 1024 || !safe_item(a.image) || a.values.len() != 1 ||
-        a.values.lookup("nonce") != .Some(a.image.clone()) { return false }
-    q.confirmation = a.confirmation.clone()
-    q.nonce = a.image.clone()
-    q.page = .Image
+    if reply.revision != q.revision { return false }
+    if q.page == .Searching { return q.results(actions) }
+    if q.page != .Upload || actions.len() != 1 { return false }
+    let .Some(item) = actions[0].candidate() else { return false }
+    q.select_candidate(item)
     true
 }
 

@@ -11,6 +11,8 @@ fn art_editor(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     v.scroll("art", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 26.0) }) { mut v =>
         if page == .Saving { account_text(mut v, t, "saving", "Saving…"); v.describe_live_polite(); return }
         action(mut v, t, "Back", .Art { event: .Back })
+        if page == .Search || page == .Searching { art_search_form(mut v, q, t, width); return }
+        if q.gallery() { art_gallery(mut v, q, t, width); return }
         let wide = width >= 598.0
         let show = page == .Options || page == .Review || page == .Restore
         let content = if wide { v.open_row("content", ui.Box { gap: 32.0, align: .Center }) }
@@ -57,12 +59,96 @@ fn art_editor(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 action(mut v, t, if page == .Restore { "Restore original" } else { "Save" }, .Art { event: .Save }, true)
                 return
             }
-            let buttons = if room >= 380.0 { v.open_row("actions", ui.Box { gap: 12.0 }) }
+            let need = action_width(mut v, "Upload image…", .Art { event: .Pick })
+            if q.lookup.offered { need += 12.0 + action_width(mut v, "Find image…", .Art { event: .Find }) }
+            if !q.restore.is_empty() { need += 12.0 + action_width(mut v, "Restore original", .Art { event: .Restore }) }
+            let buttons = if room >= need { v.open_row("actions", ui.Box { gap: 12.0 }) }
                 else { v.open_col("actions", ui.Box { gap: 6.0 }) }
             action(mut v, t, "Upload image…", .Art { event: .Pick }, true)
+            if q.lookup.offered { action(mut v, t, "Find image…", .Art { event: .Find }) }
             if !q.restore.is_empty() { action(mut v, t, "Restore original", .Art { event: .Restore }) }
             v.end(move buttons)
         }
         v.end(move content)
+    }
+}
+
+fn art_search_form(mut v: ui.View<Msg>, q: ArtEditor, t: Palette, width: f32) {
+    let a = q.lookup
+    let source = catalog_name(a.source)
+    v.col("lookup", ui.Box { gap: 16.0 }) { mut v =>
+        v.text("title", if q.edition.is_some() { "Find a cover" } else { "Find a portrait" },
+            v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+        v.describe_heading()
+        if q.page == .Searching {
+            account_text(mut v, t, "working", "Searching $source…")
+            v.describe_live_polite()
+            return
+        }
+        let label = if q.edition.is_some() { "Title, author or ISBN" } else { "Author name" }
+        let spec = field_style(mut v, t)
+        v.field("query", label, a.query, spec, |move x| { .Art { event: .Query { text: move x } } })
+        v.describe_label("$label · Search $source")
+        v.on_key(.Enter, ui.Mods {}, .Art { event: .Submit })
+        if !q.message.is_empty() { account_text(mut v, t, "notice", q.message); v.describe_live_polite() }
+        let actions = if width >= 374.0 { v.open_row("actions", ui.Box { align: .Center, gap: 16.0 }) }
+            else { v.open_col("actions", ui.Box { gap: 16.0 }) }
+        if q.edition.is_some() {
+            let catalogs: Vec<str> = ["open", "audible"]
+            v.row("catalog", segments(mut v, t)) { mut v =>
+                v.describe_label("Catalog")
+                let list = v.scope_id()
+                for i in 0..catalogs.len() {
+                    let code = catalogs[i]
+                    choice(mut v, t, catalog_name(code), .Art { event: .Source { code: code.clone() } }, a.source == code)
+                    radio_keys(mut v, .Catalog, list, catalogs, i)
+                }
+            }
+        }
+        let submit = if q.edition.is_some() { "Search" } else { "Search $source" }
+        action(mut v, t, submit, .Art { event: .Submit }, true, .None, true, "Search $source")
+        v.end(move actions)
+    }
+}
+
+fn art_gallery(mut v: ui.View<Msg>, q: ArtEditor, t: Palette, width: f32) {
+    let a = q.lookup
+    let item = a.matches[a.index]
+    let count = a.matches.len()
+    let position = "Image ${a.index + 1} of $count"
+    let ready = q.selectable()
+    let h = std.num.clamp<f32>(v.height() - 302.0, 116.0, 324.0)
+    v.col("gallery", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        v.row("pages", ui.Box { align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            let slot = action_width(mut v, "Previous", .Art { event: .Result { index: 0 } })
+            v.col("before", ui.Box { w: .Fixed { pt: slot }, align: .End }) { mut v =>
+                if a.index > 0 { action(mut v, t, "Previous", .Art { event: .Result { index: a.index - 1 } }) }
+            }
+            v.text("position", position, v.style(type_style(t.tint(0.8), 15.0)))
+            v.describe_live_polite()
+            v.col("after", ui.Box { w: .Fixed { pt: slot } }) { mut v =>
+                if a.index + 1 < count { action(mut v, t, "Next", .Art { event: .Result { index: a.index + 1 } }) }
+            }
+        }
+        v.col("image", ui.Box { h: .Fixed { pt: h }, justify: .Center, align: .Center }) { mut v =>
+            if ready {
+                let size = jacket_size(q.picture.ratio, std.num.min<f32>(width, 270.0), h)
+                v.image("result", ui.Size.new(size.image_w, size.image_h), q.picture.id)
+                v.describe_image(if item.detail.is_empty() { position } else { item.detail })
+            } else {
+                v.text("notice", if q.message.is_empty() { "Loading…" } else { q.message },
+                    v.style(type_style(t.tint(0.8), 16.0)))
+                v.describe_live_polite()
+            }
+        }
+        if !item.detail.is_empty() {
+            let brief = short_description(item.detail, 110)
+            let style = type_style(t.ink, 18.0, ui.FACE_USER)
+            style.font.align = .Center
+            v.text_box("details", if brief.is_empty() { item.detail } else { brief }, .Fill, .Hug, v.style(style))
+            v.describe_live_polite()
+        }
+        if a.retry_image { action(mut v, t, "Try again", .Art { event: .Retry }, true) }
+        if ready { action(mut v, t, "Select", .Art { event: .Choose { nonce: q.nonce.clone() } }, true) }
     }
 }

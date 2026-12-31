@@ -1,0 +1,207 @@
+namespace pagehound_desktop
+
+priv fn search_form(portrait: bool = false) -> str {
+    let query = "{\"key\":\"query\",\"kind\":\"text\",\"required\":true,\"value\":\"Night Mail\"}"
+    let menu = "{\"key\":\"source\",\"kind\":\"choice\",\"required\":true,\"value\":\"open\",\"choices\":[{\"value\":\"open\"},{\"value\":\"audible\"}]}"
+    let fields = if portrait { "\"values\":{\"source\":\"author\"},\"fields\":[$query]" } else { "\"fields\":[$query,$menu]" }
+    art_form().replace("\"fields\":[{\"key\":\"query\"}]", fields)
+}
+
+priv fn image_results() -> str {
+    let one = "{\"id\":\"save\",\"label\":\"Use cover\",\"image\":\"mail\",\"values\":{\"nonce\":\"mail\"},\"detail\":\"Night Mail · Ellis North\",\"confirmation\":\"Use for everyone?\"}"
+    let two = one.replace("mail", "orchard")
+    "{\"changed\":false,\"revision\":\"r1\",\"sections\":[{\"actions\":[$one,$two]}]}"
+}
+
+priv fn lookup_sample() -> State {
+    let s = art_editor_sample()
+    s.open_art("letter", false, ui.Id.none())
+    s.schedule()
+    reply(mut s, 200, search_form())
+    s.schedule()
+    reply(mut s, 200, std.json.encode(s.books[0].editions[0]))
+    current_art_reply(mut s)
+    assert s.net.art.lookup.offered
+    move s
+}
+
+test "artwork search validates the offered catalog and bounds each search and result" {
+    let q = ArtEditor { page: .Load }
+    assert q.read(search_form(true)) && q.lookup.source == "author" && q.lookup.offered
+    for text in [search_form(), search_form(true).replace("author", "open"), search_form(true).replace("text", "password")] {
+        let portrait = ArtEditor { page: .Load }
+        assert portrait.read(text) && !portrait.lookup.offered
+    }
+    let s = lookup_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.art_event(.Find, mut c)
+    assert s.net.art.page == .Search && !s.net.art.waiting()
+    s.art_event(.Source { code: "author" }, mut c)
+    assert s.net.art.lookup.source == "open"
+    for text in ["  ", std.text.repeat("é", 257)] {
+        s.art_event(.Query { text: text.clone() }, mut c)
+        s.art_event(.Submit, mut c)
+        assert !s.net.art.message.is_empty() && !s.net.art.waiting()
+    }
+    s.art_event(.Query { text: "   \"Quoted\"  " }, mut c)
+    s.art_event(.Source { code: "audible" }, mut c)
+    assert !s.net.art.waiting()
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"source\":\"audible\",\"query\":\"\\\"Quoted\\\"\"") &&
+        r.timeout_ms == 60000 && r.path == "/v1/manage"
+    let actions: Vec<ArtAction> = []
+    for i in 0..9 {
+        let candidate = ArtAction { id: "save", label: "Select", image: "image-$i", confirmation: "Use cover?" }
+        candidate.values.insert("nonce", candidate.image.clone())
+        actions.push(move candidate)
+    }
+    assert !s.net.art.results(actions)
+    for bad in [image_results().replace("orchard", "mail"), image_results().replace("r1", "r2"),
+        image_results().replace("orchard", "../other"), image_results().replace("nonce", "unrelated"),
+        image_results().replace("save", "restore")] {
+        assert !s.net.art.read(bad) && s.net.art.lookup.matches.is_empty()
+    }
+    reply(mut s, 200, "{\"changed\":false,\"revision\":\"r1\",\"sections\":[{\"actions\":[]}]}")
+    assert s.net.art.page == .Search && s.net.art.message.contains("No images") && s.net.art.lookup.query.contains("Quoted")
+    for code in [429i32, 502, -1] {
+        s.art_event(.Submit, mut c)
+        s.schedule()
+        reply(mut s, code)
+        assert !s.net.art.waiting() && s.net.art.page == .Search && s.net.art.lookup.source == "audible"
+    }
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    reply(mut s, 401)
+    assert s.net.job == .Renew && s.net.art.page == .Load && !s.net.art.lookup.offered
+    assert s.net.art.read(search_form()) && s.net.art.lookup.source == "audible" && s.net.art.lookup.query.contains("Quoted")
+}
+
+test "artwork search leaves other results usable after a missing preview and saves only the selection" {
+    let s = lookup_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.art_event(.Find, mut c)
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    reply(mut s, 200, image_results())
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/art/image/mail"
+    s.art_event(.Choose { nonce: "mail" }, mut c)
+    assert s.net.art.page == .Image
+    reply(mut s, 410)
+    assert s.net.art.gallery() && !s.net.art.selectable() && s.net.art.message.contains("expired")
+    s.art_event(.Retry, mut c)
+    assert !s.net.art.waiting()
+    s.art_event(.Result { index: 1 }, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/art/image/orchard"
+    s.receive(200, [255u8, 216, 255, 1])
+    assert s.net.art.page == .Decode
+    s.net.art.data = []
+    let original = s.net.art.original.id
+    let preview = ui.ImageId { raw: 64 }
+    s.net.art.picture = ReviewArt { id: preview }
+    s.net.art.page = .Results
+    s.art_event(.Choose { nonce: "mail" }, mut c)
+    s.art_event(.Save, mut c)
+    assert s.net.art.page == .Results
+    s.art_event(.Choose { nonce: "orchard" }, mut c)
+    assert s.net.art.page == .Review
+    s.art_event(.Back, mut c)
+    assert s.net.art.selectable() && s.net.art.lookup.index == 1
+    s.art_event(.Choose { nonce: "orchard" }, mut c)
+    s.art_event(.Save, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"action\":\"save\",\"values\":{\"nonce\":\"orchard\"}")
+    reply(mut s, 409)
+    assert s.net.art.page == .Closed && s.net.reload
+    assert s.net.release.contains(original) && s.net.release.contains(preview)
+}
+
+test "artwork search can retry a single preview without sending another query" {
+    let s = lookup_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.art_event(.Find, mut c)
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    reply(mut s, 200, preview_form())
+    s.schedule()
+    reply(mut s, 503)
+    assert s.net.art.lookup.retry_image && !s.net.art.selectable()
+    s.art_event(.Retry, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/art/image/key" && r.body.is_empty()
+    s.receive(200, [255u8, 216, 255, 1])
+    assert s.net.art.page == .Decode && !s.net.art.lookup.retry_image && s.net.art.nonce == "key"
+}
+
+test "artwork search can be abandoned during a query or preview without interrupting other work" {
+    let s = lookup_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.art_event(.Find, mut c)
+    s.art_event(.Query { text: "Map Room" }, mut c)
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    s.net.request = 17
+    s.art_event(.Back, mut c)
+    assert s.net.job == .Idle && s.net.request == 0 && s.net.art.page == .Search
+    assert s.net.art.lookup.query == "Map Room" && !s.net.art.read(image_results())
+    s.art_event(.Submit, mut c)
+    s.schedule()
+    reply(mut s, 200, image_results())
+    s.schedule()
+    s.net.request = 18
+    s.art_event(.Result { index: 1 }, mut c)
+    assert s.net.request == 0 && s.net.job == .Idle && s.net.art.nonce == "orchard"
+    s.net.job = .Renew
+    s.net.retry = .Art
+    s.net.request = 19
+    s.art_event(.Back, mut c)
+    assert s.net.request == 19 && s.net.job == .Renew && s.net.retry == .NoResume
+    assert s.net.art.page == .Search && s.net.art.lookup.matches.is_empty() && s.net.art.nonce.is_empty()
+}
+
+test "artwork search keyboard returns to the exact query and catalog" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for w in [320.0f32, 900.0] {
+            let s = lookup_sample()
+            let scene = ui.Scene.new<Msg>(w, 480.0)
+            let shell = ui.FakeShell {}
+            let c = ui.Cmds.new<Msg>()
+            let root = ui.key("window").child("page").child("art")
+            let field = root.child("lookup").child("query")
+            s.net.request = 1
+            s.art_event(.Find, mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, field)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Right)
+            assert s.net.art.lookup.source == "audible" && !s.net.art.waiting()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("lookup").child("actions").child("Search"))
+            s.net.art.page = .Searching
+            assert s.net.art.read(image_results())
+            s.net.art.page = .Results
+            s.net.art.picture = ReviewArt { id: ui.ImageId { raw: 71 } }
+            s.art_event(.Result { index: 1 }, mut c)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.net.release.contains(ui.ImageId { raw: 71 }) && !s.net.art.selectable()
+            expect_in_view(scene, root, root.child("gallery").child("pages").child("before").child("Previous"))
+            s.net.art.page = .Results
+            s.net.art.picture = ReviewArt { id: ui.ImageId { raw: 72 } }
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("gallery").child("Select"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.art.page == .Review
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("gallery").child("Select"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, field)
+            assert s.net.art.lookup.source == "audible" && s.net.art.lookup.query == "Night Mail"
+            assert s.net.art.lookup.matches.is_empty() && s.net.release.contains(ui.ImageId { raw: 72 })
+            form_key(mut s, mut scene, mut shell, .Escape)
+            expect_in_view(scene, root, root.child("content").child("details").child("actions").child("Find image…"))
+        }
+    }
+}

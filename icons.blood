@@ -3,7 +3,7 @@ namespace pagehound_desktop
 // PagehoundMobile's template icons, drawn on their original SVG grids.
 // Keep volume (Books), books (Library) and read_book (Read) distinct.
 @derive(Copy, Eq)
-enum Glyph { Home, Plus, Folder, Filter, Refresh, Activity, Upload, Download, Lock, TypeSize, Contents, Details, Book, Headphones, Narration, Library, Collections, Volume, Author, Series, Genre, Bookmark, Appearance, Style, Settings, Tick, Close }
+enum Glyph { Home, Plus, Image, Search, Folder, Filter, Refresh, Activity, Upload, Download, Lock, TypeSize, Contents, Details, Book, Headphones, Narration, Library, Collections, Volume, Author, Series, Genre, Bookmark, Appearance, Style, Settings, Tick, Close }
 
 fn mode_glyph(mode: Mode) -> Glyph {
     match mode {
@@ -26,6 +26,19 @@ fn glyph(mut v: ui.View<Msg>, key: str, icon: Glyph, side: f32, ink: ui.Color) {
             .Plus => {
                 c.line(pt(s, 4.0, 12.0), pt(s, 20.0, 12.0), st)
                 c.line(pt(s, 12.0, 4.0), pt(s, 12.0, 20.0), st)
+            }
+            .Search => {
+                c.arc(pt(s, 10.0, 10.0), 7.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(s, 15.5, 15.5), pt(s, 21.0, 21.0), st)
+            }
+            .Image => {
+                let outline = [pt(s, 4.0, 21.0), pt(s, 2.0, 19.0), pt(s, 2.0, 5.0),
+                    pt(s, 4.0, 3.0), pt(s, 20.0, 3.0), pt(s, 22.0, 5.0), pt(s, 22.0, 19.0),
+                    pt(s, 20.0, 21.0), pt(s, 4.0, 21.0)]
+                for i in 1..outline.len() { c.line(outline[i-1], outline[i], st) }
+                c.arc(pt(s, 8.0, 8.5), 1.6 * s, 0.0, 6.2831853, st)
+                c.line(pt(s, 5.0, 20.5), pt(s, 15.5, 10.0), st)
+                c.line(pt(s, 15.5, 10.0), pt(s, 22.0, 16.5), st)
             }
             .Folder => {
                 let outline = [pt(s, 2.0, 19.0), pt(s, 2.0, 5.0), pt(s, 3.0, 4.0),

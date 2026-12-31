@@ -31,7 +31,7 @@ Select a book and open **••• → Book details** to see its editions, saved
 
 Under **••• → Manage editions**, choose **Join editions** to find the other format by title or author. **Separate editions** splits the book again. You can also edit the details of each format. These actions depend on your library permissions.
 
-To replace a cover, choose **Ebook cover** or **Audiobook cover** in **Manage editions**. For an author photo, open the author and choose **Change portrait**. **Upload image…** sends the picture to your server for preview. Choose **Save** to use it or **Back** to keep the current image.
+To replace a cover, choose **Ebook cover** or **Audiobook cover** in **Manage editions**. For an author photo, open the author and choose **Change portrait**. **Find image…** searches Open Library for portraits and covers, or Audible for covers. Edit the suggested search before sending it. You can also choose **Upload image…** to preview a file. Check who will see the picture before choosing **Save**.
 
 To change your progress, select **Ebook**, **Audiobook** or **Both**. **Mark finished** keeps your page and listening time on servers that support it. Older servers move playback to the end, so Desktop asks first. **Reset progress** clears the selected places on all devices and keeps your bookmarks.
 

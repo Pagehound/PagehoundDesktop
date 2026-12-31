@@ -71,6 +71,27 @@ fn State.art_event(mut s: State, event: ArtEvent, mut cmds: ui.Cmds<Msg>) {
     }
     if q.page == .Saving { return }
     if event is .Back {
+        if q.page == .Review && !q.lookup.matches.is_empty() {
+            s.net.art.page = .Results
+            s.form_target(root.child("gallery").child("Select"), mut cmds)
+            return
+        }
+        if q.gallery() || q.page == .Searching {
+            s.net.interrupt_art()
+            s.net.clear_art_preview()
+            s.net.art.lookup.matches.clear()
+            s.net.art.lookup.index = 0
+            s.net.art.message = ""
+            s.net.art.page = .Search
+            s.form_target(root.child("lookup").child("query"), mut cmds)
+            return
+        }
+        if q.page == .Search {
+            s.net.art.message = ""
+            s.net.art.page = .Options
+            s.form_target(root.child("content").child("details").child("actions").child("Find image…"), mut cmds)
+            return
+        }
         if q.page == .Review || q.page == .Restore {
             let button = if q.page == .Review { "Upload image…" } else { "Restore original" }
             s.net.clear_art_preview()
@@ -79,13 +100,7 @@ fn State.art_event(mut s: State, event: ArtEvent, mut cmds: ui.Cmds<Msg>) {
             return
         }
         let trigger = q.trigger
-        if s.net.job == .Art {
-            s.net.request = 0
-            s.net.job = .Idle
-            s.net.retry = .Idle
-        } else if s.net.job == .Renew && s.net.retry == .Art {
-            s.net.retry = .NoResume
-        }
+        s.net.interrupt_art()
         s.net.close_art()
         s.form_target(trigger, mut cmds)
         return
@@ -103,7 +118,7 @@ fn State.art_event(mut s: State, event: ArtEvent, mut cmds: ui.Cmds<Msg>) {
     } else if event is .Save && ((q.page == .Review && !q.picture.id.is_none() && safe_item(q.nonce)) ||
         (q.page == .Restore && !q.restore.is_empty())) {
         s.net.art.page = .Saving
-    }
+    } else { s.lookup_event(event, mut cmds) }
 }
 
 fn State.refresh_art_target(mut s: State, message: str, suspend: bool = false) {
@@ -175,6 +190,18 @@ fn State.art_result(mut s: State, code: i32, move data: Vec<u8>) {
         } else if s.net.art.read(data.to_str() ?? "") { return }
     }
     s.net.clear_art_preview()
+    if page == .Searching {
+        s.net.art.page = .Search
+        s.net.art.message = if code == 429 || code == 503 { "The catalog is busy. Try again shortly." }
+            else { "Couldn’t search the catalog. Try again." }
+        return
+    }
+    if s.net.art.gallery() {
+        s.net.art.page = .Results
+        s.net.art.lookup.retry_image = temporary_outage(code)
+        s.net.art.message = if code == 410 { "This preview expired." } else { "Couldn’t load this image." }
+        return
+    }
     let invalid = page == .Upload && (code == 413 || code == 422 || code == 400)
     s.net.art.page = if invalid { .Options } else { .Error }
     s.net.art.message = if invalid { "Choose a JPEG, PNG or WebP image up to 8 MB." }

@@ -254,6 +254,7 @@ test "disposable Pagehound image editor saves only previewed art and restores or
         manage_book(mut other, id)
         other.open_art(id, false, ui.Id.none())
         let _ = current_from_server(mut other)
+        assert other.net.art.lookup.offered && other.net.art.lookup.source == "open"
         let _ = test_art_preview(mut other, "fixtures/orchard.png")
         manage_book(mut s, id)
         s.open_art(id, false, ui.Id.none())
@@ -290,6 +291,7 @@ test "disposable Pagehound image editor saves only previewed art and restores or
         exchange(mut s)
         s.open_art(author, true, ui.Id.none())
         let _ = current_from_server(mut s)
+        assert s.net.art.lookup.offered && s.net.art.lookup.source == "author"
         let portrait = test_art_preview(mut s, "assets/pagehound.png")
         commit_art(mut s)
         assert s.current.is_none() && s.browser.group == author && s.net.author.owner.id == author
