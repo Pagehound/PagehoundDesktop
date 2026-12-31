@@ -6,6 +6,39 @@ priv fn epub_limits() -> zip.Options {
         max_inflated_bytes: 67108864, max_inflate_bytes: 8388608 }
 }
 
+// The directory may name a chapter larger than we will ever inflate.
+// Keep the 64 MiB aggregate cap. Every read uses the stricter epub_limits.
+fn epub_directory_limits() -> zip.Options {
+    zip.Options { max_entry_bytes: 67108864, ..epub_limits() }
+}
+
+struct ReaderArchive {
+    data: zip.Archive
+    // A range projection omits oversized entries. Preserve why they are absent.
+    limited: Vec<bool> = []
+}
+
+// Charge repeated references independently, even when they point to a
+// damaged stream. Preserve every chapter that fits in a normal book. When
+// over budget, remove the largest size classes first, never a chapter at or
+// below Mobile's 2 MiB allowance. Equal-sized entries get the same treatment.
+fn chapter_limit(move sizes: Vec<u64>) -> Option<u64> {
+    let budget: u64 = 8388608
+    let total: u64 = 0
+    for n in sizes { total += n }
+    if total <= budget { return .Some(budget) }
+    sizes.sort_by_key(|n| n)
+    total = 0
+    for n in sizes {
+        total += n
+        if total > budget {
+            if n <= 2097152 { return .None }
+            return .Some(n - 1)
+        }
+    }
+    .Some(budget)
+}
+
 // The scanner retains offsets in the original buffer until the next push.
 // Match full names on close but use local names for the OPF and container vocabulary.
 struct PackageTree {

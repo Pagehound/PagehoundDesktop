@@ -17,13 +17,14 @@ fn find_position(rows: Vec<Position>, p: Place, sections: u64 = 0) -> Option<u64
     .None
 }
 
-priv fn flush_text(mut rows: Vec<str>, mut line: str) {
+priv fn flush_text(mut rows: Vec<str>, mut line: str, at: u64) -> () fails { xml.Error } {
     let clean = ""
     let space = false
     for ch in line.chars() {
         if std.text.is_whitespace(ch) { space = !clean.is_empty(); continue }
         if space { clean.push(" "); space = false }
         std.text.push_char(mut clean, ch)
+        if clean.len() > 65536 { fail .TooLarge { at, cap: 65536 } }
     }
     if !clean.is_empty() { rows.push(move clean) }
     line.clear()
@@ -84,7 +85,7 @@ fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
             }
         }
         if body != 0 && hidden == 0 && (tag == "p" || tag == "div" || tag == "br" || tag == "li" || tag == "section" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "blockquote" || tag == "tr" || tag == "hr") {
-            flush_text(mut rows, mut line)
+            flush_text(mut rows, mut line, token.start)?
         }
         if token.kind != .StartTag {
             let depth = stack.len()
@@ -96,7 +97,7 @@ fn linear_section(data: [u8]) -> Option<Vec<str>> fails { xml.Error } {
             if depth == hidden { hidden = 0 }
             if depth == body {
                 if repaired && (!cover || !image) { return .None }
-                flush_text(mut rows, mut line)
+                flush_text(mut rows, mut line, token.start)?
                 return .Some(move rows)
             }
         }
@@ -127,6 +128,7 @@ fn Book.release_text(mut b: Book) {
     b.toc.clear()
     b.faces.clear()
     b.unreadable.clear()
+    b.limited_sections.clear()
     b.blocked_section = .None
     b.sections = 0
 }

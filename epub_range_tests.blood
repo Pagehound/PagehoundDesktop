@@ -26,11 +26,12 @@ fn check_range_epub(port: u64) needs { std.sys.Env, HTTPS, Media, std.sys.Clock,
     exchange(mut s)
     assert s.panel == .None && s.net.read_error.is_empty() && s.net.ranged.is_none()
     assert s.books[0].sections == 3 && s.books[0].unreadable == [1u64]
+    assert s.books[0].limited_sections == [1u64]
     assert s.books[0].text[5] == "At dawn the mail arrived." && s.books[0].toc[2] == "Arrival"
     assert s.books[0].faces[2] == .Some(.Literata)
     let local = State { books: [], login: LoginStore { home: "$root/storage/" } }
     local.open_device()
-    assert local.add_device_file("$root/sections/mail.epub")
+    assert local.add_device_file("$root/oversized.epub")
     assert local.books[0].title == "Night Mail" && local.books[0].text.is_empty()
     local.save_device()
     let next = State { books: [], login: LoginStore { home: "$root/storage/" } }
@@ -39,6 +40,11 @@ fn check_range_epub(port: u64) needs { std.sys.Env, HTTPS, Media, std.sys.Clock,
     next.prepare_device(0)
     assert next.books[0].text == s.books[0].text && next.books[0].faces == s.books[0].faces
     assert next.books[0].positions == s.books[0].positions && next.books[0].toc == s.books[0].toc
+    assert next.books[0].limited_sections == [1u64]
+    let copy = Book { title: "", author: "", ebook: "", audio: "" }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow("$root/oversized.epub", EPUB_MAX) else { assert false; return }
+    assert (copy.load_kept(raw) ?? false) && copy.text == s.books[0].text
+    assert copy.limited_sections == [1u64] && copy.positions == s.books[0].positions
 }
 
 priv fn starting_range() -> State {
@@ -105,7 +111,7 @@ test "EPUB ranges reject short windows, forged directory counts, collisions and 
     assert (r.accept([0]) ?? .None).is_none() && r.received == 0
     let full = RangeBook.new(EPUB_WINDOW + 33000, "", "")
     full.received = EPUB_READ_BUDGET - EPUB_WINDOW
-    let result: Option<Option<zip.Archive>> = try full.accept(Vec.filled<u8>(EPUB_WINDOW, 0))
+    let result: Option<Option<ReaderArchive>> = try full.accept(Vec.filled<u8>(EPUB_WINDOW, 0))
     assert result.is_none() && full.next == 0
     let data = section_archive(["<p>First</p>", "<p>Next</p>"], true)?
     assert projected(data)?

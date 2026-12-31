@@ -39,6 +39,7 @@ struct Book {
     toc: Vec<str> = []
     faces: Vec<Option<ReaderFace>> = []
     unreadable: Vec<u64> = []
+    limited_sections: Vec<u64> = []
     // A notice has no paragraph. Keep the last real location until a jump.
     blocked_section: Option<u64> = .None
     local_place: Option<Position> = .None

@@ -38,6 +38,7 @@ struct RangeBook {
     index: Map<str, u64> = Map.new<str, u64>()
     package: str = ""
     selected: Vec<u64> = []
+    limited: Vec<bool> = []
     cursor: u64 = 0
     projected: u64 = 22
 }
@@ -183,14 +184,20 @@ priv fn RangeBook.content(mut r: RangeBook) -> () fails { zip.Error, xml.Error }
             r.index.lookup(path) is .Some(i) && r.members[i].plain <= 4194304 { r.select(i)? }
         return
     }
-    let markup: u64 = 0
+    let sizes: Vec<u64> = []
+    let entries: Vec<Option<u64>> = []
     for slot in info.order {
-        if slot.image || slot.href.is_empty() { continue }
+        if slot.href.is_empty() { entries.push(.None); continue }
         let .Some(path) = epub_path(r.package, slot.href) else { fail zip.Error.Malformed }
-        // Only real gaps in the source directory may reach chapter recovery.
-        let .Some(i) = r.index.lookup(path) else { continue }
-        markup += r.members[i].plain
-        if markup > 8388608 { fail zip.Error.Malformed }
+        let entry: Option<u64> = if slot.image { .None } else { r.index.lookup(path) }
+        entries.push(entry)
+        if entry is .Some(i) { sizes.push(r.members[i].plain) }
+    }
+    let .Some(limit) = chapter_limit(move sizes) else { fail zip.Error.Malformed }
+    r.limited = Vec.filled<bool>(entries.len(), false)
+    for spine in 0..entries.len() {
+        let .Some(i) = entries[spine] else { continue }
+        if r.members[i].plain > limit { r.limited[spine] = true; continue }
         r.select(i)?
     }
     if !info.navigation.is_empty() && epub_path(r.package, info.navigation) is .Some(path) &&
@@ -225,7 +232,7 @@ priv fn RangeBook.styles(mut r: RangeBook, archive: zip.Archive) -> () fails { z
 
 // Each call consumes one verified window and either names the next missing
 // window or returns the complete reader input. Never publish partial text.
-fn RangeBook.accept(mut r: RangeBook, move bytes: Vec<u8>) -> Option<zip.Archive> fails { zip.Error, xml.Error } {
+fn RangeBook.accept(mut r: RangeBook, move bytes: Vec<u8>) -> Option<ReaderArchive> fails { zip.Error, xml.Error } {
     if r.total < 22 || r.total > EPUB_MAX || r.next >= r.total ||
         bytes.len() != std.num.min(EPUB_WINDOW, r.total - r.next) { fail zip.Error.Malformed }
     let block = r.next / EPUB_WINDOW
@@ -272,10 +279,10 @@ fn RangeBook.accept(mut r: RangeBook, move bytes: Vec<u8>) -> Option<zip.Archive
             .Content => {
                 let book = r.archive()?
                 if !r.metadata { r.styles(book)? }
-                if r.cursor == r.selected.len() { return .Some(move book) }
+                if r.cursor == r.selected.len() { return .Some(ReaderArchive { data: move book, limited: r.limited.clone() }) }
                 r.step = .Styles
             }
-            .Styles => return .Some(r.archive()?)
+            .Styles => return .Some(ReaderArchive { data: r.archive()?, limited: r.limited.clone() })
         }
     }
 }
@@ -287,7 +294,7 @@ fn RangeBook.matches(r: RangeBook, file: Track) -> bool {
 fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
     let .Some(r) = std.mem.replace(mut s.net.ranged, .None) else { return true }
     if s.current is .Some(i) && s.epub_track() is .Some(track) && r.matches(track) {
-        let result: Option<Option<zip.Archive>> = try r.accept(move bytes)
+        let result: Option<Option<ReaderArchive>> = try r.accept(move bytes)
         match result {
             .Some(.None) => {
                 s.net.ranged = .Some(move r)
@@ -304,10 +311,10 @@ fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
     true
 }
 
-fn DeviceFile.device_archive(f: DeviceFile, metadata: bool) -> zip.Archive needs { std.sys.Fs } fails { zip.Error, xml.Error } {
+fn DeviceFile.device_archive(f: DeviceFile, metadata: bool) -> ReaderArchive needs { std.sys.Fs } fails { zip.Error, xml.Error } {
     if f.bytes <= EPUB_WHOLE {
         let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, EPUB_WHOLE) else { fail zip.Error.Malformed }
-        return zip.Archive.from_bytes_with(raw, epub_limits())?
+        return ReaderArchive { data: zip.Archive.from_bytes_with(raw, epub_directory_limits())? }
     }
     if f.bytes > EPUB_MAX { fail zip.Error.Malformed }
     let .Ok(fd) = try std.sys.Fs.open(f.path, .ReadNonBlockNoFollow) else { fail zip.Error.Malformed }

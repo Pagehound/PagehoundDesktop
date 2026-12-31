@@ -78,17 +78,18 @@ fn epub_path(package: str, href: str) -> Option<str> {
 struct DecodedSection {
     rows: Option<TextSection> = .None
     face: Option<ReaderFace> = .None
+    limited: bool = false
 }
 
 // Only text and known typeface IDs enter the reader. No filesystem extraction, external
 // resources, scripts, styles or document-supplied actions.
 fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error } {
-    let limits = epub_limits()
-    let archive = zip.Archive.from_bytes_with(raw, limits)?
-    b.load_archive(archive)?
+    let data = zip.Archive.from_bytes_with(raw, epub_directory_limits())?
+    b.load_archive(ReaderArchive { data })?
 }
 
-fn Book.load_archive(mut b: Book, archive: zip.Archive) -> bool fails { zip.Error, xml.Error } {
+fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Error, xml.Error } {
+    let archive = source.data
     let limits = epub_limits()
     let package = package_path(archive, limits)?
     let info = package_info(archive, package, limits)?
@@ -100,18 +101,35 @@ fn Book.load_archive(mut b: Book, archive: zip.Archive) -> bool fails { zip.Erro
     let faces = Vec.filled<Option<ReaderFace>>(order.len(), .None)
     let styles = SheetCache {}
     let decoded = Map.new<u64, DecodedSection>()
-    let total: u64 = 0
+    let sizes: Vec<u64> = []
+    let entries: Vec<Option<u64>> = []
+    let limited: Vec<u64> = []
+    if !source.limited.is_empty() && source.limited.len() != order.len() { return false }
+    for slot in order {
+        if slot.href.is_empty() { paths.push(""); entries.push(.None); continue }
+        let .Some(path) = epub_path(package, slot.href) else { return false }
+        paths.push(slot.href.clone())
+        let entry: Option<u64> = if slot.image { .None } else { archive.find(path) }
+        entries.push(entry)
+        if entry is .Some(i) { sizes.push(archive.entries()[i].uncompressed_size) }
+    }
+    let .Some(limit) = chapter_limit(move sizes) else { return false }
     for spine in 0..order.len() {
         let slot = order[spine]
-        paths.push(slot.href.clone())
-        if slot.href.is_empty() { unreadable.push(spine); continue }
-        let .Some(path) = epub_path(package, slot.href) else { return false }
         if slot.image { continue }
-        let .Some(index) = archive.find(path) else { unreadable.push(spine); continue }
-        // Charge every occurrence before decoding, including repeated broken entries.
-        total += archive.entries()[index].uncompressed_size
-        if total > 8388608 { return false }
+        if !source.limited.is_empty() && source.limited[spine] {
+            limited.push(spine)
+            unreadable.push(spine)
+            continue
+        }
+        let .Some(index) = entries[spine] else { unreadable.push(spine); continue }
+        if archive.entries()[index].uncompressed_size > limit {
+            limited.push(spine)
+            unreadable.push(spine)
+            continue
+        }
         if decoded.lookup(index) is .Some(prior) {
+            if prior.limited { limited.push(spine) }
             let .Some(span) = prior.rows else { unreadable.push(spine); continue }
             if result.len() + (span.end - span.start) > 50000 { return false }
             faces[spine] = prior.face
@@ -139,17 +157,23 @@ fn Book.load_archive(mut b: Book, archive: zip.Archive) -> bool fails { zip.Erro
         let parsed = match try linear_section(data) {
             .Ok(rows) => move rows
             .Err(e) => {
+                if e is .TooLarge {
+                    decoded.insert(index, DecodedSection { limited: true })
+                    limited.push(spine)
+                    unreadable.push(spine)
+                    continue
+                }
                 if e is .Malformed || e is .Truncated { unreadable.push(spine); continue }
                 fail e
             }
         }
         let .Some(paragraphs) = parsed else { unreadable.push(spine); continue }
+        let .Some(path) = epub_path(package, slot.href) else { return false }
         faces[spine] = section_face(data, archive, path, limits, mut styles)
         if result.len() + paragraphs.len() > 50000 { return false }
         let span = TextSection { start: result.len(), end: result.len() + paragraphs.len() }
         decoded.insert(index, DecodedSection { rows: .Some(span), face: faces[spine] })
         for paragraph in 0..paragraphs.len() {
-            if paragraphs[paragraph].len() > 65536 { return false }
             result.push(paragraphs[paragraph].clone())
             positions.push(Position { spine, paragraph })
         }
@@ -161,6 +185,7 @@ fn Book.load_archive(mut b: Book, archive: zip.Archive) -> bool fails { zip.Erro
     b.faces = move faces
     b.sections = order.len()
     b.toc = read_labels(archive, info.navigation, package, paths, limits)
+    b.limited_sections = move limited
     b.unreadable = move unreadable
     b.blocked_section = b.gap_between(0, b.positions[0].spine)
     if !b.unreadable.is_empty() { b.timing = Timing {} }

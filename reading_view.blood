@@ -35,7 +35,9 @@ priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
             } else { action(mut v, t, "Start at beginning", .ReadAt { paragraph: 0 }, true) }
             return
         }
-        account_text(mut v, t, "problem", "This section couldn’t be read.")
+        let problem = if b.limited_sections.contains(n) { "This section is too large to display." }
+            else { "This section couldn’t be read." }
+        account_text(mut v, t, "problem", problem)
         v.describe_live_polite()
         let actions = if v.width() < 440.0 { v.open_col("choices", ui.Box { gap: 8.0 }) }
             else { v.open_row("choices", ui.Box { gap: 8.0 }) }

@@ -67,15 +67,15 @@ test "EPUB recovery fails closed on invalid paths, archive budgets and books wit
     let .Some(index) = archive.find("0.xhtml") else { assert false; return }
     assert edited == 2 && (try archive.bytes_at(index, zip.Options {})) is .Err(.SizeMismatch)
     assert !(b.load_epub(wrong) ?? false)
-    assert !b.load_epub(section_archive(["Safe", std.text.repeat("x", 65537)])?)?
+    assert !b.load_epub(section_archive([std.text.repeat("x", 65537)])?)?
     let many = std.text.repeat("<p>line</p>", 25000)
     assert !b.load_epub(section_archive(["Safe", many.clone(), many])?)?
     let near = std.text.repeat(" ", 4140000)
     assert b.load_epub(section_archive(["Safe", near.clone(), near], true)?)?
     b.release_text()
     let huge = std.text.repeat(" ", 4194304)
-    assert !b.load_epub(section_archive(["Safe", "$huge<p>", huge])?)?
-    assert b.text.is_empty() && b.positions.is_empty()
+    assert b.load_epub(section_archive(["Safe", "$huge<p>", huge])?)?
+    assert b.text == ["Safe"] && b.limited_sections == [1u64] && !b.has_ending()
 }
 
 test "EPUB recovery isolates a broken deflate stream between readable chapters" {

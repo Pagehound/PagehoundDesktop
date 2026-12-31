@@ -1,0 +1,52 @@
+namespace pagehound_desktop
+
+test "EPUB chapter budgets leave ordinary references intact and charge each occurrence" {
+    assert chapter_limit([2097152u64, 2097152, 2097152, 2097152]) == .Some(8388608)
+    assert chapter_limit([2097152u64, 2097152, 2097152, 2097152, 1]).is_none()
+    assert chapter_limit([8388608u64, 8388609]) == .Some(8388608)
+    assert chapter_limit([6291457u64, 2097152]) == .Some(6291456)
+    assert chapter_limit([1u64, 4194304, 4194304]) == .Some(4194303)
+}
+
+test "EPUB section parser caps do not publish partial prose or renumber later passages" {
+    let deep = std.text.repeat("<div>", 81)
+    let tokens = std.text.repeat("<i/>", 125001)
+    let huge = std.text.repeat("é", 32768)
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    let data = section_archive(["<p>Hidden</p>$deep", "<p>Start</p>", "<p>Lost</p>$tokens", "<p>$huge</p>", "<p>Gone</p><p>${huge}x</p>", "Last"])?
+    assert b.load_epub(data)?
+    assert b.text == ["Start", huge, "Last"] && b.sections == 6
+    assert b.unreadable == [0u64, 2, 4] && b.limited_sections == b.unreadable
+    assert b.blocked_section == .Some(0) && b.positions[2] == Position { spine: 5, paragraph: 0 }
+    assert b.gap_between(1, 5) == .Some(2)
+    b.release_text()
+    assert b.limited_sections.is_empty()
+}
+
+test "EPUB preflight skips a huge entry before fetching its body, for both full and projected archives" {
+    let padding = std.text.repeat(" ", 8388608)
+    let raw = section_archive(["First", "<p>Missing</p>$padding", "<p>Arrival</p><p>Last</p>"])?
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    assert b.load_epub(raw)?
+    assert b.limited_sections == [1u64] && b.unreadable == [1u64]
+    assert b.text == ["First", "Arrival", "Last"] && b.positions[2] == Position { spine: 2, paragraph: 1 }
+    let r = RangeBook.new(raw.len(), "", "")
+    let part = Book { title: "", author: "", ebook: "", audio: "" }
+    loop {
+        let end = std.num.min(r.next + EPUB_WINDOW, raw.len())
+        if r.accept(raw[r.next..end].to_vec())? is .Some(archive) {
+            assert part.load_archive(archive)?
+            break
+        }
+    }
+    assert r.received <= 3 * EPUB_WINDOW && r.index.lookup("1.xhtml") is .Some(i) && !r.members[i].queued
+    assert part.limited_sections == b.limited_sections && part.text == b.text && part.positions == b.positions
+    assert part.unreadable == b.unreadable && part.sections == 3
+}
+
+test "EPUB keeps a chapter above Mobile's limit when the book fits" {
+    let padding = std.text.repeat(" ", 7340032)
+    let raw = section_archive(["<p>Evening</p>$padding", "Dawn"])?
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    assert b.load_epub(raw)? && b.text == ["Evening", "Dawn"] && b.unreadable.is_empty()
+}

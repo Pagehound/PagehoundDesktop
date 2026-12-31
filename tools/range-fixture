@@ -9,11 +9,25 @@ import ssl
 import subprocess
 import sys
 import time
+import zipfile
 
 root = Path(sys.argv[1]).resolve()
 assert root.parent == Path(".blood").resolve() and root.name.startswith("https.")
 audio = (root / "books/recording/1.mp3").read_bytes()
-epub = (root / "sections/mail.epub").read_bytes()
+# The real server exercises malformed markup. Here the same slot has valid
+# but oversized markup. No request should be needed for its interior.
+test_book = root / "oversized.epub"
+with zipfile.ZipFile(root / "sections/mail.epub") as source, zipfile.ZipFile(test_book, "w") as dest:
+    dest.comment = source.comment
+    for member in source.infolist():
+        data = source.read(member)
+        if member.filename == "pass.xhtml":
+            data = b"<html><body>Lost letter" + b" " * (9 << 20) + b"</body></html>"
+        dest.writestr(member, data)
+with zipfile.ZipFile(test_book) as archive:
+    gap = archive.getinfo("pass.xhtml")
+    inside = range(gap.header_offset + 262144, gap.header_offset + gap.compress_size - 262144)
+epub = test_book.read_bytes()
 assert len(audio) > 2 * 262144
 tag = '"' + 'a' * 64 + '"'
 attempts = Counter()
@@ -84,6 +98,7 @@ assert attempts["timeout", 0] == 2 and attempts["dropped", 0] == 2 and attempts[
 
 spans = [start for name, start in attempts if name == "e"]
 assert 0 in spans and all(start % 262144 == 0 and attempts["e", start] == 1 for start in spans)
+assert not any(start in inside for start in spans), spans
 sent = sum(min(262144, len(epub) - start) for start in spans)
 assert 0 < sent < 2 * 1024 * 1024 < len(epub), attempts
 print(f"EPUB opened in {len(spans)} verified ranges, {sent} of {len(epub)} bytes")
