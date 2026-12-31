@@ -46,13 +46,18 @@ if sys.platform == "linux":
     binary = Path(sys.argv[1]).resolve(strict=True)
     native = {"x86_64": "X64", "aarch64": "ARM64"}[platform.machine()]
 else:
-    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != "dialogs"
-            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or sys.platform not in ("darwin", "win32")):
-        raise SystemExit("Only the hosted dialog job may run this check")
+    # Reuse the native DMG runners. No extra Apple silicon runner is needed.
+    native = os.environ.get("RUNNER_ARCH")
+    job = {("win32", "X64"): "dialogs", ("win32", "ARM64"): "dialogs",
+           ("darwin", "ARM64"): "build", ("darwin", "X64"): "smoke"}.get((sys.platform, native))
+    if (not job or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != job
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise SystemExit("Only the designated hosted jobs may run this check")
     root = Path(os.environ["RUNNER_TEMP"]).resolve()
     binary = root / ("check-dialogs.exe" if sys.platform == "win32" else "check-dialogs")
-    native = os.environ["RUNNER_ARCH"]
+    if sys.platform == "darwin":
+        subprocess.run(["clang", "-fblocks", "-framework", "AppKit", Path(__file__).with_suffix(".m"),
+                        "-o", binary], check=True, timeout=90)
 if architecture(binary) != native:
     raise SystemExit("Dialog check must run at the native architecture")
 

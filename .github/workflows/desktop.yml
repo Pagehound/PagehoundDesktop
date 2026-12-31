@@ -76,6 +76,10 @@ jobs:
       - name: Build and exercise the AppImage
         if: startsWith(matrix.package, 'Linux-')
         run: tools/release/linux
+      - name: Check Apple silicon AppKit panels and file URLs
+        if: runner.os == 'macOS'
+        timeout-minutes: 4
+        run: python3 tools/test-dialogs
       - name: Build and mount both disk images
         if: runner.os == 'macOS'
         run: tools/release/macos
@@ -149,6 +153,10 @@ jobs:
       - name: Install, reinstall, launch and uninstall
         if: runner.os == 'Windows'
         run: ./tools/release/test-windows.ps1 ${{ matrix.arch }}
+      - name: Check Intel AppKit panels and file URLs
+        if: runner.os == 'macOS'
+        timeout-minutes: 4
+        run: python3 tools/test-dialogs
       - name: Launch from the mounted disk image
         if: runner.os == 'macOS'
         run: tools/release/test-dmg dist/Pagehound-macOS-${{ matrix.arch }}.dmg ${{ matrix.arch }} launch
@@ -160,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -173,11 +181,6 @@ jobs:
           cc -std=gnu11 -Wall -Wextra -Werror tools/test-dialogs-gtk.c pick_files.c \
             $(pkg-config --cflags --libs gtk+-3.0) -ldl -o "$RUNNER_TEMP/check-dialogs"
           python3 tools/test-dialogs "$RUNNER_TEMP/check-dialogs"
-      - name: Check AppKit panels and file URLs
-        if: runner.os == 'macOS'
-        run: |
-          clang -fblocks -framework AppKit tools/test-dialogs.m -o "$RUNNER_TEMP/check-dialogs"
-          python3 tools/test-dialogs
       - name: Check Windows folder and save dialogs
         if: runner.os == 'Windows'
         run: |
