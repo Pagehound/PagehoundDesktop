@@ -377,3 +377,84 @@ test "Text arrows adjust the highlighted choice across layouts without moving th
         }
     }
 }
+
+test "Contents arrows skip gaps within each page and only activation changes the passage" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = reader_sample(40, 0)
+        offline_input(mut s)
+        s.books[0].sections = 42
+        s.books[0].unreadable = [1]
+        s.books[0].deferred = [false, false, true]
+        for row in 0..40 {
+            s.books[0].positions[row] = Position { spine: if row == 0 { 0 } else { row + 2 }, paragraph: 0 }
+        }
+        s.books[0].toc = ["Departure", "Lost", "", "Section 4"]
+        s.panel = .Reading
+        s.reader_tab(.Contents, 0)
+        s.chapter_list.rows[30].paragraph = .Some(40)
+        s.chapter_list.rows[31].paragraph = .Some(0)
+        let scene = ui.Scene.new<Msg>(840.0, 520.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = s.reading_panel(0)
+        for _ in 0..18 {
+            form_key(mut s, mut scene, mut shell, .Tab)
+            if scene.focused() == root.index(0) { break }
+        }
+        expect_in_view(scene, root, root.index(0))
+        expect_access_name(scene, root.index(0), "Section 1, Departure", .RadioButton)
+        form_key(mut s, mut scene, mut shell, .Down)
+        expect_in_view(scene, root, root.index(2))
+        expect_access_name(scene, root.index(2), "Section 3", .RadioButton)
+        expect_access_name(scene, root.index(3), "Section 4", .RadioButton)
+        form_key(mut s, mut scene, mut shell, .Left)
+        expect_in_view(scene, root, root.index(0))
+        form_key(mut s, mut scene, mut shell, .Up)
+        expect_in_view(scene, root, root.index(29))
+        scene.input_with(mut s, .Resize { width: 320.0, height: 340.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, root.index(29))
+        form_key(mut s, mut scene, mut shell, .Right)
+        expect_in_view(scene, root, root.index(0))
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, root.child("chapters").child("Next"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, root, root.index(32))
+        form_key(mut s, mut scene, mut shell, .Up)
+        expect_in_view(scene, root, root.index(41))
+        assert s.chapter_list.start == 32 && s.books[0].unmapped_paragraph == 0
+        assert s.net.progress.pending.is_none() && s.books[0].next_group.is_none()
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.panel == .None && s.books[0].unmapped_paragraph == 39
+        scene.close()
+    }
+}
+
+test "Read Along Contents browses independently of narration and Space opens a chapter" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = along_sample()
+        offline_input(mut s)
+        s.player.playing = true
+        let frame = s.books[0].frame
+        s.stream.checkpoint = frame
+        s.panel = .Reading
+        s.reader_tab(.Contents, 0)
+        let scene = ui.Scene.new<Msg>(320.0, 340.0)
+        let shell = ui.FakeShell {}
+        settle_form(mut s, mut scene, mut shell)
+        let root = s.reading_panel(0)
+        for _ in 0..18 {
+            form_key(mut s, mut scene, mut shell, .Tab)
+            if scene.focused() == root.index(0) { break }
+        }
+        expect_in_view(scene, root, root.index(0))
+        form_key(mut s, mut scene, mut shell, .Right)
+        expect_in_view(scene, root, root.index(1))
+        assert s.books[0].detached.is_none() && s.books[0].frame == frame && s.player.playing
+        form_key(mut s, mut scene, mut shell, .Space)
+        assert s.panel == .None && s.books[0].detached == .Some(6)
+        assert s.player.playing && s.books[0].frame == frame
+        scene.close()
+    }
+}

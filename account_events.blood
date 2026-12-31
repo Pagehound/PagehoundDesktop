@@ -488,7 +488,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, syst
     // A confirmation queued before Cancel or a screen change is obsolete.
     // Login cancellation and clean sign-out via AskSignOut stay independent.
     if msg is .SignOut && s.online() && (!s.net.confirm_logout || s.account_prompt().is_none()) { return }
-    if s.current is .Some(i) && i < s.books.len() &&
+    // Browsing the list while a chapter loads does not supersede the chosen destination.
+    let browsing = s.panel == .Reading && s.reading_tab == .Contents &&
+        (msg is .FocusControl || msg is .FormTab)
+    if !browsing && s.current is .Some(i) && i < s.books.len() &&
         !(msg is .Poll || msg is .Tick || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
         if s.stop_turn() {
             if !(msg is .Quit) { return }

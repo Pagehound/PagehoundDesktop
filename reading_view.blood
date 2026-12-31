@@ -99,6 +99,12 @@ fn match_excerpt(line: str, query: str) -> str {
     "…$text"
 }
 
+priv fn ChapterRow.available(row: ChapterRow, b: Book) -> bool {
+    if b.pending_section(row.spine) { return true }
+    let .Some(at) = row.paragraph else { return false }
+    at < b.positions.len() && at < b.text.len() && b.positions[at].spine == row.spine
+}
+
 fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let active = b.current_section(s.mode)
     let list = s.chapter_list
@@ -110,6 +116,12 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             if end < list.rows.len() { action(mut v, t, "Next", .ContentsPage { forward: true }) }
         }
     }
+    let ids: Vec<ui.Id> = []
+    for index in list.start..end {
+        let row = list.rows[index]
+        if row.available(b) { ids.push(v.scope_id().index(row.spine)) }
+    }
+    let choice_index: u64 = 0
     for index in list.start..end {
         let n = list.rows[index].spine
         let pending = b.pending_section(n)
@@ -123,8 +135,8 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             }
             continue
         }
+        if !list.rows[index].available(b) { continue }
         let at = list.rows[index].paragraph ?? 0
-        if !pending && (at >= b.positions.len() || at >= b.text.len() || b.positions[at].spine != n) { continue }
         let selected = active == .Some(n)
         let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
         let text = if named { b.toc[n].clone() }
@@ -136,13 +148,21 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
         if selected { box.style = v.style(ui.Style { bg: .Some(t.surface(0.08)), radius: 8.0 }) }
         v.row_ix(n, box) { mut v =>
             let msg: Msg = if pending { .OpenSection { spine: n } } else { .Passage { paragraph: at } }
-            activate(mut v, msg, if pending && !named { text.clone() } else { "Section ${n + 1}, $text" })
+            let section = "Section ${n + 1}"
+            let numbered = std.text.lower(text.trim()) == std.text.lower(section) || text.trim() == "${n + 1}"
+            activate(mut v, msg, if numbered { section } else { "$section, $text" })
             v.describe_radio(selected)
-            if !pending || named { v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0))) }
+            focus_keys(mut v, ids, choice_index)
+            if !numbered {
+                v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0)))
+                v.decorative()
+            }
             v.text_box("text", text, .Fill, .Hug, v.style(type_style(ink, 17.0,
                 if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
-            if selected { glyph(mut v, "here", .Book, 20.0, ink) }
+            v.decorative()
+            if selected { glyph(mut v, "here", .Book, 20.0, ink); v.decorative() }
         }
+        choice_index += 1
     }
 }
 

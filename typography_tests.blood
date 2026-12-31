@@ -154,6 +154,7 @@ test "a canceled slider preview does not outlive the gesture or restart" {
         let home = ".blood/type-${uuid.text()}-"
         defer std.os.unlink_bytes_quiet(std.bytes.of_str("${home}typography.json"))
         let s = reader_sample(3, 1)
+        offline_input(mut s)
         s.login.home = home.clone()
         let cmds = ui.Cmds.new<Msg>()
         s.update_client(.Show { panel: .Reading }, mut cmds)
