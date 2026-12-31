@@ -87,6 +87,8 @@ In **Text**, preview a passage as you change the typeface, size, spacing and pag
 
 With a saved sign-in and download permission, open **••• → Download** and choose **Keep offline** for an ebook or **Keep audiobook offline** for all tracks. Once both editions are saved, choose **Download Read Along timing** if your server has matched them.
 
+To save books automatically, open **Settings → Downloads** with all libraries selected. Turn on **Ebooks**, **Audiobooks** or **Read Along timing**. Desktop starts with books in progress after the library has been idle for 15 seconds. These switches are off by default and can use metered data and battery power.
+
 For a multi-track audiobook, **Pause download** or **Esc** keeps complete tracks. If you quit or lose your connection, choose **Resume download** in the book’s Download menu. Desktop checks the saved tracks and restarts the interrupted track. **Cancel** discards the unfinished download.
 
 If the server is unavailable at launch, choose **Open downloads**. In **Read Along**, the text follows your recording. Opening Contents, Find or Text pauses narration. Offline, only your listening time changes as you follow along. Reconnect at least every seven days. Use **Settings → Downloads** to check space or remove copies. Select all libraries to see the total and **Remove all**.

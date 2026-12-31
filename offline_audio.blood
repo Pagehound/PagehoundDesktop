@@ -77,8 +77,8 @@ fn State.keep_part(s: State, k: KeptBook, part: u64) -> u64 needs { HTTPS } {
         return HTTPS.keep_track(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256),
             path, std.bytes.of_str(f.mime), f.bytes)
     }
-    let f = s.net.originals.files[s.net.originals.selected].track
-    HTTPS.keep(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256), path, f.bytes)
+    let url = "${s.net.origin}/v1/files/${k.edition.item}/1"
+    HTTPS.keep(std.bytes.of_str(url), token, std.bytes.of_str(k.hash), path, k.bytes)
 }
 
 fn State.open_recording(mut s: State) -> bool needs { std.sys.Fs } {

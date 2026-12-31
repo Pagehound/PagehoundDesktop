@@ -85,6 +85,10 @@ fn DownloadIndex.refresh_timing(mut d: DownloadIndex, old: SavedTiming, b: Book,
 fn State.offered_timing(s: State) -> Option<SavedTiming> {
     if !s.download_settings_ready() || !s.original_bound(0) { return .None }
     let .Some(i) = s.current else { return .None }
+    s.copy_timing(i)
+}
+
+fn State.copy_timing(s: State, i: u64) -> Option<SavedTiming> {
     let b = s.books[i]
     let .Some(x) = b.edition_index(b.ebook) else { return .None }
     let .Some(y) = b.edition_index(b.audio) else { return .None }
@@ -154,6 +158,7 @@ fn State.timing_event(mut s: State, remove: bool, stamp: str, mut cmds: ui.Cmds<
         let next = s.kept.index.clone()
         let path = "${s.kept.root}/${next.timings[n].key()}"
         let _ = next.timings.try_remove(n)
+        next.exclude(m.ebook, true)
         if !s.kept.unchanged() || !s.kept.store(move next) {
             s.net.originals.timing_error = "Couldn’t update downloads. Refresh the library."
             return
@@ -164,19 +169,24 @@ fn State.timing_event(mut s: State, remove: bool, stamp: str, mut cmds: ui.Cmds<
         s.form_target(q.child(timing_label(false)), mut cmds)
         return
     }
-    let .Some(e) = s.kept.index.find(m.ebook) else { return }
+    let error = s.start_timing(m, stamp)
+    if !error.is_empty() { s.net.originals.timing_error = move error; return }
+    s.form_target(q.child("Cancel"), mut cmds)
+}
+
+fn State.start_timing(mut s: State, m: SavedTiming, stamp: str) -> str needs { HTTPS, std.sys.Fs } {
+    let .Some(e) = s.kept.index.find(m.ebook) else { return "Download the ebook first." }
     let verify = s.kept.read_text_copy(e)
-    if verify == 0 { s.net.originals.timing_error = "Download the ebook again to use Read Along."; return }
+    if verify == 0 { return "Download the ebook again to use Read Along." }
     let handle = HTTPS.request(0, std.bytes.of_str("${s.net.origin}/v1/maps/${m.map}"),
         std.bytes.of_str(s.net.tokens.accessToken), [], TIMING_MAX, 90000, 0)
     if handle == 0 {
         HTTPS.drop(verify)
-        s.net.originals.timing_error = "Couldn’t start the download. Try again."
-        return
+        return "Couldn’t start the download. Try again."
     }
-    s.download = Download { handle, timing: .Some(move m), verify, original: true, keeping: true,
+    s.download = Download { handle, timing: .Some(m.clone()), verify, original: true, keeping: true,
         key: stamp.clone(), token: s.net.tokens.accessToken.clone() }
-    s.form_target(q.child("Cancel"), mut cmds)
+    ""
 }
 
 fn Downloads.unchanged(d: Downloads) -> bool needs { std.sys.Fs } {
@@ -184,39 +194,43 @@ fn Downloads.unchanged(d: Downloads) -> bool needs { std.sys.Fs } {
     !d.checksum.is_empty() && d.checksum == prior.digest() && d.index.digest() == d.checksum
 }
 
-fn State.publish_timing(mut s: State, pending: SavedTiming, now: i64) -> str needs { HTTPS, std.sys.Fs, std.os.Libc } {
+fn State.publish_timing(mut s: State, pending: SavedTiming, now: i64) -> (str, AutoPause) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     let stale = "Downloads changed. Refresh the library and try again."
     let damaged = "Couldn’t verify Read Along for these downloads."
-    if s.net.renew_download || !s.kept.current(now) || s.offered_timing() != .Some(pending.clone()) ||
-        s.kept.checksum != s.download.key || !s.kept.unchanged() || s.kept.index.timing_for(pending.ebook).is_some() { return stale }
-    let .Some(x) = s.kept.index.find(pending.ebook) else { return stale }
-    let .Some(y) = s.kept.index.find(pending.audio) else { return stale }
+    let offered = if s.download.automatic is .Some(target) && target.book < s.books.len() {
+        s.copy_timing(target.book)
+    } else { s.offered_timing() }
+    if s.net.renew_download || !s.kept.current(now) || offered != .Some(pending.clone()) ||
+        s.kept.checksum != s.download.key || !s.kept.unchanged() || s.kept.index.timing_for(pending.ebook).is_some() { return (stale, .Refresh) }
+    let .Some(x) = s.kept.index.find(pending.ebook) else { return (stale, .Refresh) }
+    let .Some(y) = s.kept.index.find(pending.audio) else { return (stale, .Refresh) }
     let n = HTTPS.length(s.download.handle)
     if n == 0 || n > TIMING_MAX || HTTPS.status(s.download.verify) != 200 ||
         HTTPS.length(s.download.verify) != s.kept.index.books[x].bytes ||
-        !s.kept.index.books[y].intact(s.kept.root, s.kept.index.scope) { return damaged }
+        !s.kept.index.books[y].intact(s.kept.root, s.kept.index.scope) { return (damaged, .Refresh) }
     let map = Vec.filled<u8>(n, 0)
     HTTPS.copy(s.download.handle, mut map)
     let raw = Vec.filled<u8>(s.kept.index.books[x].bytes, 0)
     HTTPS.copy(s.download.verify, mut raw)
-    if s.kept.index.verified_pair(pending, raw, map, s.folds).is_none() { return damaged }
+    if s.kept.index.verified_pair(pending, raw, map, s.folds).is_none() { return (damaged, .Refresh) }
     let next = s.kept.index.clone()
     let saved = pending.clone()
     saved.hash = track_digest(map)
     saved.bytes = n
     let path = "${s.kept.root}/${saved.key()}"
+    next.include_again(pending.ebook, true)
     next.timings.push(move saved)
     next.seen = std.num.max(next.seen, now)
     if !next.valid(next.scope, now) || HTTPS.save_timing(std.bytes.of_str(path), map) != 1 {
-        return "Couldn’t save Read Along timing. Check free space."
+        return ("Couldn’t save Read Along timing. Check free space.", .Space)
     }
     if !s.kept.store(move next) {
         if (try std.os.unlink(path)) is .Err {
-            return "Couldn’t finish saving timing. Refresh the library to clean up the file."
+            return ("Couldn’t finish saving timing. Refresh the library to clean up the file.", .Refresh)
         }
-        return "Couldn’t update the downloads list."
+        return ("Couldn’t update the downloads list.", .Refresh)
     }
-    ""
+    ("", .None)
 }
 
 fn DownloadIndex.along_rows(d: DownloadIndex, row: u64) -> Option<(u64, u64)> {

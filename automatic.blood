@@ -1,0 +1,311 @@
+namespace pagehound_desktop
+
+// These are local preferences for one saved account. Omitted on old
+// indexes, and never inferred from a previous manual download.
+@derive(std.Json)
+struct Automatic {
+    ebooks: bool = false
+    audio: bool = false
+    timing: bool = false
+    excluded: Vec<str> = []
+}
+
+@derive(Eq, Copy)
+enum CopyKind { Ebook, Audio, Timing }
+
+fn CopyKind.label(kind: CopyKind) -> str {
+    match kind {
+        .Ebook => "Ebooks"
+        .Audio => "Audiobooks"
+        .Timing => "Read Along timing"
+    }
+}
+
+fn Automatic.enabled(p: Automatic, kind: CopyKind) -> bool {
+    match kind {
+        .Ebook => p.ebooks
+        .Audio => p.audio
+        .Timing => p.timing
+    }
+}
+
+fn DownloadIndex.automatic_on(index: DownloadIndex) -> bool {
+    index.automatic is .Some(p) && (p.ebooks || p.audio || p.timing)
+}
+
+// Keep removals separate from book history. Only an explicit successful
+// copy clears the exception. Timing has its own key, distinct from text.
+fn exclusion(item: str, timing: bool) -> str {
+    let kind = if timing { "timing" } else { "edition" }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$kind/$item")))
+}
+
+fn DownloadIndex.exclude(mut index: DownloadIndex, item: str, timing: bool = false) {
+    let p = index.automatic.clone() ?? Automatic {}
+    let key = exclusion(item, timing)
+    if !p.excluded.contains(key) { p.excluded.push(move key) }
+    index.automatic = .Some(move p)
+}
+
+fn DownloadIndex.include_again(mut index: DownloadIndex, item: str, timing: bool = false) {
+    let .Some(p) = index.automatic.clone() else { return }
+    let key = exclusion(item, timing)
+    for i in 0..p.excluded.len() {
+        if p.excluded[i] == key {
+            let _ = p.excluded.try_remove(i)
+            index.automatic = .Some(move p)
+            return
+        }
+    }
+}
+
+@derive(Eq, Copy)
+enum AutoPause { None, Space, Refresh }
+
+struct AutoQueue {
+    paused: AutoPause = .None
+    // Cursor through started books, the rest, then timing for saved pairs.
+    cursor: u64 = 0
+    after: i64 = 0
+    interrupted: u64 = 0
+    done: bool = false
+    notice: str = ""
+}
+
+fn State.set_automatic(mut s: State, kind: CopyKind, stamp: str, mode: bool, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.os.Libc } {
+    if !s.download_settings_ready() || !s.browser.scope.is_empty() || s.kept.panel.prompt.is_some() ||
+        s.kept.checksum != stamp { return }
+    if s.storage_busy() { s.kept.panel.error = "Wait for the current transfer to finish, then try again."; return }
+    if !s.kept.unchanged() { s.kept.panel.error = "Refresh the library to check your downloads."; return }
+    let next = s.kept.index.clone()
+    let p = next.automatic.clone() ?? Automatic {}
+    if p.enabled(kind) == mode { return }
+    match kind {
+        .Ebook => { p.ebooks = mode }
+        .Audio => { p.audio = mode }
+        .Timing => { p.timing = mode }
+    }
+    next.automatic = .Some(move p)
+    if !s.kept.store(move next) { s.kept.panel.error = "Couldn’t save download settings."; return }
+    s.kept.panel.error = ""
+    if s.kept.queue.paused != .Refresh { s.kept.queue = AutoQueue {} }
+    s.form_target(storage_root().child("automatic").child(kind.label()), mut cmds)
+}
+
+fn automatic_controls(mut v: ui.View<Msg>, d: Downloads, t: Palette) {
+    v.col("automatic", ui.Box { gap: 3.0 }) { mut v =>
+        v.text_box("title", "Automatic downloads", .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+        v.describe_heading()
+        account_text(mut v, t, "policy", "Save from all libraries while idle, even on battery or metered networks.")
+        for kind in [CopyKind.Ebook, .Audio, .Timing] {
+            let checked = d.index.automatic is .Some(p) && p.enabled(kind)
+            setting_toggle(mut v, t, kind.label(), kind.label(),
+                .Storage { event: .Automatic { kind, stamp: d.checksum.clone(), mode: !checked } }, checked)
+        }
+        if d.index.automatic_on() && !d.queue.notice.is_empty() {
+            account_text(mut v, t, "notice", d.queue.notice)
+            v.describe_live_polite()
+        }
+    }
+}
+
+// The worker owns a particular file on a particular installation. It never
+// synthesizes a selection in the open book or takes keyboard focus.
+struct AutoTarget {
+    book: u64
+    kind: CopyKind
+    rechecking: bool = false
+    version: EditionStamp
+    access: str
+}
+
+fn State.automatic_allowed(s: State, now: i64) -> bool {
+    let c = s.net
+    s.settings == .Closed && s.panel == .None && s.current.is_none() && s.mini.is_none() &&
+        s.preview.is_none() && s.browser.scope.is_empty() && s.stream.handle == 0 &&
+        !c.grants_stale && !c.reload && !c.update_pairs && !c.renew_download && !c.tokens.accessToken.is_empty() &&
+        c.check_media.is_empty() && !c.loading() && !c.action_pending() && !c.opening() &&
+        c.originals.files.is_empty() && c.conversion.page == .Closed && c.transfer.stage == .Closed &&
+        s.login.worker == 0 && s.kept.accepted.is_none() && !s.unsynced() && s.kept.current(now) &&
+        s.download_settings_ready()
+}
+
+fn State.auto_idle(s: State, now: i64) -> bool {
+    s.net.job == .Idle && s.net.request == 0 && s.automatic_allowed(now)
+}
+
+fn State.auto_edition(s: State, i: u64, kind: CopyKind) -> Option<u64> {
+    let d = s.kept.index
+    let .Some(p) = d.automatic else { return .None }
+    if i >= s.books.len() || !p.enabled(kind) { return .None }
+    let b = s.books[i]
+    let item = if kind == .Audio { b.audio } else { b.ebook }
+    if item.is_empty() { return .None }
+    if kind == .Timing {
+        if b.catalog_timing().is_empty() || d.timing_for(item).is_some() || d.find(item).is_none() || d.find(b.audio).is_none() { return .None }
+    } else if d.find(item).is_some() { return .None }
+    else if d.partial(item) is .Some(n) && (s.download.automatic.is_none() || d.partials[n].count != s.download.part ||
+        d.partials[n].book.key(d.scope) != s.download.key) { return .None }
+    let .Some(j) = b.edition_index(item) else { return .None }
+    if p.excluded.contains(exclusion(item, kind == .Timing)) || !s.downloadable(b.editions[j]) { return .None }
+    .Some(j)
+}
+
+fn AutoQueue.pause(mut q: AutoQueue, message: str, reason: AutoPause = .Refresh) {
+    q.paused = reason
+    q.notice = message.clone()
+    q.done = true
+}
+
+fn State.start_automatic(mut s: State, i: u64, kind: CopyKind, now: i64) -> bool needs { HTTPS, std.sys.Fs } {
+    let .Some(j) = s.auto_edition(i, kind) else { return false }
+    let target = AutoTarget { book: i, kind, access: s.kept.access.clone(),
+        version: s.books[i].editions[j].stamp(s.net.advertised) }
+    if kind == .Timing {
+        let .Some(map) = s.copy_timing(i) else { return false }
+        if !s.kept.unchanged() { s.kept.queue.pause("Refresh the library to check your downloads."); return true }
+        let stamp = s.kept.checksum.clone()
+        let message = s.start_timing(map, stamp)
+        if !message.is_empty() { s.kept.queue.pause(message); return true }
+    } else {
+        let .Some(k) = s.copy_candidate(i, j) else { return false }
+        if !k.valid_files() { return false }
+        let next = s.kept.index.clone()
+        next.books.push(k.clone())
+        if !next.valid(next.scope, now) { s.kept.queue.pause("Remove a download to make room.", .Space); return true }
+        if !s.kept.unchanged() { s.kept.queue.pause("Refresh the library to check your downloads."); return true }
+        let handle = s.keep_part(k, 0)
+        if handle == 0 { s.kept.queue.pause(DOWNLOAD_SPACE, .Space); return true }
+        s.download = Download { handle, keeping: true, total: k.bytes, key: k.key(next.scope),
+            token: s.net.tokens.accessToken.clone() }
+    }
+    s.download.original = false
+    s.download.automatic = .Some(move target)
+    true
+}
+
+fn State.queue_automatic(mut s: State, now: i64) needs { HTTPS, std.sys.Fs } {
+    if s.download.handle != 0 || s.kept.queue.done || !s.kept.index.automatic_on() ||
+        !s.auto_idle(now) || now < s.kept.queue.after { return }
+    if s.kept.queue.after == 0 { s.kept.queue.after = now + 15000; return }
+    // Advance before dispatch. Only a foreground interruption can put
+    // this slot back, and only once per scan.
+    let count = s.books.len()
+    let limit = std.num.min(s.kept.queue.cursor + 128, count * 5)
+    while s.kept.queue.cursor < limit {
+        let slot = s.kept.queue.cursor
+        s.kept.queue.cursor += 1
+        if slot >= count * 4 {
+            if s.start_automatic(slot-count*4, .Timing, now) { return }
+            continue
+        }
+        let i = (slot / 2) % count
+        if (s.books[i].started && !s.books[i].finished) != (slot < count*2) { continue }
+        if s.start_automatic(i, if slot % 2 == 0 { .Ebook } else { .Audio }, now) { return }
+    }
+    s.kept.queue.done = s.kept.queue.cursor >= count*5
+}
+
+// This check belongs to the automatic worker. It cannot block a foreground
+// action, renew credentials or create a reader error. A missing mount with a
+// still-authorized item leaves other offline copies available.
+fn State.check_auto_access(mut s: State, target: AutoTarget, code: i32) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let handle = s.download.handle
+    let allowed = false
+    if code == 200 && s.kept.access == target.access && s.net.tokens.accessToken == s.download.token &&
+        HTTPS.length(handle) <= 8388608 {
+        let data = Vec.filled<u8>(HTTPS.length(handle), 0)
+        HTTPS.copy(handle, mut data)
+        if (try data.to_str()) is .Ok(text) && (try std.json.decode<Edition>(text)) is .Ok(ed) {
+            allowed = ed.id == target.version.item && s.same_audience(text)
+        }
+    }
+    s.cancel_download()
+    if code == 403 || code == 426 { s.download_denied(code) }
+    else if !allowed && !temporary_outage(code) && s.kept.access == target.access {
+        s.kept.invalidate()
+        s.net.notice = "Refresh the library to check access to downloads."
+    }
+}
+
+fn State.auto_failure(mut s: State, code: i32, now: i64) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some(target) = s.download.automatic.clone() else { return false }
+    if target.rechecking {
+        if code != 0 || now == 0 { s.check_auto_access(target, code) }
+        return true
+    }
+    if code == 0 || code == 200 { return false }
+    s.cancel_download(code != 403 && code != 410 && code != 426)
+    if code == 403 || code == 426 {
+        s.download_denied(code)
+    } else if code == 404 || code == 410 {
+        s.kept.queue.pause("A file is unavailable. Refresh the library to try again.")
+        if target.kind == .Timing || s.kept.access != target.access { return true }
+        let item = target.version.item
+        if now > 0 && safe_item(item) && s.automatic_allowed(now) {
+            let handle = HTTPS.request(0, std.bytes.of_str("${s.net.origin}/v1/items/$item"),
+                std.bytes.of_str(s.net.tokens.accessToken), [], 8388608, 20000, 0)
+            if handle != 0 {
+                target.rechecking = true
+                s.download = Download { handle, token: s.net.tokens.accessToken.clone(), automatic: .Some(move target) }
+                return true
+            }
+        }
+        // No item reply means no new evidence about access. Keep the
+        // existing lease for other books, without renewing or extending it.
+    } else {
+        s.kept.queue.pause("Downloads paused. Refresh the library to try again.")
+    }
+    true
+}
+
+fn State.interrupt_automatic(mut s: State) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.download.automatic.is_none() || s.auto_failure(HTTPS.status(s.download.handle), 0) { return }
+    // One retry after the next idle interval. Completed tracks remain
+    // available for manual resume, without fetching them again.
+    let slot = s.kept.queue.cursor
+    if s.download.part == 0 && slot > 0 && s.kept.queue.interrupted != slot {
+        s.kept.queue.interrupted = slot
+        s.kept.queue.cursor -= 1
+    }
+    s.cancel_download(true)
+}
+
+fn State.poll_automatic(mut s: State, now: i64) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let .Some(target) = s.download.automatic.clone() else { return }
+    let code = HTTPS.status(s.download.handle)
+    if s.auto_failure(code, now) { return }
+    if !s.automatic_allowed(now) || s.kept.access != target.access || s.download.token != s.net.tokens.accessToken {
+        s.interrupt_automatic()
+        return
+    }
+    // The foreground periodically checks preferences and reports activity.
+    // Leave the worker alone but wait for these replies before publication.
+    let job = s.net.job
+    if job == .Appearance || job == .Reading || job == .Activity || job == .Jobs || job == .WaveProbe ||
+        job == .Cover || job == .Wave || job == .Biography || job == .ShareCover { return }
+    if s.net.job != .Idle || s.net.request != 0 { s.interrupt_automatic(); return }
+    if code == 0 { return }
+    let .Some(j) = s.auto_edition(target.book, target.kind) else { s.cancel_download(true); return }
+    if s.books[target.book].editions[j].stamp(s.net.advertised) != target.version {
+        s.cancel_download(true)
+        return
+    }
+    let error = ""
+    let reason = AutoPause.Refresh
+    if s.download.timing is .Some(pending) {
+        if HTTPS.status(s.download.verify) == 0 { return }
+        let (message, pause) = s.publish_timing(pending.clone(), now)
+        error = move message
+        reason = pause
+    } else if s.copy_candidate(target.book, j) is .Some(pick) {
+        let handle = s.download.handle
+        let result = s.publish_copy(handle, now, pick)
+        if result == 2 { return }
+        if result == -2 { error = DOWNLOAD_SPACE; reason = .Space }
+        else if result != 1 { error = "Couldn’t verify the download. Refresh the library to try again." }
+    } else { error = "Refresh the library to check your downloads." }
+    s.cancel_download(true)
+    if !error.is_empty() { s.kept.queue.pause(error, reason) }
+}

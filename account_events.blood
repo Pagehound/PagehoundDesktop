@@ -457,6 +457,14 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if !(msg is .Poll || msg is .Tick || msg is .PollWork || msg is .RefreshLook || msg is .RefreshAccount ||
+        msg is .ClearNotice || msg is .FocusControl) {
+        if s.download.automatic.is_some() {
+            s.interrupt_automatic()
+            if !(msg is .Quit) && (!s.online() || !s.net.catalog_ready) { return }
+        }
+        s.kept.queue.after = wall_ms() + 15000
+    }
     if s.kept.available && !s.check_downloads(wall_ms()) && !(msg is .Quit) { return }
     if msg is .FocusControl { id } {
         if s.preview.is_none() { s.form_target(id, mut cmds) }
@@ -805,7 +813,9 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     if verifying && s.net.conversion.page == .Error {
         s.form_target(ui.key("window").child("page").child("conversion").child("top").child("Back"), mut cmds)
     }
-    if s.download.handle != 0 { s.poll_export(mut cmds) }
+    if s.download.automatic.is_some() { s.poll_automatic(wall_ms()) }
+    else if s.download.handle != 0 { s.poll_export(mut cmds) }
+    else if poll { s.queue_automatic(wall_ms()) }
     s.align_reader()
     if s.net.transfer.focus {
         s.net.transfer.focus = false

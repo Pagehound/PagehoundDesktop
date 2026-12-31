@@ -43,6 +43,7 @@ test "disposable Pagehound saved timing for Read Along verifies a saved pair and
         let r = LoginRecord { origin: s.net.origin.clone(), server: server.clone(), install: "scratch",
             user: a.userId.clone(), tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1 }
         s.login.record = .Some(r.clone())
+        auto_pair(mut s, r, "$home/automatic", mut c)
         let dir = "$home/downloads"
         s.kept.root = dir.clone()
         assert s.sync_downloads(wall_ms()) && s.kept.checked
@@ -59,7 +60,7 @@ test "disposable Pagehound saved timing for Read Along verifies a saved pair and
         let step = s.kept.checksum.clone()
         // Reopen an index from before timing downloads. The original audio
         // manifest and its companion are retained, without inferring timing.
-        let old = std.json.encode(s.kept.index).replace(",\"partials\":[]", "").replace(",\"timings\":[]", "")
+        let old = std.json.encode(s.kept.index).replace(",\"automatic\":null", "").replace(",\"partials\":[]", "").replace(",\"timings\":[]", "")
         let checksum = test_digest(old)
         std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
         let .Some(legacy) = s.kept.read_index() else { assert false; return }

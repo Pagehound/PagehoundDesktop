@@ -53,6 +53,10 @@ After saving both editions of a matched book, choose **Download Read Along timin
 
 The quiet reader supports Contents, Find and Text. [Offline Listen](../offline_audio.blood) uses the native player with chapter jumps, speed and seeking across tracks. Desktop verifies each track before playback and saves the listening time on pause, seek, completion, exit and every twelve seconds during playback. When you reconnect, **Review offline place** compares passages or times. **Use offline place** sends the selected edition’s position. **Keep server place** updates only this computer. Matching places need no write. If the match between editions changed, you can bookmark the offline position without moving either edition.
 
+[Automatic downloads](../automatic.blood) are opt-in for each saved account. With all libraries selected, **Settings → Downloads** offers separate switches for Ebooks, Audiobooks and Read Along timing. Desktop cannot consistently detect unmetered networks or charging across platforms. Unlike Mobile, it asks you to opt in to transfers on battery and metered networks. Once the library is idle for 15 seconds, it checks books in progress first, then the rest of the catalog and finally timing for complete matches. Transfers stop when you start using the app. A first file interrupted by input gets one more attempt after the next idle interval. Completed tracks can be resumed by hand.
+
+Removing a download excludes it from automatic transfers until you save it manually. **Remove all** also turns off all three switches. [Tests](../automatic_tests.blood) cover interrupted transfers, switching accounts, losing permission, changed editions, disk reuse after relaunch and removing copies. The Linux window showed both editions and their timing in Downloads. Keyboard focus followed the switches and scrolled the first removal control into view at 320 × 480.
+
 [Settings → Downloads](../download_settings.blood) lists the saved editions in the selected library with their format and size. With all libraries selected, it shows total space used and offers **Remove all**. Removal warns about unsynced places and checks the reviewed list again before deleting files. [Keyboard and storage tests](../download_settings_tests.blood) cover narrow windows, focus after removal, stale confirmations and failures reading the index or deleting files.
 
 The [download index](../offline_store.blood) allows up to 1,024 editions and 4 GiB total, with 1 GiB left free. Each EPUB can be up to 128 MiB. The shelf shows an audiobook only after every track has downloaded and passed verification. A verified catalog renews access for seven days. Expiry or a clock rollback over a minute locks the shelf until reconnect. The index checksum detects accidental damage. It does not protect against someone with access to the files.
@@ -220,7 +224,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Add automatic downloads and investigate resuming a single interrupted file.
+1. Support resuming an interrupted file within a track.
 2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

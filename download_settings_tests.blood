@@ -48,6 +48,10 @@ test "download settings return focus to each trigger and page with the keyboard"
             assert scene.focused() == download_setting()
             form_key(mut s, mut scene, mut shell, .Enter)
             expect_in_view(scene, root, root.child("Settings"))
+            for choice in ["Ebooks", "Audiobooks", "Read Along timing"] {
+                form_key(mut s, mut scene, mut shell, .Tab)
+                expect_in_view(scene, root, root.child("automatic").child(choice))
+            }
             form_key(mut s, mut scene, mut shell, .Tab)
             expect_in_view(scene, root, root.child("row-0").child("Remove"))
             form_key(mut s, mut scene, mut shell, .Enter)

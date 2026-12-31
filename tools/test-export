@@ -63,6 +63,14 @@ class Server(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def original(self, name):
+        if name in ("autoitemchange", "autorace", "autotimeout"):
+            self.send_response(410)
+            self.end_headers()
+            return
+        if name in ("autodenied", "autogone", "autoexpired", "autochange"):
+            self.send_response({"autodenied": 403, "autogone": 410, "autoexpired": 401, "autochange": 426}[name])
+            self.end_headers()
+            return
         if name in ("denied", "gone", "expired"):
             self.send_response({"denied": 403, "gone": 404, "expired": 401}[name])
             self.end_headers()
@@ -120,6 +128,14 @@ class Server(BaseHTTPRequestHandler):
             return
         hits[job] += 1
         assert self.headers.get("Authorization") == "Bearer first"
+        if job == "/v1/items/autotimeout":
+            self.send_response(408)
+            self.end_headers()
+            return
+        if job in ("/v1/items/autogone", "/v1/items/autoitemchange"):
+            self.send_response(401 if job.endswith("autogone") else 426)
+            self.end_headers()
+            return
         if job.startswith("/v1/files/"):
             assert job.endswith("/1")
             return self.original(job.split("/")[3])
@@ -235,7 +251,7 @@ int main(int argc, char **argv) {
             continue
         assert parts[album, "refresh"] == int(album != "unmounted"), parts
         assert parts[album, "2"] == (1 if album in {"revoked", "added", "removed"} else 3 if album == "twice" else 2), parts
-    assert len(hits) == 32 and set(hits.values()) == {1}, hits
+    assert len(hits) == 42 and set(hits.values()) == {1}, hits
     assert not list(root.glob("*.part"))
     assert sorted(x.name for x in root.glob("*.epub")) == ["boundary.epub", "intact.epub"]
     assert (root / "boundary.epub").read_bytes() == b"x" * 524288

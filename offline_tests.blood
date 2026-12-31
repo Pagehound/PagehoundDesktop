@@ -284,7 +284,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         assert s.kept.index.books[0].changed
         let prior_index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index", 4194304)?
         // The first release of the offline shelf predates the companion stamp.
-        let old = std.json.encode(s.kept.index).replace(",\"partials\":[]", "").replace(",\"timings\":[]", "").replace(",\"sound\":null", "").replace(",\"companion\":null", "")
+        let old = std.json.encode(s.kept.index).replace(",\"automatic\":null", "").replace(",\"partials\":[]", "").replace(",\"timings\":[]", "").replace(",\"sound\":null", "").replace(",\"companion\":null", "")
         let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old)))
         std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
         let .Some(legacy) = s.kept.read_index() else { assert false; return }
@@ -393,6 +393,9 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         let i = for j in 0..s.books.len() {
             if !s.books[j].audio.is_empty() && s.books[j].editions[0].tracks.len() == 2 { break j }
         } else { assert false; return }
+        auto_tracks(mut s, i, login, "$home/automatic", mut c)
+        s.kept = Downloads { root: dir.clone(), reconcile: true }
+        assert s.sync_downloads(wall_ms()) && !s.kept.index.automatic_on()
         s.inspect_book(i, ui.Id.none())
         s.change_book_page(.Options, mut c)
         s.original_event(.Open, mut c)

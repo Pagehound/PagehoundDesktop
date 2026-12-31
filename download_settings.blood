@@ -12,6 +12,7 @@ struct Removal {
 }
 
 enum StorageAction {
+    Automatic { kind: CopyKind, stamp: str, mode: bool }
     Page { start: u64 }
     Ask { removal: Removal }
     Confirm { removal: Removal }
@@ -63,7 +64,23 @@ fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, st
     let .Some(old) = s.kept.read_index() else { return stale }
     if old.digest() != s.kept.checksum || s.kept.index.digest() != s.kept.checksum { return stale }
     let next = old.clone()
-    if item.is_empty() { next.books.clear(); next.partials.clear() }
+    if item.is_empty() {
+        let p = old.automatic.clone() ?? Automatic {}
+        p.ebooks = false
+        p.audio = false
+        p.timing = false
+        for book in old.books {
+            let key = exclusion(book.edition.item, false)
+            if !p.excluded.contains(key) { p.excluded.push(move key) }
+        }
+        for part in old.partials {
+            let key = exclusion(part.book.edition.item, false)
+            if !p.excluded.contains(key) { p.excluded.push(move key) }
+        }
+        next.automatic = .Some(move p)
+        next.books.clear()
+        next.partials.clear()
+    }
     else if next.partial(item) is .Some(p) {
         if !rows.contains(next.books.len() + p) { return stale }
         let _ = next.partials.try_remove(p)
@@ -72,6 +89,7 @@ fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, st
         if !rows.contains(n) { return stale }
         let _ = next.books.try_remove(n)
     }
+    if !item.is_empty() { next.exclude(item) }
     next.timings.clear()
     for m in old.timings { if !item.is_empty() && !m.includes(item) { next.timings.push(m.clone()) } }
     if !s.kept.store(move next) { return "Couldn’t update the downloads list. Your copies are still here." }
@@ -96,7 +114,9 @@ fn State.remove_downloads(mut s: State, item: str) -> str needs { std.sys.Fs, st
             if (try std.os.unlink(path)) is .Err && (std.os.exists(path) ?? true) { failed = true }
         }
     }
-    if failed { "Couldn’t delete every file. Refresh the library to retry." } else { "" }
+    if failed { return "Couldn’t delete every file. Refresh the library to retry." }
+    if s.kept.queue.paused == .Space { s.kept.queue = AutoQueue {} }
+    ""
 }
 
 fn download_setting() -> ui.Id {
@@ -116,6 +136,10 @@ fn State.removal(s: State, item: str) -> Removal {
 
 fn State.storage_event(mut s: State, event: StorageAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc } {
     if s.settings != .Storage || s.preview.is_some() || s.current.is_some() || s.net.confirm_logout { return }
+    if event is .Automatic { kind, stamp, mode } {
+        s.set_automatic(kind, stamp, mode, mut cmds)
+        return
+    }
     let rows = s.managed_downloads()
     let root = storage_root()
     let start = storage_start(s.kept.panel.start, rows.len())
@@ -199,6 +223,9 @@ priv fn removal_confirmation(mut v: ui.View<Msg>, s: State, t: Palette, pick: Re
     if !stale && !pick.item.is_empty() && s.kept.index.timing_for(pick.item).is_some() {
         account_text(mut v, t, "timing", "Read Along timing will also be removed.")
     }
+    if !stale && pick.item.is_empty() && s.kept.index.automatic_on() {
+        account_text(mut v, t, "pause", "This also turns off automatic downloads.")
+    }
     if changed > 0 {
         account_text(mut v, t, "loss", if changed == 1 { "This also deletes one unsynced place." }
             else { "This also deletes $changed unsynced places." })
@@ -222,10 +249,8 @@ fn storage_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         v.scroll("copies", ui.Box { h: .Fill, w: .Fixed { pt: size }, gap: 14.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
             action(mut v, t, "Settings", .Settings { screen: .Appearance })
             let rows = s.managed_downloads()
-            if rows.is_empty() {
-                let empty = if !s.download_settings_ready() { "Refresh the library to check your downloads." }
-                    else if s.browser.scope.is_empty() { "No books downloaded." } else { "No downloads in this library." }
-                account_text(mut v, t, "unavailable", empty)
+            if !s.download_settings_ready() {
+                account_text(mut v, t, "unavailable", "Refresh the library to check your downloads.")
                 return
             }
             if d.panel.prompt is .Some(pick) { removal_confirmation(mut v, s, t, pick); return }
@@ -255,9 +280,14 @@ fn storage_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 }
                 v.decorative()
             }
+            if all { automatic_controls(mut v, d, t) }
             if !d.panel.error.is_empty() {
                 account_text(mut v, t, "error", d.panel.error)
                 v.describe_live_polite()
+            }
+            if rows.is_empty() {
+                if !all { account_text(mut v, t, "unavailable", "No downloads in this library.") }
+                return
             }
             let start = storage_start(d.panel.start, rows.len())
             let end = std.num.min(rows.len(), start + DOWNLOAD_PAGE)

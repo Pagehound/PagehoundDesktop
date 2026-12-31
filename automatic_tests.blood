@@ -1,0 +1,253 @@
+namespace pagehound_desktop
+
+priv fn auto_options(mut s: State, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.os.Libc } {
+    let saved = s.kept.checksum.clone()
+    s.settings = .Storage
+    for kind in [CopyKind.Ebook, .Audio, .Timing] {
+        let stamp = s.kept.checksum.clone()
+        s.storage_event(.Automatic { kind, stamp, mode: true }, mut c)
+        assert s.kept.index.automatic is .Some(p) && p.enabled(kind)
+    }
+    // A stale event must not change a different set of preferences.
+    s.storage_event(.Automatic { kind: .Ebook, stamp: saved, mode: false }, mut c)
+    assert s.kept.index.automatic is .Some(p) && p.ebooks && p.audio && p.timing
+    s.settings = .Closed
+}
+
+priv fn auto_finish(mut s: State) needs { std.sys.Clock, HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    for _ in 0..800 {
+        if s.download.handle == 0 { break }
+        std.time.sleep(std.time.millis(5))
+        s.poll_automatic(wall_ms())
+    }
+    assert s.kept.queue.notice == ""
+    assert s.download.handle == 0 && s.download.verify == 0
+}
+
+// Exercise real loopback workers from the library without selecting a book,
+// playing a stream or fabricating a manual file picker.
+priv fn auto_pair(mut s: State, r: LoginRecord, dir: str, mut c: ui.Cmds<Msg>)
+    needs { std.sys.Clock, HTTPS, Media, Audio, Desktop, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let now = wall_ms()
+    s.kept.root = dir.clone()
+    assert s.sync_downloads(now) && !s.kept.index.automatic_on()
+    s.queue_automatic(now)
+    assert s.download.handle == 0
+    auto_options(mut s, mut c)
+    let usage = s.net.usage.latest
+    assert s.auto_idle(now)
+    s.queue_automatic(now)
+    assert s.kept.queue.after == now + 15000 && s.download.handle == 0
+    // A foreground interaction takes the slot before any file can publish.
+    s.queue_automatic(now + 15000)
+    assert s.download.automatic is .Some(t) && t.kind == .Ebook
+    s.update_client(.Settings { screen: .Appearance }, mut c)
+    assert s.download.handle == 0 && s.kept.index.books.is_empty() && s.settings == .Appearance
+    let slot = s.kept.queue.cursor
+    assert s.kept.queue.interrupted == slot + 1
+    s.settings = .Closed
+    exchange(mut s)
+    s.kept.queue.after = now
+    s.queue_automatic(wall_ms())
+    assert s.download.automatic is .Some(t) && t.kind == .Ebook
+    s.interrupt_automatic()
+    assert s.download.handle == 0 && s.kept.queue.cursor == slot + 1
+    let previous = s.net.usage.latest
+    assert previous >= usage
+    s.keep_catalog(wall_ms())
+    assert s.kept.index.automatic_on() && s.auto_idle(wall_ms())
+    s.kept.queue.after = now
+    // A changed edition cannot inherit the pending file.
+    s.queue_automatic(wall_ms())
+    assert s.download.automatic.is_some()
+    wait_for_reply(s.download.handle)
+    let .Some(i) = s.books[0].edition_index(s.books[0].ebook) else { assert false; return }
+    s.books[0].editions[i].metadataRevision += 1
+    s.poll_automatic(wall_ms())
+    s.books[0].editions[i].metadataRevision -= 1
+    assert s.download.handle == 0 && s.kept.index.books.is_empty()
+    s.kept.queue = AutoQueue { after: now }
+    s.queue_automatic(wall_ms())
+    wait_for_reply(s.download.handle)
+    s.login.marker = "changed"
+    s.poll_automatic(wall_ms())
+    assert s.download.handle == 0 && s.kept.index.books.is_empty()
+    s.login.marker = r.install.clone()
+    s.kept.queue = AutoQueue { after: now }
+    for kind in [CopyKind.Ebook, .Audio, .Timing] {
+        s.queue_automatic(wall_ms())
+        assert s.download.automatic is .Some(target) && target.kind == kind
+        assert s.current.is_none() && s.net.originals.files.is_empty()
+        let worker = s.download.handle
+        let before = s.kept.checksum.clone()
+        wait_for_reply(worker)
+        for job in [Job.Appearance, .Activity, .Reading, .WaveProbe, .Jobs, .Wave, .Cover, .Biography, .ShareCover] {
+            s.net.job = job
+            s.poll_automatic(wall_ms())
+            assert s.download.handle == worker && s.kept.checksum == before
+        }
+        s.net.job = .Idle
+        auto_finish(mut s)
+    }
+    assert s.net.usage.latest == previous && s.kept.index.books.len() == 2 && s.kept.index.timings.len() == 1
+    let reopened = cold_shelf(r, dir, wall_ms())
+    assert reopened.kept.available && reopened.kept.index.along_rows(0).is_some()
+    assert reopened.kept.index.automatic_on()
+    s.keep_catalog(wall_ms())
+    let item = s.books[0].audio.clone()
+    s.kept.queue.pause("Remove a download to make room.", .Space)
+    assert s.remove_downloads(item).is_empty()
+    assert s.kept.queue.paused == .None && !s.kept.queue.done
+    s.keep_catalog(wall_ms())
+    s.kept.queue.after = now
+    s.queue_automatic(wall_ms())
+    assert s.download.handle == 0 && s.kept.queue.done && s.kept.index.timings.is_empty()
+    let remaining = cold_shelf(r, dir, wall_ms())
+    assert remaining.kept.index.books.len() == 1 && remaining.kept.index.automatic is .Some(p) &&
+        p.excluded.contains(exclusion(item, false))
+    s.keep_catalog(wall_ms())
+    s.kept.queue.pause("Refresh")
+    assert s.remove_downloads("").is_empty()
+    assert s.kept.queue.paused == .Refresh && s.kept.queue.done
+    s.keep_catalog(wall_ms())
+    assert !s.kept.index.automatic_on() && s.kept.index.books.is_empty()
+    s.kept.clear()
+    s.kept = Downloads { reconcile: true }
+}
+
+test "automatic downloads require an idle, verified and unfiltered account" {
+    provide { std.sys.Host } {
+        let s = storage_fixture()
+        s.settings = .Closed
+        s.net.request = 0
+        let now = wall_ms()
+        assert s.auto_idle(now)
+        s.net.grants_stale = true
+        assert !s.auto_idle(now)
+        s.net.grants_stale = false
+        s.player.playing = true
+        assert !s.auto_idle(now)
+        s.player.playing = false
+        s.browser.scope = "shared"
+        assert !s.auto_idle(now)
+        s.browser.scope = ""
+        s.kept.suspend = true
+        assert !s.auto_idle(now)
+        s.kept.suspend = false
+        assert !s.auto_idle(now + LOAN_MS)
+        s.login.marker = "different"
+        assert !s.auto_idle(now)
+    }
+}
+
+// Do not publish the first file as a complete recording, or let an automatic
+// scan overwrite a partial copy that the user can resume by hand.
+priv fn auto_tracks(mut s: State, i: u64, r: LoginRecord, dir: str, mut c: ui.Cmds<Msg>)
+    needs { std.sys.Clock, HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let now = wall_ms()
+    s.kept = Downloads { root: dir.clone(), reconcile: true }
+    assert s.sync_downloads(now)
+    auto_options(mut s, mut c)
+    let first = if s.books[i].started && !s.books[i].finished { 0 } else { s.books.len()*2 }
+    let cursor = first + i*2 + 1
+    s.kept.queue = AutoQueue { after: now, cursor }
+    s.queue_automatic(now)
+    assert s.download.automatic is .Some(t) && t.book == i && t.kind == .Audio
+    wait_for_reply(s.download.handle)
+    s.poll_automatic(wall_ms())
+    assert s.download.part == 1 && s.kept.index.books.is_empty() && s.kept.index.partials.len() == 1
+    auto_finish(mut s)
+    assert s.kept.index.books.len() == 1 && s.kept.index.partials.is_empty()
+    let cold = cold_shelf(r, dir, wall_ms())
+    assert cold.kept.available && cold.kept.index.books[0].parts() == 2
+    s.kept.clear()
+    s.kept.reconcile = true
+    assert s.sync_downloads(wall_ms())
+    auto_options(mut s, mut c)
+    s.kept.queue = AutoQueue { after: now, cursor }
+    s.queue_automatic(wall_ms())
+    wait_for_reply(s.download.handle)
+    s.poll_automatic(wall_ms())
+    assert s.download.part == 1
+    s.interrupt_automatic()
+    assert s.kept.index.books.is_empty() && s.kept.index.partials.len() == 1
+    s.keep_catalog(wall_ms())
+    assert s.auto_edition(i, .Audio).is_none() && s.kept.index.partials.len() == 1
+    s.kept.clear()
+}
+
+test "disposable HTTPS native copy respects automatic denials even when input beats the poll" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let idle = storage_fixture()
+        idle.net.request = 0
+        idle.settings = .Closed
+        idle.net.check_media = "pending"
+        assert !idle.auto_idle(wall_ms())
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        for name in ["autodenied", "autogone", "autoexpired", "autochange", "autoitemchange", "autorace", "autotimeout"] {
+            let s = album(1)
+            // This fixture counts only file and item requests. Suppress
+            // unrelated login refreshes and session activity from the click.
+            s.net.usage.unsupported = true
+            s.net.update_look = false
+            s.net.get_reading = false
+            s.current = .None
+            s.panel = .None
+            s.settings = .Closed
+            let ed = catalog_edition(name, false, "")
+            ed.pair = .None
+            ed.tracks[0].bytes = 1048579
+            ed.tracks[0].sha256 = track_digest(Vec.filled<u8>(1048579, 120))
+            ed.generation = test_digest(ed.tracks[0].sha256)
+            s.books = works(Catalog { items: [ed] })
+            s.net.origin = "https://localhost:$n"
+            let .Some(server) = s.net.server else { assert false; return }
+            s.login.marker = "fixture"
+            s.login.record = .Some(LoginRecord { user: "a", server: server.clone(), origin: s.net.origin.clone(),
+                tokens: s.net.tokens.clone(), private_scope: false, install: "fixture" })
+            s.kept = Downloads { root: "$root/$name", reconcile: true }
+            let now = wall_ms()
+            let c = ui.Cmds.new<Msg>()
+            assert s.sync_downloads(now) && s.kept.checked
+            auto_options(mut s, mut c)
+            let access = s.kept.access.clone()
+            s.kept.queue.after = now
+            s.queue_automatic(now)
+            assert s.download.automatic.is_some()
+            wait_for_reply(s.download.handle)
+            if name == "autodenied" {
+                s.update_client(.Settings { screen: .Storage }, mut c)
+                assert s.settings != .Storage
+            }
+            else if name == "autorace" {
+                s.update_client(.Settings { screen: .Appearance }, mut c)
+                assert s.settings == .Appearance && s.download_settings_ready() && s.kept.access == access
+            } else {
+                s.poll_automatic(wall_ms())
+                if name == "autogone" || name == "autoitemchange" || name == "autotimeout" {
+                    assert s.download.automatic is .Some(target) && target.rechecking
+                    wait_for_reply(s.download.handle)
+                    s.poll_automatic(wall_ms())
+                }
+            }
+            assert s.net.request == 0
+            assert s.download.handle == 0 && s.kept.index.books.is_empty() && s.net.check_media.is_empty()
+            match name {
+                "autodenied" => { assert s.kept.suspend && !s.net.catalog_ready }
+                "autogone" => {
+                    assert !s.kept.checked && !s.auto_idle(now) && s.net.job != .Renew && !s.net.renew_download
+                    assert s.net.notice.contains("Refresh the library")
+                }
+                "autorace" | "autotimeout" => {
+                    assert s.kept.checked && s.kept.access == access && s.kept.queue.paused == .Refresh
+                }
+                "autochange" | "autoitemchange" => { assert !s.online() }
+                _ => { assert s.kept.queue.done && !s.kept.queue.notice.is_empty() }
+            }
+            s.kept.clear()
+        }
+    }
+}

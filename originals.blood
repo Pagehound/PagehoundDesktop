@@ -166,6 +166,15 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
             s.form_target(original_root().child("keep-${q.selected}"), mut cmds)
         } else if event is .Back && s.download.original {
             let target = if s.download.timing.is_some() { original_root().child(timing_label(false)) } else { original_button(q.selected) }
+            if s.download.keeping && s.kept.index.automatic_on() {
+                let next = s.kept.index.clone()
+                if s.download.timing is .Some(timing) { next.exclude(timing.ebook, true) }
+                else if q.selected < q.files.len() { next.exclude(q.files[q.selected].edition.item) }
+                if !s.kept.unchanged() || !s.kept.store(move next) {
+                    s.kept.queue.pause("Couldn’t save the cancellation. Check download settings.")
+                    s.net.originals.message = s.kept.queue.notice.clone()
+                }
+            }
             s.cancel_download()
             s.form_target(target, mut cmds)
         }

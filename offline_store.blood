@@ -30,12 +30,14 @@ struct DownloadIndex {
     books: Vec<KeptBook> = []
     timings: Vec<SavedTiming> = []
     partials: Vec<SavedTracks> = []
+    automatic: Option<Automatic> = .None
 }
 
 @derive(std.Json)
 struct DownloadRecord { index: DownloadIndex, checksum: str }
 
 struct Downloads {
+    queue: AutoQueue = AutoQueue {}
     panel: DownloadPanel = DownloadPanel {}
     checksum: str = ""
     root: str = ""
@@ -130,6 +132,10 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
     let encoded = std.json.encode(r.index)
     if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
+        // Only indexes without a policy can use a pre-consent checksum.
+        if r.index.automatic.is_some() { return .None }
+        encoded = encoded.replace(",\"automatic\":null", "")
+        if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) { return .Some(move r.index) }
         if !r.index.partials.is_empty() { return .None }
         let complete = encoded.replace(",\"partials\":[]", "")
         if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(complete))) { return .Some(move r.index) }
@@ -252,6 +258,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
     if old.is_none() && s.kept.exists() { s.unreadable_downloads(); return }
     if old is .Some(prior) && prior.scope == next.scope {
         if !prior.valid(next.scope, prior.seen) { s.unreadable_downloads(); return }
+        next.automatic = prior.automatic.clone()
         let ids = Map.new<str, u64>()
         for i in 0..s.books.len() {
             let b = s.books[i]
@@ -312,6 +319,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
     let access = s.access_key(next.scope, now)
     if !next.valid(next.scope, now) || !s.kept.store(move next) ||
         (try std.sys.Fs.write_atomic("${s.kept.root}/access", std.bytes.of_str(access))) is .Err { s.storage_error(); return }
+    s.kept.queue = AutoQueue {}
     s.kept.access = access
     s.kept.unreadable = false
     s.kept.confirm_reset = false
@@ -479,16 +487,23 @@ fn State.keep_pick(s: State, row: u64) -> Option<KeptBook> {
     let pick = s.net.originals.files[row]
     if pick.index != 0 { return .None }
     let .Some(j) = b.edition_index(pick.edition.item) else { return .None }
+    s.copy_candidate(i, j)
+}
+
+fn State.copy_candidate(s: State, i: u64, j: u64) -> Option<KeptBook> {
+    let b = s.books[i]
     let ed = b.editions[j]
-    let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: pick.track.sha256.clone(),
-        bytes: pick.track.bytes, edition: ed.stamp(s.net.advertised) }
+    if ed.tracks.is_empty() { return .None }
+    let track = ed.tracks[0]
+    let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: track.sha256.clone(),
+        bytes: track.bytes, edition: ed.stamp(s.net.advertised) }
     if ed.kind == "audio" {
         if (!s.decoder && s.kept.index.find(ed.id).is_none()) || !s.downloadable(ed) || recording_length(ed, true) == 0 { return .None }
         next.bytes = 0
         for track in ed.tracks { next.bytes += track.bytes }
         next.hash = ed.generation.clone()
         next.sound = .Some(KeptAudio { tracks: ed.tracks.clone(), chapters: ed.chapters.clone(), wave: s.wave_target(i).is_some() })
-    } else if pick.ext != "epub" || b.ebook != pick.edition.item || b.epub_file().is_none() { return .None }
+    } else if original_ext(track.mime) != "epub" || b.ebook != ed.id || b.epub_file().is_none() { return .None }
     next.follow(ed, b)
     .Some(move next)
 }
@@ -554,6 +569,10 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
 
 fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS, std.sys.Fs, std.os.Libc } {
     let .Some(pick) = s.keep_pick(s.net.originals.selected) else { return 0 }
+    s.publish_copy(handle, now, pick)
+}
+
+fn State.publish_copy(mut s: State, handle: u64, now: i64, pick: KeptBook) -> i32 needs { HTTPS, std.sys.Fs, std.os.Libc } {
     let next = s.kept.index.clone()
     if next.find(pick.edition.item).is_some() || !s.kept.ready() { return 0 }
     if !s.kept.current(now) || pick.key(next.scope) != s.download.key || pick.bytes != s.download.total { return 0 }
@@ -574,9 +593,16 @@ fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS,
     }
     if !pick.intact(s.kept.root, next.scope) { return 0 }
     next.drop_partial(pick.edition.item)
-    next.books.push(move pick)
+    next.include_again(pick.edition.item)
+    next.books.push(pick.clone())
     if !next.valid(next.scope, now) { return 0 }
     next.seen = std.num.max(next.seen, now)
     if !s.kept.store(move next) { return 0 }
+    if s.download.automatic.is_none() && s.kept.queue.paused == .None && s.kept.index.automatic is .Some(p) && p.timing {
+        // The other half of a pair may have been saved by hand after the
+        // timing pass. Revisit only timing, never retry unrelated books.
+        s.kept.queue.cursor = std.num.min(s.kept.queue.cursor, s.books.len() * 4)
+        s.kept.queue.done = false
+    }
     1
 }

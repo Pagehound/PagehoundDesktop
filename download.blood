@@ -3,6 +3,7 @@ namespace pagehound_desktop
 // The account pump and decoder keep their own handles. A download cannot
 // hold up a checkpoint and is never part of the account's retry queue.
 struct Download {
+    automatic: Option<AutoTarget> = .None
     timing: Option<SavedTiming> = .None
     verify: u64 = 0
     handle: u64 = 0
@@ -202,7 +203,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     let keeping = s.download.keeping
     if s.download.timing is .Some(pending) && code != 403 && code != 426 {
         if code == 200 && HTTPS.status(s.download.verify) == 0 { return }
-        let problem = if code == 200 { s.publish_timing(pending, wall_ms()) }
+        let problem = if code == 200 { let (message, _) = s.publish_timing(pending, wall_ms()); move message }
             else if code == 401 { "Session expired. Try the download again." }
             else if code == 404 || code == 410 { "Timing changed. Refresh the library." }
             else { "Couldn’t download Read Along timing. Try again." }
@@ -227,26 +228,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     let lost = code == 403 || code == 410 || code == 426
     s.cancel_download(keeping && !lost)
     if code == 403 || code == 426 {
-        // An item lookup can still succeed after download permission is lost.
-        // A renewal may already have rotated the token. Keep its reply,
-        // but never retry an operation from before the grant change.
-        let rotating = code != 426 && s.net.job == .Renew && s.net.request != 0
-        if code == 426 && s.mini.is_some() {
-            s.finish_stream()
-            if s.net.progress.dirty { s.prepare_places() }
-        }
-        if !rotating {
-            HTTPS.drop(s.net.request)
-            s.net.request = 0
-        }
-        if code == 426 { s.disconnect("The server’s library settings have changed. Sign in again to continue.") }
-        else {
-            s.net.reload = false
-            s.clear_remote()
-            s.settings = .Appearance
-            s.network_error("Access changed. Refresh the library to check your permissions.")
-            if rotating { s.net.job = .Renew; s.net.retry = .NoResume }
-        }
+        s.download_denied(code)
         return
     }
     if original {
@@ -314,4 +296,27 @@ fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         return
     }
     action(mut v, t, "Cancel", if s.download.original { .Original { event: .Back } } else { .Convert { event: .Back } })
+}
+
+fn State.download_denied(mut s: State, code: i32) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // An item lookup can still succeed after download permission is lost.
+    // A renewal may already have rotated the token. Keep its reply,
+    // but never retry an operation from before the grant change.
+    let rotating = code != 426 && s.net.job == .Renew && s.net.request != 0
+    if code == 426 && s.mini.is_some() {
+        s.finish_stream()
+        if s.net.progress.dirty { s.prepare_places() }
+    }
+    if !rotating {
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+    }
+    if code == 426 { s.disconnect("The server’s library settings have changed. Sign in again to continue.") }
+    else {
+        s.net.reload = false
+        s.clear_remote()
+        s.settings = .Appearance
+        s.network_error("Access changed. Refresh the library to check your permissions.")
+        if rotating { s.net.job = .Renew; s.net.retry = .NoResume }
+    }
 }
