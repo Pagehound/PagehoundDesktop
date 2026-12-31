@@ -83,7 +83,9 @@ If the server is unavailable at launch, choose **Open downloads**. In **Read Alo
 
 When you reconnect, open the book and choose **Review offline place**. Compare the passages or listening times. **Use offline place** updates the server. **Keep server place** updates your download. If the match between editions has changed, you can bookmark the offline place instead. Close the book to decide later.
 
-Choose **On this device → Add books** and select EPUB, MP3, M4A or M4B files. Each audio file appears as a separate book. Desktop remembers file locations, your place, bookmarks, ratings and collections. Leave the files where they are. **••• → Remove from library** leaves the original file on your computer.
+In **On this device**, choose **Add books** for individual EPUB, MP3, M4A or M4B files. **Add folder** previews new and changed files directly inside a folder. Each audio file appears as a separate book. To pick up changes later, choose the folder again.
+
+Desktop remembers file locations, your place, bookmarks, ratings and collections. Leave the files where they are. **••• → Remove from library** leaves the original file on your computer.
 
 Device books stay local. Matching an ebook to narration and syncing your place with other devices require a Pagehound server.
 
@@ -118,6 +120,7 @@ Open either picker while an audiobook is playing. You can preview changes withou
 | Ctrl+R or ⌘R | Refresh the server library when Refresh is available. |
 | Alt+Left or ⌘[ | Go back from a book. In a text field, keep using the usual editing keys. |
 | Ctrl+O or ⌘O | Add books to your device library, or start a permitted upload from your server library. |
+| Ctrl+Shift+O or ⇧⌘O | Choose a folder in On this device. |
 | Ctrl+Q or ⌘Q | Quit from anywhere. Ctrl+W or ⌘W also closes the window outside the book menu and appearance dialogs. |
 
 </details>

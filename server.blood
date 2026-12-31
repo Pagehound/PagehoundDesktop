@@ -14,6 +14,8 @@ extern service HTTPS {
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
     fn export_progress(handle: u64) -> i32 = "ph_export_progress"
     fn publish(handle: u64) -> i32 = "ph_publish"
+    fn pick_folder(mut out: [u8]) -> i32 = "ph_pick_folder"
+    fn folder_files(path: [u8], mut out: [u8]) -> i32 = "ph_folder_files"
     fn pick(mut out: [u8]) -> i32 = "ph_pick"
     fn open_file(path: [u8]) -> u64 = "ph_open_file"
     fn file_size(handle: u64) -> u64 = "ph_file_size"

@@ -1,0 +1,136 @@
+namespace pagehound_desktop
+
+struct FolderImport {
+    root: str
+    files: Vec<str> = []
+    skipped: u64 = 0
+}
+
+fn folder_base(path: str) -> str {
+    let sep = if std.os.windows() { "\\" } else { "/" }
+    if path.ends_with(sep) { path.clone() } else { "$path$sep" }
+}
+
+fn State.can_add_books(s: State) -> bool {
+    !s.online() && !s.net.loading() && !s.kept.open && s.local.loaded && s.local.active && !s.local.blocked &&
+        s.current.is_none() && s.settings == .Closed && s.local.pending.is_empty() && s.local.folder.is_none() &&
+        s.preview.is_none() && s.edit is .None && (s.mini.is_none() || !s.player.playing)
+}
+
+fn State.pick_folder(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs } {
+    if !s.can_add_books() { return }
+    let data = Vec.filled<u8>(131073, 0)
+    let n = HTTPS.pick_folder(mut data)
+    if n == 0 { return }
+    if n > 1 && n.to_u64() <= data.len() && data[n.to_u64()-1] == 0 &&
+        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) {
+        s.open_folder(path, mut cmds)
+    } else { s.local.problem = "Couldn’t open the folder chooser." }
+}
+
+const LARGE_FOLDER: str = "This folder is too large. Choose a smaller folder or select files instead."
+
+fn State.open_folder(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs } {
+    if !s.can_add_books() { return }
+    let data = Vec.filled<u8>(4194304, 0)
+    let n = HTTPS.folder_files(std.bytes.of_str(path), mut data)
+    if n < 0 || n.to_u64() > data.len() {
+        s.local.problem = if n == -2 { LARGE_FOLDER }
+            else if n == -3 { "Choose the original folder instead of a link." }
+            else { "Couldn’t read this folder. Check its permissions." }
+        return
+    }
+    let base = folder_base(path)
+    let folder = FolderImport { root: path.clone() }
+    let known = Map.new<str, u64>()
+    for i in 0..s.books.len() {
+        if s.books[i].source is .Some(f) { known.insert(f.path.clone(), i) }
+    }
+    let existing = false
+    let additions: u64 = 0
+    let start: u64 = 0
+    let bytes: u64 = 0
+    for i in 0..n.to_u64() {
+        if data[i] != 0 { continue }
+        if i > start && (try data[start..i].to_str()) is .Ok(name) {
+            if !local_mime(name).is_empty() {
+                bytes += path.len() + name.len() + 2
+                if bytes > data.len() { s.local.problem = LARGE_FOLDER; return }
+                let prior = known.lookup("$base$name")
+                if prior is .Some(j) && s.books[j].source is .Some(f) && f.matches() {
+                    existing = true
+                } else {
+                    if prior.is_none() { additions += 1 }
+                    folder.files.push(move name)
+                }
+            }
+        } else { folder.skipped += 1 }
+        start = i + 1
+    }
+    if folder.files.is_empty() {
+        s.local.problem = if folder.skipped > 0 { "Couldn’t read the filenames in this folder." }
+            else if existing { "All books in this folder are already in your library." }
+            else { "No EPUB, MP3, M4A or M4B files in this folder." }
+        return
+    }
+    if additions + s.books.len() > 10000 {
+        s.local.problem = "This selection would exceed the limit of 10,000 books. Select fewer files."
+        return
+    }
+    folder.files.sort_by { a, b =>
+        let order = track_order(std.text.lower(a), std.text.lower(b))
+        if order == .Equal { std.text.cmp(a, b) } else { order }
+    }
+    s.local.problem = ""
+    s.local.folder = .Some(move folder)
+    s.form_target(ui.key("window").child("page").child("review").child("actions").child("Cancel"), mut cmds)
+}
+
+fn State.review_folder(mut s: State, add: bool, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let .Some(folder) = std.mem.replace(mut s.local.folder, .None) else { return }
+    if !s.can_add_books() { return }
+    if !add {
+        if s.browser.filters { s.form_target(filter_toggle(true), mut cmds); return }
+        let root = ui.key("window").child("page").child("shelf")
+        let trigger = if s.books.is_empty() && s.lists.is_empty() { root.child("empty").child("add") }
+            else { root.child("browse").child("navigation").child("commands").child("toolbar") }
+        s.form_target(trigger.child("Add folder"), mut cmds)
+        return
+    }
+    // Only an accepted import can replace the paused recording or reorder the shelf.
+    let _ = s.player_navigation(.AddBooks, mut cmds)
+    s.return_point = .None
+    s.local.skipped = folder.skipped
+    let base = folder_base(folder.root)
+    for name in folder.files { s.local.pending.push("$base$name") }
+    s.local.pending.reverse()
+    s.local.parent = move folder.root
+}
+
+fn folder_review(mut v: ui.View<Msg>, folder: FolderImport, t: Palette, width: f32) {
+    let count = folder.files.len()
+    let title = if count == 1 { "Add this book?" } else { "Add $count files as separate books?" }
+    v.key(.Escape, ui.Mods {}, .FolderChoice { add: false })
+    v.col("page", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        form_tabs(mut v)
+        v.scroll("review", ui.Box { h: .Fill, w: .Fixed { pt: std.num.min<f32>(width, 530.0) },
+            gap: 18.0, pad: ui.Insets.xy(0.0, 40.0) }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
+            v.describe_heading()
+            for i in 0..std.num.min<u64>(count, 5) {
+                let name = folder.files[i]
+                let label = name.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+                v.row("file-$i", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    glyph(mut v, "format", if local_mime(name) == "application/epub+zip" { .Book } else { .Headphones }, 21.0, t.accent)
+                    v.decorative()
+                    v.text_box("name", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0)))
+                }
+            }
+            if count > 5 { account_text(mut v, t, "more", "And ${count - 5} more") }
+            v.row("actions", ui.Box { justify: .SpaceBetween }) { mut v =>
+                action(mut v, t, "Cancel", .FolderChoice { add: false })
+                action(mut v, t, if count == 1 { "Add book" } else { "Add books" }, .FolderChoice { add: true }, true)
+            }
+        }
+    }
+}

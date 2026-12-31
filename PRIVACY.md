@@ -6,7 +6,7 @@ You can sign in to your own Pagehound server or open your own files offline. Pag
 
 ## On your device
 
-When you choose On this device, Pagehound reads the files you select. It stores their paths, sizes, modification dates, book details, reading and listening positions, bookmarks, ratings and collections in device-books.json in your Pagehound data folder. It can save embedded covers there as separate images. It also remembers which library to open. It does not scan your folders or upload device books automatically.
+When you choose On this device, Pagehound reads the files you select. Add folder lists files directly inside the chosen folder and checks which books are new or changed. Desktop skips hidden files, links and subfolders. It imports the selected books after confirmation and never watches the folder. It stores their paths, sizes, modification dates, book details, reading and listening positions, bookmarks, ratings and collections in device-books.json in your Pagehound data folder. It can save embedded covers there as separate images. It also remembers which library to open. It does not scan your folders or upload device books automatically.
 
 Playback uses your computer’s audio output. Pagehound can keep recording offsets in memory to speed up seeking. It does not use your microphone.
 

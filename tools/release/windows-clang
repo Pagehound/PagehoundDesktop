@@ -8,7 +8,7 @@ case "$1" in
             -mwindows -Wl,--stack,8388608 -Wl,--gc-sections -L"$WIN_BUILD/sdl/lib" \
             -lPagehoundAudio -lSDL2 -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 \
             -ldxguid -luser32 -lgdi32 -lkernel32 -lsynchronization -lbcrypt -lws2_32 \
-            -lwinhttp -ladvapi32 -lcomdlg32 ;;
+            -lwinhttp -ladvapi32 -lcomdlg32 -luuid ;;
     -v|--version) exec clang "$@" ;;
 esac
 args=()

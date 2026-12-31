@@ -461,6 +461,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
     }
+    if s.local.folder.is_some() && !(msg is .Quit) {
+        if msg is .FolderChoice { add } { s.review_folder(add, mut cmds) }
+        return
+    }
     if msg is .ForgetLogin && s.net.saved && !s.online() && s.settings == .Account && s.kept.exists() {
         s.kept.forgetting = true
         return

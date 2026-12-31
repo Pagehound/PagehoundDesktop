@@ -61,8 +61,8 @@ fn shelf_header(mut v: ui.View<Msg>, s: State, t: Palette, width: f32, count: u6
     }
     // Reserve the full toolbar even in Collections so changing tabs never moves the group.
     let upload = if v.width() >= 520.0 { action_width(mut v, s.net.upload_label(), .Upload) + 4.0 } else { 48.0 }
-    let add = if s.net.can_upload() || !s.net.saved_draft.is_empty() { upload } else if !s.online() && s.local.loaded {
-        if v.width() >= 520.0 { action_width(mut v, "Add books", .AddBooks) + 4.0 } else { 48.0 }
+    let add = if s.net.can_upload() || !s.net.saved_draft.is_empty() { upload } else if s.can_add_books() {
+        if v.width() >= 620.0 { action_width(mut v, "Add books", .AddBooks) + action_width(mut v, "Add folder", .AddFolder) + 8.0 } else { 96.0 }
     } else { 0.0 }
     let tools = if s.browser.section == .Home { add + (if s.multiple_libraries() { action_width(mut v, "Filters", .Filters) + 4.0 } else { 0.0 }) } else { add + action_width(mut v, "Filters", .Filters) + 4.0 + 8.0 +
         action_width(mut v, "Covers", .ViewAs { rows: false }) + action_width(mut v, "List", .ViewAs { rows: true }) }
@@ -298,7 +298,10 @@ fn shelf(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         glyph(mut v, "library", .Library, 48.0, t.primary())
                         v.text("title", "On this device", v.style(type_style(t.ink, 32.0, ui.FACE_USER)))
                         v.describe_heading()
-                        action(mut v, t, "Add books", .AddBooks, true)
+                        v.row("add", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            action(mut v, t, "Add books", .AddBooks, true)
+                            action(mut v, t, "Add folder", .AddFolder)
+                        }
                         v.text("formats", "EPUB, MP3, M4A, M4B", v.style(type_style(t.tint(0.68), 15.0)))
                     }
                 }

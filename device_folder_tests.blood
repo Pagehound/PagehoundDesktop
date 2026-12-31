@@ -1,0 +1,114 @@
+namespace pagehound_desktop
+
+test "device folder review keeps subfolders hidden files and duplicates off the import list" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let root = ".blood/folder-${std.Uuid.v4()?.text()}"
+        let base = "$root/"
+        let home = "$base.local-"
+        std.os.mkdir(root, 448)?
+        let s = State { books: [], login: LoginStore { home: home.clone() } }
+        let c = ui.Cmds.new<Msg>()
+        s.open_device()
+        s.open_folder(root, mut c)
+        assert s.local.folder.is_none() && s.local.problem.starts_with("No EPUB")
+        let text = std.sys.Fs.read("fixtures/mail.epub")?
+        let nested = "${base}ignored.epub"
+        std.os.mkdir(nested, 448)?
+        std.sys.Fs.write_atomic("$nested/inside.epub", text)?
+        let mixed = if std.os.windows() { "chapter 2 ñ.EpuB" } else { "chapter 2\nñ.EpuB" }
+        let first = "$base$mixed"
+        let second = "${base}Chapter 10.mp3"
+        std.sys.Fs.write_atomic(second, std.sys.Fs.read("fixtures/audio/test.mp3")?)?
+        std.sys.Fs.write_atomic(first, text)?
+        std.sys.Fs.write_atomic("$base.hidden.epub", text)?
+        std.sys.Fs.write_atomic("$base.index.txt", text)?
+        let tiny = Vec.filled<u8>(2, 0)
+        assert HTTPS.folder_files(std.bytes.of_str(root), mut tiny) == -2
+        let scene = ui.Scene.new<Msg>(320.0, 390.0)
+        let shell = ui.FakeShell {}
+        let review = ui.key("window").child("page").child("review")
+        s.open_folder(root, mut c)
+        assert s.local.folder is .Some(f) && f.files.len() == 2 && f.files[0] == mixed && f.files[1] == "Chapter 10.mp3"
+        assert s.local.problem.is_empty() && !s.can_add_books()
+        s.update_client(.Poll, mut c)
+        s.update_client(.UseServer, mut c)
+        assert s.local.pending.is_empty() && s.books.is_empty() && s.settings == .Closed
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, review, review.child("actions").child("Cancel"))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.local.folder.is_none() && s.books.is_empty()
+        assert scene.focused() == ui.key("window").child("page").child("shelf").child("empty").child("add").child("Add folder")
+        s.open_folder(root, mut c)
+        scene.invalidate()
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, review, review.child("actions").child("Add books"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.local.pending.len() == 2 && s.books.is_empty()
+        s.update_client(.Poll, mut c)
+        assert s.books.len() == 1 && s.books[0].title == "Night Mail"
+        s.update_client(.Poll, mut c)
+        assert s.local.pending.is_empty() && s.books.len() == 2 && s.net.request == 0
+        let reopened = State { books: [], login: LoginStore { home: home.clone() } }
+        reopened.open_device()
+        assert reopened.books.len() == 2 && !reopened.books[1].audio.is_empty()
+        reopened.open_folder(root, mut c)
+        assert reopened.local.folder.is_none() && reopened.local.problem.starts_with("All books")
+        std.sys.Fs.write_atomic(first, std.sys.Fs.read("fixtures/orchard.epub")?)?
+        reopened.current = .Some(1)
+        reopened.mode = .Listen
+        reopened.books[1].frame = RATE
+        reopened.stream.silent = true
+        reopened.update_client(.Play, mut c)
+        assert reopened.player.playing && reopened.stream.handle != 0
+        reopened.update_client(.Play, mut c)
+        reopened.update_client(.Shelf, mut c)
+        let paused = reopened.books[1].frame
+        assert paused > 0 && reopened.mini.is_some() && !reopened.player.playing
+        reopened.browser.section = .Books
+        reopened.browser.filters = true
+        reopened.return_point = .Some(ReturnPoint { browser: Browser {}, filter: .All, path: [] })
+        assert !reopened.player_navigation(.AddFolder, mut c) && reopened.mini.is_some()
+        reopened.open_folder(root, mut c)
+        assert reopened.local.folder is .Some(f) && f.files.len() == 1 && f.files[0] == mixed
+        scene.invalidate()
+        settle_form(mut reopened, mut scene, mut shell)
+        form_key(mut reopened, mut scene, mut shell, .Escape)
+        assert reopened.local.folder.is_none() && reopened.browser.filters && scene.focused() == filter_toggle(true)
+        assert reopened.books[1].frame == paused && reopened.mini.is_some() && reopened.return_point.is_some()
+        reopened.open_folder(root, mut c)
+        reopened.update_client(.FolderChoice { add: true }, mut c)
+        assert reopened.mini.is_none() && reopened.stream.handle == 0 && reopened.return_point.is_none()
+        reopened.update_client(.Poll, mut c)
+        assert reopened.books.len() == 2 && reopened.books[0].title == "Orchard at Dusk"
+        let gone = "${base}gone.epub"
+        std.sys.Fs.write_atomic(gone, text)?
+        reopened.open_folder(root, mut c)
+        assert reopened.local.folder is .Some(f) && f.files.len() == 1 && f.files[0] == "gone.epub"
+        std.os.unlink(gone)?
+        reopened.update_client(.FolderChoice { add: true }, mut c)
+        reopened.update_client(.Poll, mut c)
+        assert reopened.books.len() == 2 && reopened.local.skipped == 1 && reopened.local.parent.is_empty()
+        for path in [first, second, "$base.hidden.epub", "$base.index.txt", "$nested/inside.epub", "${home}source", "${home}device-books.json"] {
+            std.os.unlink(path)?
+        }
+        std.os.rmdir(nested)?
+        std.os.rmdir(root)?
+    }
+}
+
+test "server and locked libraries never offer or queue device folders" {
+    provide { std.sys.Host, HTTPS } {
+        let s = curator()
+        let c = ui.Cmds.new<Msg>()
+        s.local.loaded = true
+        s.local.active = true
+        s.current = .None
+        assert !s.can_add_books()
+        s.open_folder("fixtures", mut c)
+        assert s.local.folder.is_none()
+        let locked = State { books: [], local: DeviceShelf { active: true, loaded: true, blocked: true } }
+        locked.open_folder("fixtures", mut c)
+        assert locked.local.folder.is_none() && !locked.can_add_books()
+    }
+}

@@ -48,7 +48,10 @@ fn toolbar(mut v: ui.View<Msg>, s: State, t: Palette) {
             }
             action(mut v, t, "Done", .Filters, true)
         } else {
-            if !s.online() && s.local.loaded && (s.mini.is_none() || !s.player.playing) && !s.local.blocked { action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 520.0) }
+            if s.can_add_books() {
+                action(mut v, t, "Add books", .AddBooks, false, .None, v.width() >= 620.0)
+                action(mut v, t, "Add folder", .AddFolder, false, .None, v.width() >= 620.0)
+            }
             if (s.net.can_upload() || !s.net.saved_draft.is_empty()) && s.transfer_ready() { action(mut v, t, s.net.upload_label(), .Upload, false, .None, v.width() >= 520.0) }
             if s.browser.section == .Home && !s.multiple_libraries() { return }
             action(mut v, t, "Filters", .Filters, false, .None, s.browser.section == .Home || v.width() >= 400.0)

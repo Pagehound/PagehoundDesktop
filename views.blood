@@ -47,6 +47,7 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .Reload | .RetryLibrary | .RefreshJobs | .RetryWave { .. } => .Some(.Refresh)
         .Upload => .Some(.Upload)
         .AddBooks => .Some(.Plus)
+        .AddFolder => .Some(.Folder)
         .OfflineBook { event: .Along } | .Original { event: .Timing { remove: false, .. } } => .Some(.Narration)
         .OfflineBook { event: .Read } => .Some(if label == "Listen" { .Headphones } else { .Book })
         .OfflineBook { event: .Library } | .Original { event: .Keep { remove: false, .. } } => .Some(.Download)
@@ -112,6 +113,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     let filter = msg is .Convert { event: .Pick } || msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
     let dims = button_size(v.width(), msg)
     if msg is .PreviewAction { dims.pad = 0.0 }
+    if !words && (msg is .AddBooks || msg is .AddFolder || msg is .Filters) { dims.pad = 8.0 }
     if msg is .CancelRevoke && v.width() < 400.0 { dims.pad = 7.0 }
     if !primary && (msg is .PickFiles || msg is .CancelTransfer || (v.width() < 400.0 && (msg is .ConfirmUpload || msg is .SignOut || msg is .AskSignOut))) { dims.pad = 0.0 }
     let bg = if primary { t.primary() }
@@ -284,6 +286,10 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let margin = page_margin(v.width())
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     quit_keys(mut v)
+    if s.local.folder is .Some(folder) {
+        folder_review(mut v, folder, t, width)
+        return
+    }
     if !s.net.originals.files.is_empty() {
         let back: FileEvent = if s.download.can_pause() { .Pause } else { .Back }
         v.key(.Escape, ui.Mods {}, .Original { event: back })
@@ -322,8 +328,9 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
             v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Reload)
         }
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { screen: .Appearance })
-        if !s.online() && s.local.loaded && !s.local.blocked && (s.mini.is_none() || !s.player.playing) {
+        if s.can_add_books() {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .AddBooks)
+            v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, .AddFolder)
         }
         if (s.net.can_upload() || !s.net.saved_draft.is_empty()) && s.transfer_ready() {
             v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Upload)

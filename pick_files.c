@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
 static int add_path(char *out, size_t cap, size_t *used, const char *path) {
     if (!path || !*path) return 0;
     size_t n = strlen(path) + 1;
@@ -13,10 +14,42 @@ static int add_path(char *out, size_t cap, size_t *used, const char *path) {
     return 1;
 }
 
+#endif
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
 #include <commdlg.h>
+#include <shobjidl.h>
+
+int32_t ph_pick_folder(char *out, size_t cap) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init)) return -1;
+    IFileOpenDialog *picker = NULL;
+    IShellItem *item = NULL;
+    PWSTR path = NULL;
+    int result = -1;
+    FILEOPENDIALOGOPTIONS options;
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IFileOpenDialog, (void **)&picker)) ||
+        FAILED(IFileOpenDialog_GetOptions(picker, &options)) ||
+        FAILED(IFileOpenDialog_SetOptions(picker, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT)) ||
+        FAILED(IFileOpenDialog_SetTitle(picker, L"Choose a folder"))) goto done;
+    HRESULT choice = IFileOpenDialog_Show(picker, GetActiveWindow());
+    if (choice == HRESULT_FROM_WIN32(ERROR_CANCELLED)) result = 0;
+    if (FAILED(choice) || FAILED(IFileOpenDialog_GetResult(picker, &item)) ||
+        FAILED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) goto done;
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, out, (int)cap, NULL, NULL);
+    if (n > 1) result = n;
+done:
+    CoTaskMemFree(path);
+    if (item) IShellItem_Release(item);
+    if (picker) IFileOpenDialog_Release(picker);
+    CoUninitialize();
+    return result;
+}
 
 int32_t ph_pick(char *out, size_t cap) {
     const DWORD len = 1024 * 512;
@@ -65,20 +98,24 @@ finish:
 #include <objc/message.h>
 #include <objc/runtime.h>
 #define SEND(type, obj, sel) ((type (*)(id,SEL))objc_msgSend)((id)(obj),sel_registerName(sel))
-int32_t ph_pick(char *out, size_t cap) {
+static int32_t choose_open(char *out, size_t cap, int folder) {
     id pool = SEND(id, objc_getClass("NSAutoreleasePool"), "new");
     id panel = SEND(id, objc_getClass("NSOpenPanel"), "openPanel");
     int result = -1;
     if (panel) {
-        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setAllowsMultipleSelection:"),YES);
-        id types = SEND(id, objc_getClass("NSMutableArray"), "array");
-        const char *extensions[] = {"epub", "mp3", "m4a", "m4b"};
-        for (size_t i = 0; i < sizeof extensions / sizeof extensions[0]; ++i) {
-            id ext = ((id (*)(id,SEL,const char *))objc_msgSend)(
-                (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),extensions[i]);
-            ((void (*)(id,SEL,id))objc_msgSend)(types,sel_registerName("addObject:"),ext);
+        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setAllowsMultipleSelection:"),!folder);
+        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setCanChooseDirectories:"),folder);
+        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setCanChooseFiles:"),!folder);
+        if (!folder) {
+            id types = SEND(id, objc_getClass("NSMutableArray"), "array");
+            const char *extensions[] = {"epub", "mp3", "m4a", "m4b"};
+            for (size_t i = 0; i < sizeof extensions / sizeof extensions[0]; ++i) {
+                id ext = ((id (*)(id,SEL,const char *))objc_msgSend)(
+                    (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),extensions[i]);
+                ((void (*)(id,SEL,id))objc_msgSend)(types,sel_registerName("addObject:"),ext);
+            }
+            ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setAllowedFileTypes:"),types);
         }
-        ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setAllowedFileTypes:"),types);
         result = 0;
         if (SEND(long, panel, "runModal") == 1) {
             id urls = SEND(id, panel, "URLs");
@@ -102,7 +139,7 @@ int32_t ph_pick(char *out, size_t cap) {
 #include <dlfcn.h>
 typedef struct Link { char *name; struct Link *next; } Link;
 #define GTK(ret, name, args) ret (*name) args = dlsym(gtk, #name); if (!name) return -1
-int32_t ph_pick(char *out, size_t cap) {
+static int32_t choose_open(char *out, size_t cap, int folder) {
     // Keep GTK loaded after initialization. It registers process-wide types.
     static void *gtk;
     if (!gtk) gtk = dlopen("libgtk-3.so.0", RTLD_LAZY | RTLD_LOCAL);
@@ -124,28 +161,31 @@ int32_t ph_pick(char *out, size_t cap) {
     GTK(void, g_slist_free_full, (Link *, void (*)(void *)));
     GTK(void, g_free, (void *));
     if (!gtk_init_check(NULL, NULL)) return -1;
-    void *picker = gtk_file_chooser_native_new("Choose a book or recording", NULL, 0, "Choose", "Cancel");
+    void *picker = gtk_file_chooser_native_new(folder ? "Choose a folder" : "Choose a book or recording",
+        NULL, folder ? 2 : 0, "Choose", "Cancel");
     if (!picker) return -1;
-    gtk_file_chooser_set_select_multiple(picker, 1);
-    void *filter = gtk_file_filter_new();
-    gtk_file_filter_set_name(filter, "Books and recordings");
-    // GPatternSpec has no bracket classes. Include each case permutation.
-    const char *types[] = {"*.epub", "*.mp3", "*.m4a", "*.m4b"};
-    for (size_t i = 0; i < sizeof types / sizeof types[0]; ++i) {
-        for (unsigned mask = 0; mask < (i == 0 ? 16u : 4u); ++mask) {
-            char pattern[7];
-            strcpy(pattern, types[i]);
-            unsigned bit = 1;
-            for (char *p = pattern + 2; *p; ++p) {
-                if (*p >= 'a' && *p <= 'z') {
-                    if (mask & bit) *p -= 'a' - 'A';
-                    bit <<= 1;
+    gtk_file_chooser_set_select_multiple(picker, !folder);
+    if (!folder) {
+        void *filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "Books and recordings");
+        // GPatternSpec has no bracket classes. Include each case permutation.
+        const char *types[] = {"*.epub", "*.mp3", "*.m4a", "*.m4b"};
+        for (size_t i = 0; i < sizeof types / sizeof types[0]; ++i) {
+            for (unsigned mask = 0; mask < (i == 0 ? 16u : 4u); ++mask) {
+                char pattern[7];
+                strcpy(pattern, types[i]);
+                unsigned bit = 1;
+                for (char *p = pattern + 2; *p; ++p) {
+                    if (*p >= 'a' && *p <= 'z') {
+                        if (mask & bit) *p -= 'a' - 'A';
+                        bit <<= 1;
+                    }
                 }
+                gtk_file_filter_add_pattern(filter, pattern);
             }
-            gtk_file_filter_add_pattern(filter, pattern);
         }
+        gtk_file_chooser_add_filter(picker, filter);
     }
-    gtk_file_chooser_add_filter(picker, filter);
     int result = 0;
     if (gtk_native_dialog_run(picker) == -3) {
         Link *names = gtk_file_chooser_get_filenames(picker);
@@ -164,6 +204,11 @@ int32_t ph_pick(char *out, size_t cap) {
     gdk_display_flush(gdk_display_get_default());
     return result;
 }
+#endif
+
+#ifndef _WIN32
+int32_t ph_pick(char *out, size_t cap) { return choose_open(out, cap, 0); }
+int32_t ph_pick_folder(char *out, size_t cap) { return choose_open(out, cap, 1); }
 #endif
 
 // The suggested name is one short, sanitized component. The export worker
@@ -246,4 +291,90 @@ int32_t ph_save_as(const char *name, size_t n, char *out, size_t cap) {
     memcpy(suggested, name, n);
     suggested[n] = 0;
     return choose_save(suggested, out, cap);
+}
+
+// Return regular file names only. Keep directory enumeration bounded even
+// for folders full of unrelated files. Blood selects the supported formats.
+#ifndef _WIN32
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+int32_t ph_folder_files(const char *folder, size_t n, char *out, size_t cap) {
+    if (!n || n > 131072 || memchr(folder, 0, n)) return -1;
+    size_t used = 0, seen = 0;
+    int error = 0;
+#ifdef _WIN32
+    WCHAR dir[32768];
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, folder, (int)n, dir, 32765);
+    if (!len) return -1;
+    dir[len] = 0;
+    DWORD root = GetFileAttributesW(dir);
+    if (root == INVALID_FILE_ATTRIBUTES || !(root & FILE_ATTRIBUTE_DIRECTORY)) return -1;
+    if (root & FILE_ATTRIBUTE_REPARSE_POINT) return -3;
+    if (dir[len-1] != L'\\' && dir[len-1] != L'/') dir[len++] = L'\\';
+    dir[len++] = L'*';
+    dir[len] = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(dir, &entry);
+    if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    do {
+        if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+        if (++seen > 10000) { error = -2; break; }
+        if (entry.cFileName[0] == L'.' || entry.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN |
+                FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                FILE_ATTRIBUTE_DEVICE)) continue;
+        if (used >= cap) { error = -2; break; }
+        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry.cFileName, -1,
+            out + used, (int)(cap - used), NULL, NULL);
+        if (!bytes) {
+            DWORD reason = GetLastError();
+            // Empty entries count skipped names that cannot be represented in UTF-8.
+            if (reason == ERROR_NO_UNICODE_TRANSLATION) { out[used++] = 0; continue; }
+            error = reason == ERROR_INSUFFICIENT_BUFFER ? -2 : -1;
+            break;
+        }
+        used += (size_t)bytes;
+    } while (FindNextFileW(search, &entry));
+    if (!error && GetLastError() != ERROR_NO_MORE_FILES) error = -1;
+    FindClose(search);
+#else
+    char *path = malloc(n+1);
+    if (!path) return -1;
+    memcpy(path, folder, n);
+    path[n] = 0;
+    while (n > 1 && path[n-1] == '/') path[--n] = 0;
+    struct stat root;
+    if (!lstat(path, &root) && S_ISLNK(root.st_mode)) { free(path); return -3; }
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    free(path);
+    if (fd < 0) return -1;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return -1; }
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) error = -1; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (++seen > 10000) { error = -2; break; }
+        if (name[0] == '.') continue;
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW)) {
+            if (errno == ENOENT) continue;
+            error = -1;
+            break;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+#ifdef __APPLE__
+        if (st.st_flags & UF_HIDDEN) continue;
+#endif
+        if (!add_path(out, cap, &used, name)) { error = -2; break; }
+    }
+    closedir(dir);
+#endif
+    return error ? error : (int32_t)used;
 }

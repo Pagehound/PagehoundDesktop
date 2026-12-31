@@ -43,6 +43,8 @@ struct DeviceShelf {
     removing: bool = false
     problem: str = ""
     saved: str = ""
+    folder: Option<FolderImport> = .None
+    parent: str = ""
     pending: Vec<str> = []
     skipped: u64 = 0
     checkpoint: u64 = 0
@@ -199,7 +201,7 @@ priv fn DeviceFile.epub_info(mut f: DeviceFile, mut cover: Vec<u8>) -> bool need
 }
 
 fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys.Fs, std.os.Libc } {
-    if s.online() || s.local.blocked || !s.local.loaded || s.books.len() >= 10000 || path.len() > 131072 { return false }
+    if s.online() || s.local.blocked || !s.local.loaded || path.len() > 131072 { return false }
     let mime = local_mime(path)
     if mime.is_empty() { return false }
     let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
@@ -213,6 +215,7 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
         replacing = .Some(j)
         break
     }
+    if replacing.is_none() && s.books.len() >= 10000 { return false }
     let cover: Vec<u8> = []
     if mime == "application/epub+zip" {
         if st.len > EPUB_MAX || !(f.epub_info(mut cover) ?? false) { return false }
@@ -299,7 +302,7 @@ fn Book.restore_device_rows(mut b: Book) {
 }
 
 priv fn State.pick_device(mut s: State) needs { HTTPS } {
-    if s.current.is_some() || s.settings != .Closed || s.local.blocked || !s.local.pending.is_empty() { return }
+    if !s.can_add_books() { return }
     let data = Vec.filled<u8>(4194304, 0)
     let n = HTTPS.pick(mut data)
     if n == 0 { return }
@@ -324,11 +327,15 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if msg is .LocalLibrary || (!s.online() && (!s.local.active || s.settings == .Account || s.from_login) && msg is .Settings { screen: .Closed }) { s.open_device(); return true }
     if s.online() || !s.local.loaded || s.net.loading() { return false }
     if msg is .AddBooks { s.pick_device(); return true }
+    if msg is .AddFolder { s.pick_folder(mut cmds); return true }
     if msg is .DismissNotice { s.local.problem = ""; return true }
     if msg is .Poll && (try s.local.pending.pop()) is .Ok(path) {
-        if !s.add_device_file(path) { s.local.skipped += 1 }
+        let ready = s.local.parent.is_empty() || ((try std.sys.Fs.lstat(s.local.parent)) is .Ok(dir) && dir.kind == .Dir)
+        if !ready || !s.add_device_file(path) { s.local.skipped += 1 }
+        if s.local.pending.is_empty() { s.local.parent = "" }
         if s.local.pending.is_empty() || s.local.pending.len() % 20 == 0 {
-            if s.local.skipped > 0 { s.local.problem = "Skipped ${s.local.skipped} duplicate or unreadable files." }
+            if s.local.skipped == 1 { s.local.problem = "Skipped one duplicate or unreadable file." }
+            else if s.local.skipped > 1 { s.local.problem = "Skipped ${s.local.skipped} duplicate or unreadable files." }
             s.browser = Browser { per_page: s.browser.per_page, rows: s.browser.rows }
             s.filter = .All
             s.save_device()

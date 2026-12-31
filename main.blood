@@ -92,6 +92,8 @@ enum Msg {
     ReturnAudio
     CloseAudio
     AddBooks
+    AddFolder
+    FolderChoice { add: bool }
     RemoveLocal
     ConfirmRemove
     SignOut
