@@ -12,14 +12,38 @@ fn login_origin(text: str) -> Option<str> {
     server_origin(std.text.ascii_lower_str(raw))
 }
 
+fn login_form() -> ui.Id { ui.key("window").child("page").child("connection").child("form") }
+
+// Vault completions and initial discovery can run outside the UI dispatcher.
+fn State.login_finished(s: State, was_loading: bool) -> bool {
+    was_loading && !s.online() && !s.net.loading() && s.settings == .Account
+}
+
+fn Connection.login_return(c: Connection) -> ui.Id {
+    let form = login_form()
+    if c.walk.paused { return login_target(.None) }
+    if c.delete_failed { return form.child("Retry removal") }
+    if c.saved { return form.child("recovery").child("Reconnect") }
+    if c.invalid != .None { return login_target(c.invalid) }
+    form.child("buttons").child("Sign in")
+}
+
+fn login_group(field: LoginField) -> ui.Id {
+    login_form().child(match field {
+        .Server => "server"
+        .User => "user"
+        .Password => "pass"
+        .None => "recovery"
+    })
+}
+
 fn login_target(field: LoginField) -> ui.Id {
-    let form = ui.key("window").child("page").child("connection").child("form")
-    match field {
-        .Server => form.child("server").child("origin")
-        .User => form.child("user").child("username")
-        .Password => form.child("pass").child("password")
-        .None => form.child("recovery").child("Retry library")
-    }
+    login_group(field).child(match field {
+        .Server => "origin"
+        .User => "username"
+        .Password => "password"
+        .None => "Retry library"
+    })
 }
 
 fn Connection.validate_login(mut c: Connection, through: LoginField) -> bool {

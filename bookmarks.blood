@@ -186,6 +186,7 @@ fn State.book_edit_event(mut s: State, msg: Msg) -> bool {
         let .Some(j) = s.books[i].edition_index(item) else { return true }
         let .Some(removed) = s.net.edits.undoable(s.books[i].editions[j]) else { return true }
         let .Some(op) = s.books[i].change("restoreBookmark", j) else { return true }
+        s.mark_focus = .Some(MarkReturn { book: s.books[i].id(), edition: item.clone(), id: removed.id.clone() })
         op.bookmark = move removed.id
         s.net.edits.queue(move op)
         return true

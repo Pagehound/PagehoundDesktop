@@ -174,12 +174,12 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             }
             .LoginNext { field } => {
                 if s.net.validate_login(field) {
-                    cmds.focus(login_target(if field == .Server { .User } else { .Password }))
-                } else { cmds.focus(login_target(s.net.invalid)) }
+                    s.form_target(login_target(if field == .Server { .User } else { .Password }), mut cmds)
+                } else { s.form_target(login_target(s.net.invalid), mut cmds) }
             }
             .SignIn => {
                 s.begin_login()
-                if s.net.invalid != .None { cmds.focus(login_target(s.net.invalid)) }
+                if s.net.invalid != .None { s.form_target(login_target(s.net.invalid), mut cmds) }
             }
             .Settings { screen: _ } => {
                 s.net.clear_password()
@@ -496,6 +496,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     }
     if msg is .ForgetLogin && s.net.saved && !s.online() && s.settings == .Account && s.kept.exists() {
         s.kept.forgetting = true
+        s.form_target(login_form().child("forget").child("buttons").child("Cancel"), mut cmds)
         return
     }
     if msg is .Storage { event } {
@@ -684,7 +685,14 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     let filters = s.browser.filters
     let hide_sizes = filters && msg is .PerPage { count: PAGE_SIZE } && s.net.results is .Some(r) && r.matches.len() <= 12
     let check_place = s.kept.open && (msg is .ReadAt || msg is .Passage)
+    let editing_mark = s.panel == .Marks && !(s.edit is .None)
+    let back: Option<MarkReturn> = if editing_mark && (msg is .Save || msg is .Cancel) { s.mark_return(msg is .Save) } else { .None }
     s.dispatch(move msg, mut cmds)
+    if s.panel != .Marks { s.mark_focus = .None }
+    else if !editing_mark && !(s.edit is .None) && s.current is .Some(i) {
+        let editor = s.reading_panel(i).child("edit")
+        s.form_target(if s.edit is .RemoveMark { editor.child("commands").child("Cancel") } else { editor.child("draft") }, mut cmds)
+    } else if editing_mark && s.edit is .None { s.mark_focus = move back }
     if check_place { s.save_kept(wall_ms()) }
     if hide_sizes { s.form_target(filter_toggle(true), mut cmds) }
     if filters != s.browser.filters && s.settings == .Closed && s.current.is_none() {
@@ -705,8 +713,8 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             s.form_target(ui.key("window").child("page").child("settings").child("appearance").child("account").child(row), mut cmds)
         }
     }
-    if loading_login && !s.online() && !s.net.loading() && s.settings == .Account {
-        if s.net.walk.paused || s.net.invalid != .None { cmds.focus(login_target(s.net.invalid)) }
+    if s.login_finished(loading_login) {
+        s.form_target(s.net.login_return(), mut cmds)
     }
     if s.settings != .Appearance && !s.net.transfer_logout() { s.net.confirm_logout = false }
     if s.panel != .Details { s.book_page = .Summary }

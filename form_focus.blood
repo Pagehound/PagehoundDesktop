@@ -15,10 +15,22 @@ fn picker_sheet() -> ui.Id { ui.key("window").child("look").child("center").chil
 fn State.form_root(s: State) -> ui.Id {
     if s.preview.is_some() { return picker_sheet() }
     if s.net.transfer.stage == .Recover { return ui.key("window").child("page").child("transfer") }
-    if s.net.transfer.stage != .Closed || !(s.edit is .None) { return ui.Id.none() }
+    if s.net.transfer.stage != .Closed { return ui.Id.none() }
+    if s.settings == .Account && s.current.is_none() {
+        if s.kept.forgetting && s.net.saved && !s.net.loading() && !s.net.walk.paused && !s.net.delete_failed {
+            return login_form().child("forget")
+        }
+        return ui.key("window").child("page")
+    }
+    if !(s.edit is .None) {
+        if s.panel == .Marks && s.current is .Some(i) && i < s.books.len() {
+            return s.reading_panel(i).child("edit")
+        }
+        return ui.Id.none()
+    }
     if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
-    if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.current.is_none())) ||
+    if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.panel == .Marks || s.current.is_none())) ||
         (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {
         return ui.key("window").child("page")
     }
@@ -147,7 +159,15 @@ priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
     false
 }
 
+// Keep the prompt and any validation together with its control when they
+// fit. The control itself takes priority in very short windows.
+priv fn context_row(scene: ui.Scene<Msg>, scroll: ui.Id, group: ui.Id, control: ui.Id) -> ui.Id {
+    if scene.rect_of(scroll) is .Some(view) && scene.rect_of(group) is .Some(row) && row.h <= view.h { return group }
+    control
+}
+
 fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
+    if s.mark_focus.is_some() { s.restore_mark_focus(scene) }
     if scene.rect_of(ui.key("window")) is .Some(window) &&
         (window.w != s.form_size.w || window.h != s.form_size.h) {
         let previous = s.form_size.w
@@ -157,11 +177,15 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             scene.rect_of(search_field(window.w)).is_none() && (scene.focused().is_none() || scene.focused() == s.form_cursor) {
             s.form.target = filter_toggle(true)
         }
-        if s.form.steps == 0 && s.form.target.is_none() {
+        if s.mark_focus.is_none() && s.form.steps == 0 && s.form.target.is_none() {
             // Reparenting a control across a breakpoint can clear native
             // focus even when its ID survives. Never chase a mouse click.
             if scene.focus_visible() { s.form.target = scene.focused() }
             else if scene.focused().is_none() && s.form_keyboard { s.form.target = s.form_cursor }
+        }
+        if s.panel == .Marks && s.online() && s.edit is .None && s.current is .Some(i) &&
+            i < s.books.len() && !s.form.target.is_none() && scene.rect_of(s.form.target).is_none() {
+            s.form.target = s.resized_mark_button(i, s.form.target)
         }
     }
     if s.form.steps == 0 && s.form.target.is_none() {
@@ -189,6 +213,23 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         target = order[((start + request.steps % n + n) % n).to_u64()]
     }
     let reveal = target
+    if s.settings == .Account {
+        let form = login_form()
+        if root == form.child("forget") { reveal = context_row(scene, form, root, target) }
+        for field in [LoginField.Server, .User, .Password] {
+            if target != login_target(field) { continue }
+            let group = login_group(field)
+            // A validation key may arrive before the new message is laid out.
+            if s.net.invalid == field && request.attempts == 0 && scene.rect_of(group.child("error")).is_none() {
+                s.form = FormFocus { target, attempts: 1 }
+                return ui.Id.none()
+            }
+            reveal = context_row(scene, form, group, target)
+            break
+        }
+    } else if s.panel == .Marks && !(s.edit is .None) && s.current is .Some(i) {
+        reveal = context_row(scene, s.reading_panel(i), root, target)
+    }
     let options = picker_sheet().child("options")
     // A canceled preview can leave the choices scrolled far from the saved
     // theme. When focus returns to the pinned switch, show the selected row.
@@ -209,11 +250,12 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
 }
 
 fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
-    if s.form_root().is_none() { s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
+    if s.form_root().is_none() { s.mark_focus = .None; s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
     let .Some(ix) = app.find_slot(1) else { return }
     let .Some(slot) = app.take_slot(ix) else { return }
     let id = s.form_move(mut slot.session.scene)
-    let pending = !s.form.target.is_none() || s.form.steps != 0
+    let pending = !s.form.target.is_none() || s.form.steps != 0 ||
+        (s.mark_focus.is_some() && (!s.online() || s.net.edits.free()))
     let before = slot.session.scene.focused()
     if pending { slot.session.invalidate() }
     app.restore_slot(ix, move slot)

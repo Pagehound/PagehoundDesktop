@@ -49,8 +49,20 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
     if s.current.is_some() || !s.net.saved || s.net.loading() || s.online() { return }
     let root = ui.key("window").child("page").child("downloads")
     if !s.kept.open {
-        if event is .Cancel { s.kept.forgetting = false; return }
-        if event is .Forget && s.kept.forgetting { s.kept.purge = true; s.disconnect(""); return }
+        if event is .Cancel {
+            if s.kept.forgetting {
+                s.kept.forgetting = false
+                s.form_target(login_form().child("recovery").child("Forget sign-in"), mut cmds)
+            }
+            return
+        }
+        if event is .Forget && s.kept.forgetting {
+            s.kept.forgetting = false
+            s.kept.purge = true
+            s.disconnect("")
+            s.form_target(login_target(.Server), mut cmds)
+            return
+        }
         if !s.kept.available || !(event is .Library) || s.settings != .Account || !s.local.pending.is_empty() || s.preview.is_some() { return }
         s.kept.stored = .Some(Offline { marker: s.options.marker, clock: s.clock, books: std.mem.take(mut s.books),
             lists: std.mem.take(mut s.lists), appearance: s.appearance.clone() })

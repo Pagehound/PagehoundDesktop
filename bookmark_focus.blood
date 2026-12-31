@@ -1,0 +1,114 @@
+namespace pagehound_desktop
+
+// A save can reorder server bookmarks before their buttons reappear.
+// A local edit is synchronous and a local mark has no server identity.
+struct MarkReturn {
+    book: str
+    edition: str = ""
+    id: str = ""
+    row: u64 = 0
+    remove: bool = false
+    deleted: bool = false
+    adding: bool = false
+}
+
+fn State.mark_return(s: State, save: bool) -> Option<MarkReturn> {
+    let .Some(i) = s.current else { return .None }
+    if s.panel != .Marks || i >= s.books.len() { return .None }
+    let b = s.books[i]
+    let target = MarkReturn { book: b.id() }
+    match s.edit {
+        .AddMark => target.adding = true
+        .Note { index } | .RemoveMark { index } => {
+            target.row = index
+            target.remove = s.edit is .RemoveMark
+            target.deleted = save && target.remove
+            if s.online() {
+                let .Some((ed, m)) = b.mark_index(index) else { return .None }
+                target.edition = b.editions[ed].id.clone()
+                target.id = b.editions[ed].bookmarks[m].id.clone()
+            }
+        }
+        _ => return .None
+    }
+    .Some(move target)
+}
+
+// The wide layout puts the same buttons beside the location instead of
+// below the note. Only translate an ID that vanished during a resize.
+fn State.resized_mark_button(s: State, i: u64, target: ui.Id) -> ui.Id {
+    let root = s.reading_panel(i)
+    let row: u64 = 0
+    for ed in s.books[i].editions {
+        for _ in 0..ed.bookmarks.len() {
+            for label in ["Edit note", "Delete"] {
+                let narrow = root.index(row).child("tools").child(label)
+                let wide = root.index(row).child("mark").child("tools").child(label)
+                if target == narrow { return wide }
+                if target == wide { return narrow }
+            }
+            row += 1
+        }
+    }
+    target
+}
+
+priv fn MarkReturn.control(t: MarkReturn, s: State, i: u64, scene: ui.Scene<Msg>) -> ui.Id {
+    let root = s.reading_panel(i)
+    let b = s.books[i]
+    if !s.online() {
+        if t.adding || b.marks.is_empty() {
+            if b.blocked_section.is_some() { return root.child("tabs").child("Bookmarks") }
+            return root.child("Add bookmark")
+        }
+        let j = std.num.min(t.row, b.marks.len() - 1)
+        return root.index(j).child("change").child(if t.remove && !t.deleted { "Delete" } else { "Edit" })
+    }
+    if t.adding { return root.child("commands").child("Add bookmark") }
+    let row: u64 = 0
+    for ed in b.editions {
+        if ed.id == t.edition {
+            if t.deleted && s.net.notes() && s.net.edits.undoable(ed) is .Some(r) && r.id == t.id {
+                return root.child("undo-${ed.id}").child("undo-${ed.id}")
+            }
+            for mark in ed.bookmarks {
+                if mark.id == t.id && !t.deleted {
+                    let key = if t.remove { "Delete" } else { "Edit note" }
+                    let narrow = root.index(row).child("tools").child(key)
+                    if scene.slab.v.decl.find(narrow).is_some() { return narrow }
+                    return root.index(row).child("mark").child("tools").child(key)
+                }
+                row += 1
+            }
+        } else { row += ed.bookmarks.len() }
+    }
+    // A deleted row is never a reason to focus another Delete button.
+    if s.net.from_book { return root.child("commands").child("Back to book") }
+    ui.key("window").child("page").child("masthead").child("Back")
+}
+
+fn State.restore_mark_focus(mut s: State, scene: ui.Scene<Msg>) {
+    let .Some(target) = std.mem.replace(mut s.mark_focus, .None) else { return }
+    let .Some(i) = s.current else { return }
+    if i >= s.books.len() || s.panel != .Marks || !(s.edit is .None) || s.preview.is_some() ||
+        s.settings != .Closed || s.books[i].id() != target.book || s.form.steps != 0 ||
+        !s.form.target.is_none() || !s.net.edits.problem.is_empty() { return }
+    // The native runner may still be presenting the editor, or the saving
+    // state, on this turn. Neither tells us which layout the buttons use.
+    let root = s.reading_panel(i)
+    if scene.rect_of(root.child("edit")).is_some() {
+        s.mark_focus = .Some(move target)
+        return
+    }
+    if s.online() && (!s.net.edits.free() || scene.rect_of(root.child("saving")).is_some()) {
+        // An Undo press can outlive the old button by one frame. Any
+        // different focused control means the user has already moved on.
+        let undo = "undo-${target.edition}"
+        if scene.focused().is_none() || scene.focused() == root.child(undo).child(undo) {
+            s.mark_focus = .Some(move target)
+        }
+        return
+    }
+    if !scene.focused().is_none() { return }
+    s.form.target = target.control(s, i, scene)
+}

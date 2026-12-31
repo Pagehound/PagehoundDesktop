@@ -55,10 +55,13 @@ priv fn sign_in(mut v: ui.View<Msg>, c: Connection, t: Palette, width: f32, down
             if c.saved {
                 account_text(mut v, t, "server", c.origin)
                 if forgetting {
-                    account_text(mut v, t, "warning", "This removes downloaded books and their offline places from this computer.")
-                    v.row("forget", ui.Box { justify: .SpaceBetween }) { mut v =>
-                        action(mut v, t, "Cancel", .OfflineBook { event: .Cancel })
-                        action(mut v, t, "Forget sign-in", .OfflineBook { event: .Forget })
+                    v.col("forget", ui.Box { gap: 18.0 }) { mut v =>
+                        form_tabs(mut v)
+                        account_text(mut v, t, "warning", "This removes downloaded books and their offline places from this computer.")
+                        v.row("buttons", ui.Box { justify: .SpaceBetween }) { mut v =>
+                            action(mut v, t, "Cancel", .OfflineBook { event: .Cancel })
+                            action(mut v, t, "Forget sign-in", .OfflineBook { event: .Forget })
+                        }
                     }
                     return
                 }

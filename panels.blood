@@ -10,6 +10,7 @@ fn editor(mut v: ui.View<Msg>, s: State, t: Palette) {
         _ => "Collection name"
     }
     v.col("edit", ui.Box { gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        if s.form_root() == v.scope_id() { form_tabs(mut v) }
         v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_MEDIUM)))
         if s.edit is .RemoveMark {
             v.text_box("name", s.draft, .Fill, .Hug, v.style(type_style(t.ink, 18.0)))

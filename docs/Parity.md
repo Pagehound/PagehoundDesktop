@@ -186,6 +186,8 @@ Large local books use the same reader. Import reads the package and optional jac
 
 The [disposable HTTPS check](../tools/test-server) opens a 25 MiB book with a damaged middle chapter and a linked stylesheet. The [instrumented server](../tools/range-fixture) replaced that chapter with 9 MiB of valid markup. The reader fetched 1,084,498 of 35,687,506 bytes in five requests and skipped the interior of the oversized chapter. [Range tests](../epub_range_tests.blood) compare the server, local library and offline copy. On Linux the recovery controls fit a 360 px window. After a restart, **Read** returned to the second paragraph of the third section.
 
+[Sign-in and bookmark tests](../short_window_tests.blood) check short windows. Enter advances through the sign-in fields and brings errors into view. Tab stays inside the bookmark editor while it is open. Escape cancels the edit. When a server save reorders bookmarks, focus follows the same note. Deletion prompts start on Cancel.
+
 [Keyboard navigation](../keyboard_tests.blood) scrolls to the focused filter, chapter, passage or text setting. Arrow keys move between choices. Enter or Space applies the focused filter, reading mode or playback speed. Ctrl+F or ⌘F opens Find in an EPUB, including when the controls are hidden. Pressing it again keeps the query and results page. Read Along keeps playing while Find is open. Selecting a passage takes you to that text.
 
 On Linux, a disposable HTTPS library at 430×550 opened a whole-book result at the fourth paragraph. Alt+Left returned to Home with that location. Device tests quit and reopen the stored book. Server tests check that the last paragraph or playback time enters the save queue. An interrupted connection can still leave a save pending.
