@@ -247,8 +247,14 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
                 let tabs = 8.0 + action_width(mut v, "Bookmarks", .Show { panel: .Marks }) +
                     (if b.supports(.Read) { action_width(mut v, "Reading", .Show { panel: .Reading }) } else { 0.0 })
                 v.row("tabs", segments(mut v, t)) { mut v =>
+                    let ids: Vec<ui.Id> = [v.scope_id().child("Bookmarks")]
+                    if b.supports(.Read) { ids.push(v.scope_id().child("Reading")) }
                     choice(mut v, t, "Bookmarks", .Show { panel: .Marks }, s.panel == .Marks, width >= tabs)
-                    if b.supports(.Read) { choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading, width >= tabs) }
+                    focus_keys(mut v, ids, 0)
+                    if b.supports(.Read) {
+                        choice(mut v, t, "Reading", .Show { panel: .Reading }, s.panel == .Reading, width >= tabs)
+                        focus_keys(mut v, ids, 1)
+                    }
                 }
                 panel_title(mut v, b, t, 32.0)
                 if s.panel == .Marks { marks(mut v, b, t, width) }

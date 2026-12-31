@@ -120,10 +120,15 @@ fn book_options(mut v: ui.View<Msg>, s: State, t: Palette) {
                 form_tabs(mut v)
                 quit_keys(mut v)
                 v.key(.Escape, ui.Mods {}, .BookView { target: .Summary })
-                for (label, icon, msg) in options {
+                let menu = v.scope_id()
+                let ids: Vec<ui.Id> = []
+                for (label, _, _) in options { ids.push(menu.child(label)) }
+                for i in 0..options.len() {
+                    let (label, icon, msg) = options[i]
                     v.row(label, ui.Box { h: .Fixed { pt: 44.0 }, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0),
                         align: .Center, style: detail_target(mut v, t) }) { mut v =>
                         activate(mut v, msg, label)
+                        focus_keys(mut v, ids, i)
                         glyph(mut v, "icon", icon, 22.0, t.accent)
                         v.decorative()
                         v.text("label", label, v.style(type_style(t.ink, 15.0, ui.FACE_MEDIUM)))

@@ -34,7 +34,11 @@ fn State.form_root(s: State) -> ui.Id {
         }
         return ui.Id.none()
     }
-    if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
+    if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.net.curation.page != .Closed { return ui.key("window").child("page") }
+    if s.settings == .Closed && s.panel == .Actions {
+        if s.action_prompt() && s.current is .Some(i) { return s.reading_panel(i).child("confirm") }
+        return ui.key("window").child("page")
+    }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
     if s.panel == .Details && s.local.removing && s.current is .Some(i) && i < s.books.len() {
         return s.removal_controls(i).child("remove")
@@ -355,7 +359,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         reveal = context_row(scene, scroll, s.removal_controls(i), target)
     } else if s.editing_list() {
         reveal = context_row(scene, s.collection_root(), root, target)
-    } else if ((s.panel == .Marks && !(s.edit is .None)) || s.analysis_prompt()) && s.current is .Some(i) {
+    } else if ((s.panel == .Marks && !(s.edit is .None)) || s.analysis_prompt() || s.action_prompt()) && s.current is .Some(i) {
         reveal = context_row(scene, s.reading_panel(i), root, target)
     }
     if s.panel == .None && s.mode == .Listen && s.preview.is_none() && s.player.speed_menu is .Some(player) &&

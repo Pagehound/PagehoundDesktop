@@ -465,3 +465,239 @@ test "book page scrolling ignores overlays, preserves rating arrows, waveform se
         scene.close()
     }
 }
+
+test "More options menu and per-book switching radios support arrow navigation before activation" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for width in [320.0f32, 860.0] {
+            let s = along_sample()
+            offline_input(mut s)
+            s.window_width = width
+            s.inspect_book(0, ui.Id.none())
+            let scene = ui.Scene.new<Msg>(width, 480.0)
+            let shell = ui.FakeShell {}
+            let page = ui.key("window").child("page")
+            let info = page.child("information-${s.books[0].id()}")
+            let trigger = s.detail_controls_id(0).child("modes").child("more")
+            s.form.target = trigger
+            settle_form(mut s, mut scene, mut shell)
+            assert s.measure_more(scene, 0)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.book_page == .Options && scene.focused() == options_menu().child("Book details")
+            // Arrows browse More options and wrap without opening any item.
+            form_key(mut s, mut scene, mut shell, .Up)
+            assert s.book_page == .Options && scene.focused() == options_menu().child("Manage editions")
+            form_key(mut s, mut scene, mut shell, .Down)
+            assert s.book_page == .Options && scene.focused() == options_menu().child("Book details")
+            form_key(mut s, mut scene, mut shell, .Down)
+            assert s.book_page == .Options && scene.focused() == options_menu().child("Add to collection")
+            form_key(mut s, mut scene, mut shell, .Up)
+            assert scene.focused() == options_menu().child("Book details")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.book_page == .Information
+
+            // Per-book switching radios move focus on arrows without sending a server edit.
+            let policy = info.child("body").child("follow").child("policy")
+            let ask = policy.child(follow_label("ask"))
+            let together = policy.child(follow_label("together"))
+            let apart = policy.child(follow_label("apart"))
+            s.form.target = ask
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, info, ask)
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, info, together)
+            assert s.net.edits.pending.is_none()
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, info, apart)
+            assert s.net.edits.pending.is_none()
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, info, ask)
+            form_key(mut s, mut scene, mut shell, .Left)
+            expect_in_view(scene, info, apart)
+            assert s.net.edits.pending.is_none()
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert s.net.edits.pending is .Some(op) && op.kind == "follow" && op.mode == "apart"
+            scene.close()
+        }
+    }
+}
+
+test "Manage editions radios browse safely and progress confirmation traps focus on Cancel" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        for width in [320.0f32, 860.0] {
+            let s = along_sample()
+            offline_input(mut s)
+            if s.net.account.clone() is .Some(a) {
+                let user = a
+                user.progressActionsV1 = true
+                s.net.account = .Some(move user)
+            }
+            s.books[0].editions[0].progressActionsV1 = true
+            s.books[0].editions[1].progressActionsV1 = true
+            s.books[0].editions[0].place = .Some(Place { spine: .Some(0), paragraph: 3, revision: 2 })
+            s.books[0].editions[1].place = .Some(Place { seconds: 12.0, revision: 3 })
+            s.window_width = width
+            s.inspect_book(0, ui.Id.none())
+            s.panel = .Actions
+            s.net.decisions = Decisions { edition: .Ebooks }
+            let scene = ui.Scene.new<Msg>(width, 360.0)
+            let shell = ui.FakeShell {}
+            let root = s.reading_panel(0)
+            let editions = root.child("editions")
+
+            // Edition switcher radios move focus on arrows without switching edition until activated.
+            s.form.target = editions.child("Ebook")
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, editions.child("Ebook"))
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, root, editions.child("Audiobook"))
+            assert s.net.decisions.edition == .Ebooks
+            form_key(mut s, mut scene, mut shell, .Right)
+            expect_in_view(scene, root, editions.child("Both"))
+            assert s.net.decisions.edition == .Ebooks
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.decisions.edition == .Both
+
+            // Reset progress opens confirmation on Cancel, traps Tab across resizes,
+            // and restores Reset progress on Escape without submitting.
+            let reset_both = root.child("both").child("Reset progress")
+            s.form.target = reset_both
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, reset_both)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt() && s.net.progress.pending.is_none()
+            let confirm = root.child("confirm")
+            let buttons = confirm.child("buttons")
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, buttons.child("Reset progress"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            let other: f32 = if width < 500.0 { 860.0 } else { 320.0 }
+            scene.input_with(mut s, .Resize { width: other, height: 360.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert !s.action_prompt() && s.net.progress.pending.is_none()
+            expect_in_view(scene, root, reset_both)
+
+            // Single-edition reset confirmation returns focus to the edition's Reset progress button.
+            s.form.target = editions.child("Ebook")
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.decisions.edition == .Ebooks
+            let reset_one = root.child("actions").child("Reset progress")
+            s.form.target = reset_one
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt()
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert !s.action_prompt()
+            expect_in_view(scene, root, reset_one)
+
+            // Held listening time confirmation returns focus to the shared Keep button label.
+            s.books[0].editions[1].held = [Held { id: "h1", revision: 1, seconds: 5.0, updated: 0 }]
+            let keep_btn = root.child("held").child(held_keep_label(s.books[0].editions[1]))
+            s.form.target = keep_btn
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt()
+            expect_in_view(scene, root, buttons.child("Cancel"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert !s.action_prompt()
+            expect_in_view(scene, root, keep_btn)
+            s.books[0].editions[1].held.clear()
+
+            // Stale ConfirmAction closes the outdated prompt without submitting,
+            // explains why in the live region, and focuses Back.
+            s.form.target = reset_one
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, buttons.child("Reset progress"))
+            s.books[0].editions[0].place = .Some(Place { spine: .Some(0), paragraph: 9, revision: 9 })
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert !s.action_prompt() && s.net.progress.pending.is_none() &&
+                !s.net.decisions.message.is_empty() && scene.focused() == analysis_back()
+
+            // Immediate PreviewAction (Mark finished under progressActionsV1) submits
+            // directly and moves focus to Back while saving.
+            let finish_one = root.child("actions").child("Mark finished")
+            s.form.target = finish_one
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert !s.action_prompt() && s.net.action_pending() && scene.focused() == analysis_back()
+            s.net.progress.pending = .None
+            s.net.decisions = Decisions { edition: .Ebooks }
+
+            // Valid ConfirmAction submits and moves focus to Back while saving.
+            s.form.target = reset_one
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt()
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert !s.action_prompt() && s.net.action_pending() && scene.focused() == analysis_back()
+            s.net.progress.pending = .None
+            s.net.decisions = Decisions { edition: .Both }
+
+            // If server state removes the action while confirmation is open, Cancel falls back to Back.
+            s.form.target = reset_both
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.action_prompt()
+            s.books[0].editions[0].place = .None
+            s.books[0].editions[1].place = .None
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert !s.action_prompt() && scene.focused() == analysis_back()
+            scene.close()
+        }
+    }
+}
+
+test "offline book panel tabs keep focus after switching so arrows move back" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        // Sample book with empty positions keeps the Bookmarks/Reading tabs across both panels.
+        let sample = samples()?
+        sample.window_width = 480.0
+        sample.inspect_book(0, ui.Id.none())
+        sample.panel = .Marks
+        let scene = ui.Scene.new<Msg>(480.0, 420.0)
+        let shell = ui.FakeShell {}
+        let marks_tabs = sample.reading_panel(0).child("tabs")
+        sample.form.target = marks_tabs.child("Bookmarks")
+        settle_form(mut sample, mut scene, mut shell)
+        expect_in_view(scene, sample.reading_panel(0), marks_tabs.child("Bookmarks"))
+        form_key(mut sample, mut scene, mut shell, .Right)
+        expect_in_view(scene, sample.reading_panel(0), marks_tabs.child("Reading"))
+        assert sample.panel == .Marks
+        form_key(mut sample, mut scene, mut shell, .Space)
+        assert sample.panel == .Reading
+        let reading_tabs = sample.reading_panel(0).child("tabs")
+        expect_in_view(scene, sample.reading_panel(0), reading_tabs.child("Reading"))
+        form_key(mut sample, mut scene, mut shell, .Left)
+        expect_in_view(scene, sample.reading_panel(0), reading_tabs.child("Bookmarks"))
+        form_key(mut sample, mut scene, mut shell, .Enter)
+        assert sample.panel == .Marks
+        expect_in_view(scene, sample.reading_panel(0), marks_tabs.child("Bookmarks"))
+        scene.close()
+
+        // Loaded device EPUB switches from Bookmarks to Reading tools with focus on the active tool tab.
+        let s = State { books: [], local: DeviceShelf { active: true, loaded: true }, window_width: 480.0 }
+        assert s.add_device_file("fixtures/mail.epub")
+        s.prepare_device(0)
+        s.inspect_book(0, ui.Id.none())
+        s.panel = .Marks
+        let epub_scene = ui.Scene.new<Msg>(480.0, 420.0)
+        let epub_tabs = s.reading_panel(0).child("tabs")
+        s.form.target = epub_tabs.child("Bookmarks")
+        settle_form(mut s, mut epub_scene, mut shell)
+        form_key(mut s, mut epub_scene, mut shell, .Down)
+        expect_in_view(epub_scene, s.reading_panel(0), epub_tabs.child("Reading"))
+        form_key(mut s, mut epub_scene, mut shell, .Space)
+        assert s.panel == .Reading
+        expect_in_view(epub_scene, s.reading_panel(0), s.reading_panel(0).child("tools").child("Contents"))
+        epub_scene.close()
+    }
+}

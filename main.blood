@@ -492,6 +492,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     cmds.after(std.time.millis(2200), .ClearNotice { token: s.player.notice })
                 }
                 .Show { panel } => {
+                    let from = s.panel
                     if panel == .Reading {
                         s.reader_tab(.Contents, i)
                         s.whole_book = s.books[i].deferred.is_empty() && s.books[i].blocked_section.is_some()
@@ -501,6 +502,16 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                     s.panel = panel
                     s.find_passages("")
                     s.cancel_edit()
+                    if !s.online() && panel != from && (from == .Marks || from == .Reading) && (panel == .Marks || panel == .Reading) {
+                        if panel == .Marks {
+                            s.form_target(s.reading_panel(i).child("tabs").child("Bookmarks"), mut cmds)
+                        } else if s.books[i].positions.is_empty() && s.books[i].deferred.is_empty() {
+                            s.form_target(s.reading_panel(i).child("tabs").child("Reading"), mut cmds)
+                        } else {
+                            let tab = match s.reading_tab { .Contents => "Contents", .Find => "Find", .Text => "Text" }
+                            s.form_target(s.reading_panel(i).child("tools").child(tab), mut cmds)
+                        }
+                    }
                 }
                 .Rate { stars } => { if stars <= 5 { s.books[i].rating = stars; s.books[i].dismiss_rating() } }
                 .Membership { id } => s.toggle_member(id)

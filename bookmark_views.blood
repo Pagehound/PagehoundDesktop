@@ -29,10 +29,17 @@ fn follow_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f3
         heading(mut v, t, "When switching formats")
         let current = b.editions[0].follow
         if s.can_follow() {
+            let modes = ["ask", "together", "apart"]
             let bar = if width >= 424.0 { v.open_row("policy", segments(mut v, t)) }
                 else { v.open_col("policy", segments(mut v, t)) }
-            for mode in ["ask", "together", "apart"] {
+            v.describe_label("When switching formats")
+            let list = v.scope_id()
+            let ids: Vec<ui.Id> = []
+            for mode in modes { ids.push(list.child(follow_label(mode))) }
+            for i in 0..modes.len() {
+                let mode = modes[i]
                 choice(mut v, t, follow_label(mode), .Follow { mode: mode.clone() }, mode == current)
+                focus_keys(mut v, ids, i)
             }
             v.end(move bar)
         } else { account_text(mut v, t, "current", follow_label(current)) }

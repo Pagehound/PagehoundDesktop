@@ -235,6 +235,53 @@ fn State.edition_choice(s: State, b: Book, can_both: bool) -> Filter {
     if b.resume != .Read || s.net.account is .Some(user) && !user.download { .Audio } else { .Ebooks }
 }
 
+fn held_keep_label(ed: Edition) -> str {
+    "Keep ${timestamp(to_frame(ed.saved().seconds))} in Pagehound"
+}
+
+fn held_accept_label(candidate: Held) -> str {
+    "Use ${timestamp(to_frame(candidate.seconds))} from the app"
+}
+
+fn State.action_prompt(s: State) -> bool {
+    s.panel == .Actions && s.net.decisions.draft is .Some(p) && p.intent is .Some(_) &&
+        s.mini.is_none() && !s.net.decisions.failed && s.net.decisions.checking.is_empty() &&
+        s.net.progress.pending.is_none() && s.current is .Some(i) && i < s.books.len() &&
+        s.books[i].edition_index(p.request.item).is_some()
+}
+
+fn State.action_return(s: State, i: u64, p: Pending) -> ui.Id {
+    if i >= s.books.len() { return analysis_back() }
+    let .Some(intent) = p.intent else { return analysis_back() }
+    if s.action_draft(i, p.request.item, intent.verb).is_none() { return analysis_back() }
+    let root = s.reading_panel(i)
+    let b = s.books[i]
+    match intent.verb {
+        "undo" => root.child("Undo")
+        "restore" => root.child("Return to previous place")
+        "finishBoth" => root.child("both").child("Mark finished")
+        "unfinishedBoth" => root.child("both").child("Mark unfinished")
+        "resetBoth" => root.child("both").child("Reset progress")
+        "finish" => root.child("actions").child("Mark finished")
+        "unfinished" => root.child("actions").child("Mark unfinished")
+        "reset" => root.child("actions").child("Reset progress")
+        "keep" => {
+            if b.edition_index(p.request.item) is .Some(j) && !b.editions[j].held.is_empty() {
+                return root.child("held").child(held_keep_label(b.editions[j]))
+            }
+            analysis_back()
+        }
+        "accept" => {
+            if b.edition_index(p.request.item) is .Some(j) && !b.editions[j].held.is_empty() &&
+                s.action_draft(i, p.request.item, "keep").is_some() {
+                return root.child("held").child(held_accept_label(b.editions[j].held[0]))
+            }
+            analysis_back()
+        }
+        _ => analysis_back()
+    }
+}
+
 fn State.decision_event(mut s: State, msg: Msg) -> bool {
     let .Some(i) = s.current else { return false }
     if msg is .MoreOptions {
@@ -269,7 +316,13 @@ fn State.decision_event(mut s: State, msg: Msg) -> bool {
     }
     if msg is .CancelAction { s.net.decisions.draft = .None; return true }
     if !(msg is .PreviewAction || msg is .ConfirmAction) { return false }
-    if !s.can_follow() || !s.net.decisions.checking.is_empty() || s.net.decisions.failed { return true }
+    if !s.can_follow() || !s.net.decisions.checking.is_empty() || s.net.decisions.failed {
+        if msg is .ConfirmAction && s.net.decisions.draft.is_some() {
+            s.net.decisions.draft = .None
+            if s.net.decisions.message.is_empty() { s.net.decisions.message = "Your place changed. Check it before choosing again." }
+        }
+        return true
+    }
     if msg is .PreviewAction { item, verb } {
         if s.net.decisions.draft.is_some() { return true }
         let .Some(p) = s.action_draft(i, item, verb) else { return true }
@@ -285,8 +338,16 @@ fn State.decision_event(mut s: State, msg: Msg) -> bool {
         if !immediate { return true }
     }
     if s.net.decisions.draft is .Some(draft) && draft.intent is .Some(intent) {
-        let .Some(current) = s.action_draft(i, draft.request.item, intent.verb) else { return true }
-        if std.json.encode(current) != std.json.encode(draft) { return true }
+        let .Some(current) = s.action_draft(i, draft.request.item, intent.verb) else {
+            s.net.decisions.draft = .None
+            s.net.decisions.message = "Your place changed. Check it before choosing again."
+            return true
+        }
+        if std.json.encode(current) != std.json.encode(draft) {
+            s.net.decisions.draft = .None
+            s.net.decisions.message = "Your place changed. Check it before choosing again."
+            return true
+        }
         s.net.decisions = Decisions { submitted: true, edition: s.net.decisions.edition }
         s.net.progress.pending = .Some(move current)
         s.net.progress.dirty = true
