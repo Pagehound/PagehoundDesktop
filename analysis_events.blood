@@ -67,6 +67,7 @@ fn State.work_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             if s.net.work.pending is .Some(p) { s.net.work.inspect(p.op.item) }
             s.net.work.pending = .None
         } else if s.net.work.pending.is_none() { return true }
+        s.wait_for_analysis(mut cmds)
         s.net.work.problem = ""
         s.net.work.dirty = true
         return true
@@ -119,12 +120,14 @@ fn State.work_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             let selected = s.net.work.selected.clone()
             let origin = if s.net.work.replaced { "" } else { s.net.work.origin.clone() }
             s.open_analysis(i)
+            s.wait_for_analysis(mut cmds)
             s.net.work.origin = move origin
             s.net.work.selected = move selected
         }
         return true
     }
     if msg is .Show || msg is .Shelf || msg is .BrowseCredit || msg is .Inspect {
+        s.net.work.focus = ui.Id.none()
         s.net.work.error = ""
         s.net.work.consent = .None
         s.net.work.selected = .None
@@ -139,7 +142,13 @@ fn State.work_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         return true
     }
     if s.panel != .Analysis { return false }
-    if msg is .CancelJob { s.net.work.consent = .None; return true }
+    if msg is .CancelJob {
+        if std.mem.replace(mut s.net.work.consent, .None) is .Some(p) {
+            let target = if s.same_analysis(i, p) { s.reading_panel(i).child("manage-${p.op.action}") } else { analysis_back() }
+            s.form_target(target, mut cmds)
+        }
+        return true
+    }
     if !(msg is .ManageJob || msg is .ConfirmJob) { return false }
     let .Some(a) = s.net.account else { return true }
     let b = s.books[i]
@@ -150,15 +159,15 @@ fn State.work_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         if p.op.job != job || p.op.base != base { return true }
         if action == "cancel" || action == "again" {
             s.net.work.consent = .Some(move p)
-            cmds.focus(ui.key("window").child("page").child("panel").child("book-${b.id()}-${s.panel}").child("confirm").child("Back"))
+            s.form_target(s.reading_panel(i).child("confirm").child("buttons").child("Back"), mut cmds)
             return true
         }
         s.net.work.pending = .Some(move p)
     } else if msg is .ConfirmJob && std.mem.replace(mut s.net.work.consent, .None) is .Some(p) {
-        let .Some(now) = analysis_change(a, b, p.op.action) else { return true }
-        if std.json.encode(now) != std.json.encode(p) { return true }
+        if !s.same_analysis(i, p) { s.form_target(analysis_back(), mut cmds); return true }
         s.net.work.pending = .Some(move p)
     } else { return true }
+    s.wait_for_analysis(mut cmds)
     s.net.work.dirty = true
     s.net.work.verified = ""
     s.net.notice = ""

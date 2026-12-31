@@ -1,0 +1,66 @@
+namespace pagehound_desktop
+
+fn analysis_back() -> ui.Id { ui.key("window").child("page").child("masthead").child("Back") }
+
+fn State.analysis_prompt(s: State) -> bool {
+    if s.panel != .Analysis || s.net.work.consent.is_none() { return false }
+    let q = s.net.work
+    s.current is .Some(i) && i < s.books.len() && q.free() && q.error.is_empty() &&
+        !q.replaced && q.selected.is_none() && q.verified == s.books[i].audio
+}
+
+fn State.same_analysis(s: State, i: u64, p: AnalysisIntent) -> bool {
+    let .Some(a) = s.net.account else { return false }
+    let .Some(now) = analysis_change(a, s.books[i], p.op.action) else { return false }
+    std.json.encode(now) == std.json.encode(p)
+}
+
+// A check already in flight can finish while the confirmation is open.
+// Withdraw the old choice before another key can be delivered to it.
+fn State.dismiss_analysis(mut s: State, target: ui.Id) {
+    let deciding = s.net.work.consent.is_some()
+    s.net.work.consent = .None
+    if s.panel != .Analysis || s.settings != .Closed || s.preview.is_some() { return }
+    if !deciding {
+        if !s.form_keyboard || s.form.steps != 0 || !s.form.target.is_none() { return }
+        let .Some(i) = s.current else { return }
+        let root = s.reading_panel(i)
+        for verb in analysis_verbs() {
+            if s.form_cursor == root.child("manage-$verb") { break }
+        } else { return }
+    }
+    s.form = FormFocus { target }
+}
+
+fn State.wait_for_analysis(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.panel != .Analysis || s.settings != .Closed { return }
+    let .Some(i) = s.current else { return }
+    s.net.work.focus = s.reading_panel(i)
+    s.form = FormFocus {}
+    cmds.focus(ui.Id.none())
+}
+
+fn State.restore_analysis_focus(mut s: State, scene: ui.Scene<Msg>) {
+    let root = std.mem.replace(mut s.net.work.focus, ui.Id.none())
+    if s.panel != .Analysis || s.settings != .Closed || s.preview.is_some() || s.net.transfer.stage != .Closed ||
+        !s.form.target.is_none() || s.form.steps != 0 || !scene.focused().is_none() { return }
+    let .Some(i) = s.current else { return }
+    if i >= s.books.len() || root != s.reading_panel(i) { return }
+    let q = s.net.work
+    if !q.problem.is_empty() {
+        let name = if q.locked { "Reload" } else if q.pending.is_some() { "Try again" } else { "Discard" }
+        s.form.target = ui.key("window").child("page").child("analysis-error").child("choices").child(name)
+    } else if !q.error.is_empty() { s.form.target = root.child("Check again") }
+    else if q.replaced { s.form.target = root.child("View current analysis") }
+    else if !q.free() || q.verified != s.books[i].audio || q.check.contains(s.books[i].audio) || q.selected.is_some() {
+        s.net.work.focus = root
+    } else {
+        // Follow the available analysis controls. Never arm a fresh start or approval.
+        s.form.target = analysis_back()
+        if s.net.account is .Some(a) && s.net.collections.free() && s.net.edits.free() {
+            for verb in ["pause", "resume", "again", "cancel"] {
+                if analysis_allowed(a, s.books[i], verb) { s.form.target = root.child("manage-$verb"); break }
+            }
+        }
+    }
+}

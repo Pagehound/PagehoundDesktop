@@ -105,6 +105,8 @@ fn jobs_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     }
 }
 
+priv fn analysis_verbs() -> Vec<str> { ["start", "approve", "resume", "retry", "pause", "again", "cancel"] }
+
 fn analysis_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
     let .Some(a) = s.net.account else { return }
     let .Some((j, _)) = b.analysis_pair() else { return }
@@ -132,10 +134,16 @@ fn analysis_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32
             else if b.editions[j].analysis is .Some(job) && job.progress > 0 { "Cancel this analysis? Progress will be lost." }
             else { "Cancel this analysis?" }
         } else if p.requesting { "Request a new analysis from the beginning?" } else { "Analyze this book again from the beginning?" }
-        account_text(mut v, t, "prompt", prompt)
-        v.row("confirm", ui.Box { gap: 8.0 }) { mut v =>
-            action(mut v, if p.op.action == "cancel" { t.for_action("revoke") } else { t }, job_label(p.op.action, p.requesting, awaiting), .ConfirmJob, true)
+        v.col("confirm", ui.Box { gap: 14.0 }) { mut v =>
+            form_tabs(mut v)
+            account_text(mut v, t, "prompt", prompt)
+            let label = job_label(p.op.action, p.requesting, awaiting)
+            let stacked = action_width(mut v, label, .ConfirmJob) + action_width(mut v, "Back", .CancelJob) + 12.0 > width
+            let buttons = if stacked { v.open_col("buttons", ui.Box { gap: 8.0 }) }
+                else { v.open_row("buttons", ui.Box { gap: 8.0 }) }
+            action(mut v, if p.op.action == "cancel" { t.for_action("revoke") } else { t }, label, .ConfirmJob, true)
             action(mut v, t, "Back", .CancelJob)
+            v.end(move buttons)
         }
         return
     }
@@ -158,7 +166,7 @@ fn analysis_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32
         account_text(mut v, t, "existing", "Read Along is ready.")
     }
     if !s.net.collections.free() || !s.net.edits.free() { return }
-    for verb in ["start", "approve", "resume", "retry", "pause", "again", "cancel"] {
+    for verb in analysis_verbs() {
         if !analysis_allowed(a, b, verb) { continue }
         let primary = verb != "cancel" && verb != "pause" && verb != "again"
         action(mut v, t, job_label(verb, !a.analyze, awaiting), .ManageJob { action: verb.clone(), job: id.clone(), base }, primary)

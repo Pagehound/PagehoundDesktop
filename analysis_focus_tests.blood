@@ -1,0 +1,255 @@
+namespace pagehound_desktop
+
+priv fn analysis_example() -> State {
+    let s = State { books: [] }
+    job_example(mut s)
+    s.panel = .Analysis
+    s.net.request = 1
+    s.net.work.verified = "a"
+    for ed in mut s.books[0].editions {
+        ed.analysis = .Some(Analysis { id: "active", revision: 5, state: "running", progress: 39 })
+    }
+    move s
+}
+
+priv fn analysis_reply(mut s: State, job: Analysis) {
+    s.net.work.inspect("a")
+    let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+    for n in [j, k] {
+        let ed = s.books[0].editions[n].clone()
+        ed.analysis = .Some(job.clone())
+        s.work_result(.CheckAnalysis, 200, std.json.encode(ed))
+    }
+    assert s.net.work.check.is_empty() && s.net.work.verified == "a"
+}
+
+test "analysis keyboard keeps the prompt with Back, cycles and returns to the original action" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = analysis_example()
+        let scene = ui.Scene.new<Msg>(320.0, 340.0)
+        let shell = ui.FakeShell {}
+        let root = s.reading_panel(0)
+        let cancel = root.child("manage-cancel")
+        let group = root.child("confirm")
+        let back = group.child("buttons").child("Back")
+        let go = group.child("buttons").child("accept")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_book_window)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, cancel)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+        let _ = s.form_move(mut scene)
+        settle_form(mut s, mut scene, mut shell)
+        assert s.analysis_prompt() && scene.control(analysis_back()).is_none()
+        expect_in_view(scene, root, back)
+        let .Some(view) = scene.rect_of(root) else { assert false; return }
+        let .Some(prompt) = scene.rect_of(group.child("prompt")) else { assert false; return }
+        assert prompt.y >= view.y - 0.1
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, root, go)
+        scene.input_with(mut s, .Resize { width: 840.0, height: 360.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, go)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, root, back)
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, root, cancel)
+        form_key(mut s, mut scene, mut shell, .Space)
+        expect_in_view(scene, root, back)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, root, cancel)
+        assert s.net.work.pending.is_none() && s.net.work.consent.is_none()
+        scene.close()
+    }
+}
+
+test "analysis keyboard withdraws a stale choice before a queued Enter can confirm it" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for cause in ["replaced", "revision", "error", "permission"] {
+            let s = analysis_example()
+            let scene = ui.Scene.new<Msg>(350.0, 370.0)
+            let shell = ui.FakeShell {}
+            let root = s.reading_panel(0)
+            s.form.target = root.child("manage-cancel")
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("confirm").child("buttons").child("accept"))
+            let target = analysis_back()
+            if cause == "error" {
+                s.net.work.inspect("a")
+                s.work_result(.CheckAnalysis, 503, "")
+                target = root.child("Check again")
+            } else {
+                let job = Analysis { id: "active", revision: 5, state: "running", progress: 48 }
+                if cause == "replaced" {
+                    s.net.work.origin = "active"
+                    job.id = "other"
+                } else if cause == "permission" { job.canCancel = .Some(false) }
+                else { job.revision = 6 }
+                s.net.work.inspect("a")
+                let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+                for n in [j, k] {
+                    let ed = s.books[0].editions[n].clone()
+                    ed.analysis = .Some(job.clone())
+                    s.work_result(.CheckAnalysis, 200, std.json.encode(ed))
+                    if n == j {
+                        assert s.net.work.consent.is_none() && s.net.work.verified.is_empty()
+                        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+                        assert s.net.work.pending.is_none()
+                    }
+                }
+            }
+            assert s.net.work.consent.is_none()
+            scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            assert s.net.work.pending.is_none() && !s.net.work.dirty
+            expect_in_view(scene, ui.key("window").child("page"), target)
+            scene.close()
+        }
+    }
+}
+
+test "analysis keyboard follows the verified action after save, retry or moving on" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for outcome in ["saved", "retry", "tab"] {
+            let s = analysis_example()
+            let uuid = std.Uuid.v4()?
+            let path = ".blood/analysis-focus-${uuid.text()}"
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+            s.net.work.path = path.clone()
+            let scene = ui.Scene.new<Msg>(320.0, 370.0)
+            let shell = ui.FakeShell {}
+            let root = s.reading_panel(0)
+            s.form.target = root.child("manage-pause")
+            settle_form(mut s, mut scene, mut shell)
+            scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Resize { width: 880.0, height: 405.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.net.work.pending is .Some(p) && p.op.action == "pause"
+            assert s.net.work.focus == root
+            if outcome == "retry" {
+                s.work_result(.SaveAnalysis, 503, "")
+                scene.invalidate()
+                settle_form(mut s, mut scene, mut shell)
+                let notice = ui.key("window").child("page").child("analysis-error")
+                expect_in_view(scene, notice, notice.child("choices").child("Try again"))
+                form_key(mut s, mut scene, mut shell, .Enter)
+                assert s.net.work.focus == root
+            }
+            if outcome == "tab" { form_key(mut s, mut scene, mut shell, .Tab) }
+            let prior = scene.focused()
+            s.work_result(.SaveAnalysis, 200, "{\"job\":\"active\",\"revision\":6,\"otherRevision\":6}")
+            assert s.net.work.pending.is_none()
+            s.prepare_work()
+            analysis_reply(mut s, Analysis { id: "active", state: "paused", revision: 6, progress: 41 })
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            if outcome == "tab" { assert !prior.is_none() && scene.focused() == prior }
+            else { expect_in_view(scene, root, root.child("manage-resume")) }
+            scene.close()
+        }
+    }
+}
+
+test "analysis keyboard returns from an Activity request to its book and respects Tab" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for verb in ["approve", "cancel", "tab"] {
+            let s = analysis_example()
+            s.window_width = if verb == "approve" { 920.0 } else { 355.0 }
+            s.net.work.origin = "request"
+            let uuid = std.Uuid.v4()?
+            let path = ".blood/request-focus-${uuid.text()}"
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            defer std.os.unlink_bytes_quiet(std.bytes.of_str("$path.lock"))
+            s.net.work.path = path.clone()
+            for ed in mut s.books[0].editions {
+                ed.analysis = .Some(Analysis { id: "request", revision: 8, state: "requested", progress: 0 })
+            }
+            let scene = ui.Scene.new<Msg>(s.window_width, 410.0)
+            let shell = ui.FakeShell {}
+            s.form.target = s.reading_panel(0).child(if verb == "cancel" { "manage-cancel" } else { "manage-approve" })
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            if verb == "cancel" {
+                assert s.analysis_prompt()
+                form_key(mut s, mut scene, mut shell, .Tab)
+                form_key(mut s, mut scene, mut shell, .Enter)
+            }
+            assert s.net.work.pending is .Some(p) && p.awaiting
+            if verb == "tab" { form_key(mut s, mut scene, mut shell, .Tab) }
+            let prior = scene.focused()
+            s.work_result(.SaveAnalysis, 200, std.json.encode(JobReceipt { job: "request", revision: 9, otherRevision: 9 }))
+            assert s.panel == .Details && s.net.work.focus.is_none()
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            if verb == "tab" { assert !prior.is_none() && scene.focused() == prior }
+            else {
+                let shelf = ui.key("window").child("page").child("details-${s.books[0].id()}")
+                expect_in_view(scene, shelf, s.detail_controls_id(0).child("modes").child("more"))
+            }
+            scene.close()
+        }
+    }
+}
+
+test "analysis keyboard keeps valid progress updates and recovers if the focused action disappears" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for cause in ["error", "finish", "progress"] {
+            let s = analysis_example()
+            let root = s.reading_panel(0)
+            let scene = ui.Scene.new<Msg>(320.0, 340.0)
+            let shell = ui.FakeShell {}
+            s.form.target = root.child("manage-cancel")
+            settle_form(mut s, mut scene, mut shell)
+            let target = analysis_back()
+            if cause == "error" {
+                s.net.work.inspect("a")
+                s.work_result(.CheckAnalysis, 503, "")
+                target = root.child("Check again")
+            } else if cause == "progress" {
+                form_key(mut s, mut scene, mut shell, .Enter)
+                analysis_reply(mut s, Analysis { id: "active", revision: 5, state: "running", progress: 50 })
+                assert s.analysis_prompt()
+                target = root.child("confirm").child("buttons").child("Back")
+            } else {
+                analysis_reply(mut s, Analysis { id: "active", revision: 6, state: "complete", progress: 100 })
+            }
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, ui.key("window").child("page"), target)
+            scene.close()
+        }
+    }
+}
+
+test "analysis keyboard stops a queued Enter while an inconsistent ebook reply is being rechecked" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for change in ["pair", "revision"] {
+            let s = analysis_example()
+            let scene = ui.Scene.new<Msg>(320.0, 360.0)
+            let shell = ui.FakeShell {}
+            let root = s.reading_panel(0)
+            s.form.target = root.child("manage-cancel")
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, root, root.child("confirm").child("buttons").child("accept"))
+            let .Some((j, k)) = s.books[0].analysis_pair() else { assert false; return }
+            s.net.work.inspect("a")
+            s.work_result(.CheckAnalysis, 200, std.json.encode(s.books[0].editions[j]))
+            assert s.analysis_prompt()
+            let ed = s.books[0].editions[k].clone()
+            if change == "pair" { ed.pair = .None } else { ed.pairRevision += 1 }
+            s.work_result(.CheckAnalysis, 200, std.json.encode(ed))
+            assert s.net.work.retried && s.net.work.consent.is_none() && s.net.work.verified.is_empty()
+            scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_book_window, test_reader_event)
+            assert s.net.work.pending.is_none() && !s.net.work.dirty
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, ui.key("window").child("page"), analysis_back())
+            scene.close()
+        }
+    }
+}

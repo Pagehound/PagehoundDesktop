@@ -76,6 +76,7 @@ struct WorkQueue {
     replaced: bool = false
     error: str = ""
     consent: Option<AnalysisIntent> = .None
+    focus: ui.Id = ui.Id.none()
     pending: Option<AnalysisIntent> = .None
     path: str = ""
     stored: str = ""

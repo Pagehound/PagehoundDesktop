@@ -34,6 +34,10 @@ fn State.form_root(s: State) -> ui.Id {
     }
     if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
+    if s.settings == .Closed && s.panel == .Analysis {
+        if s.analysis_prompt() && s.current is .Some(i) { return s.reading_panel(i).child("confirm") }
+        return ui.key("window").child("page")
+    }
     if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.panel == .Marks || s.panel == .Collections || s.current.is_none())) ||
         (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {
         return ui.key("window").child("page")
@@ -173,6 +177,7 @@ priv fn context_row(scene: ui.Scene<Msg>, scroll: ui.Id, group: ui.Id, control: 
 fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
     if s.mark_focus.is_some() { s.restore_mark_focus(scene) }
     if s.list_focus.is_some() { s.restore_list_focus(scene) }
+    if !s.net.work.focus.is_none() { s.restore_analysis_focus(scene) }
     if scene.rect_of(ui.key("window")) is .Some(window) &&
         (window.w != s.form_size.w || window.h != s.form_size.h) {
         let previous = s.form_size.w
@@ -182,7 +187,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             scene.rect_of(search_field(window.w)).is_none() && (scene.focused().is_none() || scene.focused() == s.form_cursor) {
             s.form.target = filter_toggle(true)
         }
-        if s.mark_focus.is_none() && s.list_focus.is_none() && s.form.steps == 0 && s.form.target.is_none() {
+        if s.mark_focus.is_none() && s.list_focus.is_none() && s.net.work.focus.is_none() && s.form.steps == 0 && s.form.target.is_none() {
             // Reparenting a control across a breakpoint can clear native
             // focus even when its ID survives. Never chase a mouse click.
             if scene.focus_visible() { s.form.target = scene.focused() }
@@ -244,7 +249,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         }
     } else if s.editing_list() {
         reveal = context_row(scene, s.collection_root(), root, target)
-    } else if s.panel == .Marks && !(s.edit is .None) && s.current is .Some(i) {
+    } else if ((s.panel == .Marks && !(s.edit is .None)) || s.analysis_prompt()) && s.current is .Some(i) {
         reveal = context_row(scene, s.reading_panel(i), root, target)
     }
     let options = picker_sheet().child("options")
@@ -267,7 +272,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
 }
 
 fn State.reveal_form(mut s: State, mut app: ui.app.Runner<u8, Msg>) needs { ui.WindowHost } {
-    if s.form_root().is_none() { s.mark_focus = .None; s.list_focus = .None; s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
+    if s.form_root().is_none() { s.mark_focus = .None; s.list_focus = .None; s.net.work.focus = ui.Id.none(); s.form = FormFocus {}; s.form_cursor = ui.Id.none(); s.form_keyboard = false; return }
     let .Some(ix) = app.find_slot(1) else { return }
     let .Some(slot) = app.take_slot(ix) else { return }
     let id = s.form_move(mut slot.session.scene)

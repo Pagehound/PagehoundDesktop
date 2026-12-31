@@ -73,6 +73,12 @@ fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
         if code != 200 || !s.merge_analysis(data) {
             // An attempt can finish between the audio and ebook reads.
             if code == 200 && s.net.work.first.is_some() && !s.net.work.retried {
+                // The second record can fail identity or pair checks before
+                // merge_analysis can compare jobs. Recheck without consent.
+                if !s.net.work.check.is_empty() && s.net.work.verified == s.net.work.check[0] {
+                    s.net.work.verified = ""
+                    s.dismiss_analysis(analysis_back())
+                }
                 s.net.work.first = .None
                 s.net.work.retried = true
                 return
@@ -83,7 +89,7 @@ fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
                 if s.net.work.verified == item { s.net.work.verified = "" }
                 if s.panel == .Analysis && s.current is .Some(i) && s.books[i].audio == item {
                     s.net.work.error = "Couldn’t check the current editions."
-                    s.net.work.consent = .None
+                    s.dismiss_analysis(s.reading_panel(i).child("Check again"))
                 }
             }
             s.net.work.backlog.clear()
@@ -98,7 +104,13 @@ fn State.work_result(mut s: State, job: Job, code: i32, data: str) {
             // their feed. Leave its controls before refreshing the pair.
             if p.awaiting && (p.op.action == "approve" || p.op.action == "cancel") {
                 s.net.work.origin = ""
-                if s.panel == .Analysis { s.panel = .Details }
+                if s.panel == .Analysis {
+                    if s.current is .Some(i) && s.net.work.focus == s.reading_panel(i) && s.form.steps == 0 && s.form.target.is_none() {
+                        s.form.target = s.detail_controls_id(i).child("modes").child("more")
+                    }
+                    s.net.work.focus = ui.Id.none()
+                    s.panel = .Details
+                }
             } else { s.net.work.origin = r.job.clone() }
         }
         s.net.notice = if p.op.action == "approve" { "Analysis request approved." }
@@ -191,6 +203,15 @@ fn State.analysis_waits_for_place(s: State) -> bool {
     s.books[i].is_member(p.request.item)
 }
 
+// Progress and notes can change without changing which operation the reader approved.
+priv fn same_job(left: Edition, right: Edition) -> bool {
+    if left.analysis.is_some() != right.analysis.is_some() { return false }
+    if left.analysis is .Some(a) && right.analysis is .Some(b) {
+        return a.id == b.id && a.revision == b.revision && a.state == b.state && a.canCancel == b.canCancel
+    }
+    true
+}
+
 fn State.merge_analysis(mut s: State, data: str) -> bool {
     let .Ok(fresh) = try std.json.decode<Edition>(data) else { return false }
     if s.net.work.check.is_empty() || fresh.id != s.net.work.fetch() { return false }
@@ -202,9 +223,14 @@ fn State.merge_analysis(mut s: State, data: str) -> bool {
         fresh.generation != old.generation || fresh.pairRevision != old.pairRevision { return false }
     if fresh.analysis is .Some(job) && (!safe_item(job.id) || job.progress > 100) { return false }
     if fresh.mapId is .Some(id) && !safe_item(id) { return false }
+    // Withdraw the old controls as soon as either reply contradicts them.
+    // Publishing a replacement job still requires two matching editions.
+    if s.panel == .Analysis && s.current == .Some(i) && s.net.work.verified == item && !same_job(old, fresh) {
+        s.net.work.verified = ""
+        s.dismiss_analysis(analysis_back())
+    }
     let .Some(audio) = s.net.work.first.clone() else { s.net.work.first = .Some(move fresh); return true }
-    if fresh.mapId != audio.mapId || fresh.analysis.is_some() != audio.analysis.is_some() { return false }
-    if audio.analysis is .Some(a) && fresh.analysis is .Some(e) && (a.id != e.id || a.revision != e.revision || a.state != e.state || a.canCancel != e.canCancel) { return false }
+    if audio.mapId != fresh.mapId || !same_job(audio, fresh) { return false }
     // Refresh both records together. The player keeps its loaded timeline
     // until it closes. A save can use that map only while the IDs still match.
     let owner = s.audio_index() == .Some(i) && (s.mini.is_some() || (s.mode != .Read && s.panel == .None))
@@ -237,7 +263,9 @@ fn State.merge_analysis(mut s: State, data: str) -> bool {
             // Keep the original job pinned through every later background poll.
             if !s.net.work.origin.is_empty() && !(fresh.analysis is .Some(active) && active.id == s.net.work.origin) {
                 s.net.work.replaced = true
-                s.net.work.consent = .None
+                s.dismiss_analysis(s.reading_panel(i).child("View current analysis"))
+            } else if s.net.work.consent is .Some(p) && !s.same_analysis(i, p) {
+                s.dismiss_analysis(analysis_back())
             }
             s.net.work.verified = item.clone()
             s.net.work.error = ""
