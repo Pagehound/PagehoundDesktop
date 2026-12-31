@@ -457,6 +457,13 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if msg is .ListenSpace {
+        // Tab disarms the old button immediately. A Space delivered before
+        // the next layout belongs to neither the old control nor playback.
+        if s.form.steps != 0 || !s.form.target.is_none() || s.player.speed_menu.is_some() ||
+            s.preview.is_some() || s.mode != .Listen || s.panel != .None || s.current.is_none() { return }
+        msg = .Play
+    }
     if !(msg is .Poll || msg is .Tick || msg is .PollWork || msg is .RefreshLook || msg is .RefreshAccount ||
         msg is .ClearNotice || msg is .FocusControl) {
         if s.download.automatic.is_some() {
@@ -469,6 +476,15 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if msg is .FocusControl { id } {
         if s.preview.is_none() { s.form_target(id, mut cmds) }
         return
+    }
+    if msg is .ChapterKey { index, frame } {
+        let .Some(i) = s.current else { return }
+        if s.mode != .Listen || s.panel != .None || s.player.speed_menu.is_some() || s.player.drag.is_some() ||
+            s.preview.is_some() || i >= s.books.len() || index >= s.books[i].chapters.len() ||
+            s.books[i].chapters[index].frame != frame { return }
+        // The current chapter marker and caption can reflow after the seek.
+        s.form_target(listen_scroll().child("spread").child("chapters").index(index), mut cmds)
+        msg = .Seek { frame }
     }
     if msg is .FormTab || msg is .RadioKey {
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }

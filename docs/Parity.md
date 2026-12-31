@@ -194,6 +194,8 @@ The [disposable HTTPS check](../tools/test-server) opens a 25 MiB book with a da
 
 [Upload and sharing](../transfer_focus_tests.blood) let you browse destinations with the arrow keys. Press Enter or Space to choose one. A missing private destination stays unselected. When an upload matches a shared edition, **Keep private** has focus. Sharing an existing book opens on **Cancel**. Desktop keeps the warning and buttons together when they fit.
 
+In [Listen](../listen_focus_tests.blood), wide windows scroll the chapter list independently of the player. Narrow windows use one column. Tab reaches controls and chapters below the visible area. Arrow keys on a chapter move focus without seeking. Enter or Space jumps to that chapter. On the waveform, Left and Right seek one second. Tab stays inside the speed picker until you choose a speed or press Escape.
+
 [Keyboard navigation](../keyboard_tests.blood) scrolls to the focused filter, chapter, passage or text setting. Arrow keys move between choices. Enter or Space applies the focused filter, reading mode or playback speed. Ctrl+F or ⌘F opens Find in an EPUB, including when the controls are hidden. Pressing it again keeps the query and results page. Read Along keeps playing while Find is open. Selecting a passage takes you to that text.
 
 On Linux, a disposable HTTPS library at 430×550 opened a whole-book result at the fourth paragraph. Alt+Left returned to Home with that location. Device tests quit and reopen the stored book. Server tests check that the last paragraph or playback time enters the save queue. An interrupted connection can still leave a save pending.

@@ -116,19 +116,21 @@ fn transport_button(mut v: ui.View<Msg>, t: Palette, key: str, label: str, msg: 
     }
 }
 
-fn playback_keys(mut v: ui.View<Msg>, p: Player) {
+fn playback_keys(mut v: ui.View<Msg>, p: Player, mode: Mode = .Along) {
     if !p.changed_recording() {
-        v.key(.Space, ui.Mods {}, .Play)
+        if mode == .Along { v.key(.Space, ui.Mods {}, .Play) }
+        else if p.speed_menu.is_none() { v.key(.Space, ui.Mods {}, .ListenSpace) }
         v.key(.Char { ch: 'p' }, ui.Mods {}, .Play)
     }
 }
 
 priv fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool, reason: str = "", link: bool = false, downloaded: bool = false) {
     let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
-    playback_keys(mut v, p)
+    playback_keys(mut v, p, mode)
     v.col("player", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         let player = v.scope_id()
         if p.speed_menu.is_some() {
+            if mode == .Listen { form_tabs(mut v) }
             speed_choices(mut v, p, t)
         } else {
             v.col("timeline", ui.Box { h: .Fixed { pt: 88.0 }, justify: .Center }) { mut v =>

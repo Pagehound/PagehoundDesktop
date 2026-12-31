@@ -1,54 +1,66 @@
 namespace pagehound_desktop
 
-priv fn chapters(mut v: ui.View<Msg>, b: Book, t: Palette) {
+fn listen_scroll() -> ui.Id {
+    ui.key("window").child("page").child("work").child("body").child("listening")
+}
+
+priv fn chapters(mut v: ui.View<Msg>, b: Book, t: Palette, wide: bool) {
     let current = b.current_chapter()
     let muted = t.tint(0.72)
-    v.col("chapters", ui.Box { gap: 4.0 }) { mut v =>
-        v.row("heading", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0), justify: .SpaceBetween }) { mut v =>
-            v.text("chapters", "Chapters", v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
-            v.describe_heading()
-        }
-        let digits = "${b.chapters.len()}".len()
-        let digit: f32 = 0.0
-        for n in 0..10 { digit = std.num.max(digit, v.measure_text("$n", type_style(t.ink, 15.0).font)) }
-        let number_width = std.num.max<f32>(18.0, digit * digits.to_f32() + 2.0)
-        for i in 0..b.chapters.len() {
-            let chapter = b.chapters[i]
-            let end = if i + 1 < b.chapters.len() { b.chapters[i + 1].frame } else { b.frames() }
-            let duration = timestamp(end - chapter.frame)
-            let selected = current == .Some(i)
-            let ink = if selected { t.accent } else { t.ink }
-            let style = v.style(ui.Style { radius: 8.0,
-                bg: .Some(if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.11) } else { ui.Color.clear() }),
-                hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.15)) })
-            v.row_ix(i, ui.Box { style, pad: ui.Insets.xy(14.0, 14.0), gap: 12.0, align: .Center, min_h: 52.0 }) { mut v =>
-                let jump = Msg.Seek { frame: chapter.frame }
-                v.on_click(jump.clone())
-                v.on_key(.Space, ui.Mods {}, jump.clone())
-                v.on_key(.Enter, ui.Mods {}, jump.clone())
-                v.describe_label("Chapter ${i + 1}, ${chapter.title}, $duration")
-                v.describe_radio(selected)
-                v.text_box("number", "${i + 1}", .Fixed { pt: number_width }, .Hug, v.style(type_style(if selected { ink } else { muted }, 15.0)))
-                v.decorative()
-                v.text_box("name", chapter.title, .Fill, .Hug,
-                    v.style(type_style(ink, 17.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
-                v.decorative()
-                if selected {
-                    v.canvas_static("current", ui.Size.new(18.0, 20.0)) { mut c =>
-                        let bars = [3.0f32, 8.0, 5.0, 2.0]
-                        for j in 0..bars.len() {
-                            let x = 2.0 + j.to_f32() * 4.5
-                            c.line(ui.canvas.Pt.new(x, 10.0 - bars[j]), ui.canvas.Pt.new(x, 10.0 + bars[j]),
-                                ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
-                        }
-                    }
-                    v.decorative()
+    let group = if wide { v.open_scroll("chapters", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(0.0, 16.0) }) }
+        else { v.open_col("chapters", ui.Box { gap: 4.0 }) }
+    v.row("heading", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0), justify: .SpaceBetween }) { mut v =>
+        v.text("chapters", "Chapters", v.style(type_style(t.ink, 26.0, ui.FACE_USER)))
+        v.describe_heading()
+    }
+    let digits = "${b.chapters.len()}".len()
+    let digit: f32 = 0.0
+    for n in 0..10 { digit = std.num.max(digit, v.measure_text("$n", type_style(t.ink, 15.0).font)) }
+    let number_width = std.num.max<f32>(18.0, digit * digits.to_f32() + 2.0)
+    let list = v.scope_id()
+    for i in 0..b.chapters.len() {
+        let chapter = b.chapters[i]
+        let end = if i + 1 < b.chapters.len() { b.chapters[i + 1].frame } else { b.frames() }
+        let duration = timestamp(end - chapter.frame)
+        let selected = current == .Some(i)
+        let ink = if selected { t.accent } else { t.ink }
+        let style = v.style(ui.Style { radius: 8.0,
+            bg: .Some(if selected { ui.Color.mix_srgb(t.paper, t.accent, 0.11) } else { ui.Color.clear() }),
+            hover_bg: .Some(t.tint(0.08)), pressed_bg: .Some(t.tint(0.15)) })
+        v.row_ix(i, ui.Box { style, pad: ui.Insets.xy(14.0, 14.0), gap: 12.0, align: .Center, min_h: 52.0 }) { mut v =>
+            v.on_click(.Seek { frame: chapter.frame })
+            let jump = Msg.ChapterKey { index: i, frame: chapter.frame }
+            v.on_key(.Space, ui.Mods {}, jump.clone())
+            v.on_key(.Enter, ui.Mods {}, move jump)
+            if b.chapters.len() > 1 {
+                for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+                    let j = option_next(key, i, b.chapters.len(), 1)
+                    v.on_key(key, ui.Mods {}, .FocusControl { id: list.index(j) })
                 }
-                v.text("duration", duration, v.style(type_style(if selected { ink } else { muted }, 15.0, ui.FACE_MEDIUM)))
+            }
+            v.describe_label("Chapter ${i + 1}, ${chapter.title}, $duration")
+            v.describe_radio(selected)
+            v.text_box("number", "${i + 1}", .Fixed { pt: number_width }, .Hug, v.style(type_style(if selected { ink } else { muted }, 15.0)))
+            v.decorative()
+            v.text_box("name", chapter.title, .Fill, .Hug,
+                v.style(type_style(ink, 17.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
+            v.decorative()
+            if selected {
+                v.canvas_static("current", ui.Size.new(18.0, 20.0)) { mut c =>
+                    let bars = [3.0f32, 8.0, 5.0, 2.0]
+                    for j in 0..bars.len() {
+                        let x = 2.0 + j.to_f32() * 4.5
+                        c.line(ui.canvas.Pt.new(x, 10.0 - bars[j]), ui.canvas.Pt.new(x, 10.0 + bars[j]),
+                            ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+                    }
+                }
                 v.decorative()
             }
+            v.text("duration", duration, v.style(type_style(if selected { ink } else { muted }, 15.0, ui.FACE_MEDIUM)))
+            v.decorative()
         }
     }
+    v.end(move group)
 }
 
 fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, style: ui.Style) {
@@ -94,24 +106,29 @@ priv fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, 
     let below: f32 = if !wide && chapters_visible { 48.0 } else { 0.0 }
     let room = v.height() - (if b.show_modes() { 476.0 } else { 424.0 }) - below - (if reason.is_empty() { 0.0 } else { 78.0 })
     let cover = std.num.min<f32>(room, std.num.min<f32>(336.0, deck * 0.95))
-    v.scroll("listening", ui.Box { h: .Fill, pad: ui.Insets.xy((width - spread) / 2.0, 16.0) }) { mut v =>
-        let layout = ui.Box { gap, w: .Fixed { pt: spread } }
-        let group = if wide { v.open_row("spread", layout) } else { v.open_col("spread", layout) }
-        v.col("recording", ui.Box { w: .Fixed { pt: deck }, align: .Center, gap: 12.0 }) { mut v =>
-            if cover >= 96.0 {
-                detail_cover(mut v, b, t, cover, extra, true, cover)
-            }
-            v.col("caption", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                centered_caption(mut v, deck, "title", b.title, type_style(t.ink, if deck < 340.0 { 25.0 } else { 29.0 }, ui.FACE_USER))
-                v.describe_heading()
-                centered_caption(mut v, deck, "author", b.author, type_style(t.tint(0.72), 16.0))
-                if b.current_chapter() is .Some(i) {
-                    centered_caption(mut v, deck, "chapter", b.chapters[i].title, type_style(t.accent, 16.0, ui.FACE_SEMIBOLD))
-                }
-            }
-            transport(mut v, b, p, t, deck, .Listen, refresh, reason, link, downloaded)
-        }
-        if chapters_visible { chapters(mut v, b, t) }
-        v.end(move group)
+    // Keep the same control IDs when moving between one continuous
+    // column and two independently scrolling columns.
+    let outer = if wide { v.open_col("listening", ui.Box { h: .Fill }) }
+        else { v.open_scroll("listening", ui.Box { h: .Fill, pad: ui.Insets.xy((width - spread) / 2.0, 16.0) }) }
+    let layout = ui.Box { gap, w: .Fixed { pt: spread } }
+    let group = if wide { v.open_row("spread", ui.Box { h: .Fill, ..layout }) } else { v.open_col("spread", layout) }
+    let box = ui.Box { w: .Fixed { pt: deck }, align: .Center, gap: 12.0 }
+    let left = if wide { v.open_scroll("recording", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 16.0), ..box }) }
+        else { v.open_col("recording", box) }
+    if cover >= 96.0 {
+        detail_cover(mut v, b, t, cover, extra, true, cover)
     }
+    v.col("caption", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        centered_caption(mut v, deck, "title", b.title, type_style(t.ink, if deck < 340.0 { 25.0 } else { 29.0 }, ui.FACE_USER))
+        v.describe_heading()
+        centered_caption(mut v, deck, "author", b.author, type_style(t.tint(0.72), 16.0))
+        if b.current_chapter() is .Some(i) {
+            centered_caption(mut v, deck, "chapter", b.chapters[i].title, type_style(t.accent, 16.0, ui.FACE_SEMIBOLD))
+        }
+    }
+    transport(mut v, b, p, t, deck, .Listen, refresh, reason, link, downloaded)
+    v.end(move left)
+    if chapters_visible { chapters(mut v, b, t, wide) }
+    v.end(move group)
+    v.end(move outer)
 }

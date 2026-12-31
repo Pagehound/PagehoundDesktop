@@ -512,16 +512,16 @@ fn State.stream_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if msg is .SpeedMenu { trigger } {
         if s.player.drag.is_some() { return true }
         if s.player.speed_menu is .Some(id) {
-            cmds.focus(speed_button(id))
+            s.form_target(speed_button(id), mut cmds)
             s.player.speed_menu = .None
         } else {
             s.player.speed_menu = .Some(trigger)
-            cmds.focus(speed_option(trigger, s.player.quarters))
+            s.form_target(speed_option(trigger, s.player.quarters), mut cmds)
         }
         return true
     }
     if msg is .Speed { quarters } {
-        if s.player.speed_menu is .Some(id) { cmds.focus(speed_button(id)) }
+        if s.player.speed_menu is .Some(id) { s.form_target(speed_button(id), mut cmds) }
         s.player.speed_menu = .None
         if speeds().contains(quarters) && quarters != s.player.quarters {
             let track = s.stream.track

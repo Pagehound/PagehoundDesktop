@@ -103,7 +103,7 @@ fn deliberate(msg: Msg) -> bool {
             .ReadingControls { .. } | .OpenText | .OpenFind | .Original { .. } | .BookView { .. } | .SectionGap { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
             .FindPage { .. } | .Passage { .. } | .Resize { .. } | .Typography { .. } | .Marker | .Settings { .. } |
             .OpenPolicy | .Pick { .. } | .Split | .ChooseTheme { .. } | .ChooseStyle { .. } | .FinishLook { .. } |
-            .Play | .Skip { .. } | .SpeedMenu { .. } | .Speed { .. } | .BookmarkTime | .AddNote { .. } |
-            .Seek { .. } | .Scrub { .. } => true
+            .Play | .ListenSpace | .Skip { .. } | .SpeedMenu { .. } | .Speed { .. } | .BookmarkTime | .AddNote { .. } |
+            .Seek { .. } | .ChapterKey { .. } | .Scrub { .. } => true
     }
 }

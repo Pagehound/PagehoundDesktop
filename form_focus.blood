@@ -33,6 +33,10 @@ fn State.form_root(s: State) -> ui.Id {
     }
     if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
+    if s.settings == .Closed && s.current.is_some() && s.panel == .None && s.mode == .Listen {
+        if s.player.speed_menu is .Some(player) { return player.child("rates") }
+        return ui.key("window").child("page")
+    }
     if s.settings == .Closed && s.panel == .Analysis {
         if s.analysis_prompt() && s.current is .Some(i) { return s.reading_panel(i).child("confirm") }
         return ui.key("window").child("page")
@@ -269,6 +273,10 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         reveal = context_row(scene, s.collection_root(), root, target)
     } else if ((s.panel == .Marks && !(s.edit is .None)) || s.analysis_prompt()) && s.current is .Some(i) {
         reveal = context_row(scene, s.reading_panel(i), root, target)
+    }
+    if s.panel == .None && s.mode == .Listen && s.preview.is_none() && s.player.speed_menu is .Some(player) &&
+        root == player.child("rates") {
+        reveal = context_row(scene, listen_scroll(), root, target)
     }
     let options = picker_sheet().child("options")
     // A canceled preview can leave the choices scrolled far from the saved

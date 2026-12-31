@@ -1,0 +1,120 @@
+namespace pagehound_desktop
+
+priv fn listen_sample() -> State {
+    let s = edit_sample()
+    s.net.request = 1
+    s.panel = .Details
+    s.listen_book()
+    s.books[0].duration = 7200 * RATE
+    s.books[0].frame = 2 * RATE
+    s.books[0].chapters.clear()
+    for i in 0..72 {
+        s.books[0].chapters.push(Chapter { frame: i * 100 * RATE, title: "Part ${i + 1} of the voyage" })
+    }
+    move s
+}
+
+test "Listen keyboard browses chapters on either layout without seeking until activation" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for wide in [false, true] {
+            let s = listen_sample()
+            let scene = ui.Scene.new<Msg>(if wide { 1060.0 } else { 348.0 }, 370.0)
+            let shell = ui.FakeShell {}
+            let scroll = listen_scroll()
+            let spread = scroll.child("spread")
+            let list = spread.child("chapters")
+            let player = spread.child("recording").child("player")
+            s.form.target = player.child("transport").child("mark")
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, scroll, player.child("transport").child("mark"))
+            form_key(mut s, mut scene, mut shell, .Tab)
+            expect_in_view(scene, scroll, list.index(0))
+            form_key(mut s, mut scene, mut shell, .Up)
+            expect_in_view(scene, scroll, list.index(71))
+            if wide {
+                assert scene.scroll_of(list) > 0.0 && scene.scroll_of(scroll) == 0.0
+                assert scene.control(player.child("transport").child("playback")).is_some()
+            }
+            form_key(mut s, mut scene, mut shell, .Down)
+            expect_in_view(scene, scroll, list.index(0))
+            form_key(mut s, mut scene, mut shell, .Left)
+            expect_in_view(scene, scroll, list.index(71))
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            expect_in_view(scene, scroll, list.index(70))
+            scene.input_with(mut s, .Resize { width: if wide { 348.0 } else { 1060.0 }, height: 355.0 }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, scroll, list.index(70))
+            assert s.books[0].frame == 2 * RATE && !s.player.playing && s.net.progress.pending.is_none()
+            form_key(mut s, mut scene, mut shell, if wide { .Space } else { .Enter })
+            assert s.books[0].frame == 7000 * RATE && !s.player.playing && s.net.progress.pending.is_some()
+            expect_in_view(scene, scroll, list.index(70))
+            scene.close()
+        }
+    }
+}
+
+test "Listen keyboard keeps speed choices in view and returns to the timeline without starting playback" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let s = listen_sample()
+        let scene = ui.Scene.new<Msg>(340.0, 362.0)
+        let shell = ui.FakeShell {}
+        let scroll = listen_scroll()
+        let player = scroll.child("spread").child("recording").child("player")
+        let position = player.child("timeline").child("seek").child("position")
+        let speed = speed_button(player)
+        s.form.target = player.child("transport").child("back")
+        settle_form(mut s, mut scene, mut shell)
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, scroll, speed)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        expect_in_view(scene, scroll, speed_option(player, 4))
+        for rate in [3u64, 12] {
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            expect_in_view(scene, scroll, speed_option(player, rate))
+        }
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, scroll, speed_option(player, 3))
+        form_key(mut s, mut scene, mut shell, .Escape)
+        expect_in_view(scene, scroll, speed)
+        assert s.player.speed_menu.is_none() && s.player.quarters == 4
+        form_key(mut s, mut scene, mut shell, .Enter)
+        form_key(mut s, mut scene, mut shell, .Right)
+        form_key(mut s, mut scene, mut shell, .Space)
+        expect_in_view(scene, scroll, speed)
+        assert s.player.speed_menu.is_none() && s.player.quarters == 5
+        form_key(mut s, mut scene, mut shell, .Tab, true)
+        expect_in_view(scene, scroll, position)
+        assert !s.player.playing && s.books[0].frame == 2 * RATE && s.net.progress.pending.is_none()
+        form_key(mut s, mut scene, mut shell, .Right)
+        assert s.books[0].frame == 3 * RATE && !s.player.playing
+        form_key(mut s, mut scene, mut shell, .Home)
+        assert s.books[0].frame == 0 && !s.player.playing
+        scene.close()
+    }
+}
+
+test "Listen keyboard ignores Space between Tab and the next frame" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        for rates in [false, true] {
+            let s = listen_sample()
+            let scene = ui.Scene.new<Msg>(345.0, 362.0)
+            let shell = ui.FakeShell {}
+            let scroll = listen_scroll()
+            let player = scroll.child("spread").child("recording").child("player")
+            s.form.target = speed_button(player)
+            s.player.playing = true
+            settle_form(mut s, mut scene, mut shell)
+            if rates { form_key(mut s, mut scene, mut shell, .Enter) }
+            scene.input_with(mut s, .Key { key: .Tab }, draw_book_window, test_reader_event)
+            scene.input_with(mut s, .Key { key: .Space }, draw_book_window, test_reader_event)
+            settle_form(mut s, mut scene, mut shell)
+            assert s.player.playing && s.player.quarters == 4 && s.books[0].frame == 2 * RATE
+            expect_in_view(scene, scroll, if rates { speed_option(player, 5) } else { player.child("transport").child("back") })
+            if rates { form_key(mut s, mut scene, mut shell, .Escape) }
+            scene.input_with(mut s, .Focus { id: ui.Id.none() }, draw_book_window, test_reader_event)
+            form_key(mut s, mut scene, mut shell, .Space)
+            assert !s.player.playing
+            scene.close()
+        }
+    }
+}
