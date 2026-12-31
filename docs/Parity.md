@@ -15,7 +15,13 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio conversion, cover search and editing, and adding readers as a manager | Administration, theme management and EPUB inspection |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio and EPUB conversion, cover search and editing, and adding readers as a manager | Administration and theme management |
+
+## Convert to EPUB
+
+**Settings → Convert to EPUB** searches the server’s mounted libraries for reflowable, DRM-free MOBI and AZW3 files. Choose a file to preview its text. **Contents** opens other sections when available. Unfinished previews remain available to the same account for one hour. Adding an edition or discarding a preview requires confirmation. The server keeps the original file.
+
+[Tests](../epub_import_tests.blood) cover keyboard navigation at 320 and 840 points, changed permissions, invalid sections, expired previews and dropped replies. With mobitool on the test server’s path, run `PAGEHOUND_TEST_EPUB_TOOL=yes tools/test-server /path/to/pagehound-server` for a [synthetic MOBI](../tools/synthetic-mobi). This checks preview recovery, discard, publication under the preview’s ID and a byte comparison of the original file. Desktop itself needs no converter.
 
 ## Adding readers
 

@@ -20,6 +20,8 @@ Errors can appear in the app or in the terminal you started it from. Pagehound d
 
 When you choose Sign in, Desktop checks the HTTPS address you entered. If it identifies a Pagehound server, Desktop sends your username and password to that server. Only enter the address of a server you trust. Desktop saves your server address, server and account identifiers, private library setting and access and refresh tokens in macOS Keychain, Windows Credential Manager or Linux Secret Service. It uses that session to reconnect automatically when you launch Desktop. A local marker associates the saved session with this installation. Desktop never stores your password. If secure storage is unavailable, Desktop can keep the session in memory until you quit.
 
+Convert to EPUB sends your file name search and selected file identifier to your Pagehound server. The server keeps a preview for your account for up to an hour. Adding the edition makes the EPUB available to everyone with access to the source library. Previewing text does not record reading progress.
+
 When a manager adds a reader, Desktop sends the new username, password and selected shared libraries to the Pagehound server. Desktop masks this password and does not save it to disk or the system credential store. Closing the form clears the draft. If the server’s reply is lost, Desktop does not automatically repeat the request.
 
 Find image suggests a search from the book title and author or the author’s name. You can edit it first. When you submit the search, your Pagehound server sends the search text to the selected catalog, Open Library or Audible. This can disclose titles from a private library. Desktop requests previews from your server. Browsing results and going back do not save an image.

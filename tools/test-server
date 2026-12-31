@@ -107,6 +107,14 @@ printf '%s\n' sample-local-127 | pagehound user-add walker --library Books --dow
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
 printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
 printf '%s\n' sample-local-127 | pagehound user-add librarian --library Match --library Empty
+if [ "${PAGEHOUND_TEST_EPUB_TOOL:-}" = yes ]; then
+    command -v mobitool >/dev/null
+    mkdir "$dir/drafts" "$dir/binder"
+    python3 tools/synthetic-mobi "$dir/drafts/Station Clock.mobi"
+    pagehound library-add Drafts "$dir/drafts"
+    printf '%s\n' sample-local-127 | pagehound user-add binder --library Drafts --download
+    pagehound promote-admin binder
+fi
 pagehound scan
 ffmpeg -v error -f lavfi -i color=c=teal:s=64x96 -frames:v 1 -threads 1 "$dir/portrait.jpg"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -136,6 +144,12 @@ PAGEHOUND_TEST_REJECT=yes tools/blood-linux test -k 'disposable Pagehound HTTPS 
 unset PAGEHOUND_TEST_REJECT
 mkdir "$dir/a" "$dir/b"
 export PAGEHOUND_TEST_CLIENTS="$dir"
+if [ "${PAGEHOUND_TEST_EPUB_TOOL:-}" = yes ]; then
+    bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+        -- tools/blood-linux test -k 'disposable Pagehound EPUB conversion' --timeout 160
+    python3 tools/synthetic-mobi "$dir/original.mobi"
+    cmp "$dir/original.mobi" "$dir/drafts/Station Clock.mobi"
+fi
 python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound HTTPS server' \
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180' \

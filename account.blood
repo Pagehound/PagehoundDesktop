@@ -51,7 +51,7 @@ struct Renew { refreshToken: str }
 struct LookChange { revision: str, theme: str, night: str, mode: str }
 
 @derive(Copy, Eq)
-enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Invite, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
+enum Job { Idle, Wave, WaveProbe, RetryWave, Art, Invite, ImportEpub, Conversion, NoResume, CheckFollow, Personal, SaveMarker, Jobs, CheckAnalysis, SaveAnalysis, SaveEdition, SaveCollection, RefreshLists, Transfer, ShareCover, Discover, Login, Capabilities, Catalog, Appearance, Activity, Reading, Renew, Logout, Biography, Cover, Ebook, LoadTiming, CheckText, CheckAudio, SavePlace, SaveEdit, RefreshEdit, CheckMedia, CheckDecisions, SaveLook, Conflict }
 
 @derive(std.Json)
 struct ReaderPreferences { revision: str, follow: str, highlight: bool }
@@ -75,8 +75,10 @@ struct Connection {
     renew_download: bool = false
     renewed_at: i64 = 0
     art: ArtEditor = ArtEditor {}
+    importer: ImportDesk = ImportDesk {}
+    import_receipt: str = ""
     invitation: Invitation = Invitation {}
-    invite_stale: bool = false
+    grants_stale: bool = false
     conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}
@@ -320,8 +322,10 @@ fn State.clear_remote(mut s: State, purge: bool = true) {
     s.net.originals = Originals {}
     s.net.renew_download = false
     s.net.close_art()
+    s.net.importer = ImportDesk {}
+    s.net.import_receipt = ""
     s.net.invitation = Invitation {}
-    s.net.invite_stale = false
+    s.net.grants_stale = false
     s.net.conversion = Conversion {}
     s.net.waves = WaveQueue {}
     s.net.curation = Curation {}
@@ -391,6 +395,7 @@ fn State.publish(mut s: State, catalog: Catalog) {
             if b.offer is .Some(o) { let _ = offers.insert(b.rating_scope(), o.clone()) }
         }
     }
+    let added = std.mem.take(mut s.net.import_receipt)
     s.clear_remote(false)
     s.net.known_follow = move known
     if back == .Profile || back == .Defaults { s.net.personal = move settings }
@@ -423,6 +428,12 @@ fn State.publish(mut s: State, catalog: Catalog) {
     s.net.get_reading = true
     s.net.job = .Appearance
     s.net.notice = std.mem.take(mut s.net.feedback)
+    if !added.is_empty() {
+        s.net.notice = "Couldn’t verify the new EPUB. Check the library before adding it again."
+        for b in s.books {
+            if b.ebook == added { s.net.notice = "Added ${b.title}."; break }
+        }
+    }
     if s.net.parked_upload.is_some() { s.net.notice = ""; s.resume_upload() }
     let item = std.mem.take(mut s.net.reopen)
     let edition = std.mem.replace(mut s.net.reopen_edition, false)

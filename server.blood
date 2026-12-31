@@ -59,6 +59,7 @@ fn State.request_for(s: State) -> Option<Request> {
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs | .WaveProbe | .RetryWave => s.work_request(bearer)
         .Art => c.art.request(s, bearer)
+        .ImportEpub => c.importer.request(s, bearer)
         .Invite => c.invitation.request(s, bearer)
         .Conversion => c.conversion.request(s, bearer)
         .SaveEdition => s.curation_request(bearer)
@@ -169,7 +170,7 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.retry = .NoResume
         return
     }
-    if s.net.update_pairs && s.net.invitation.page == .Closed && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
+    if s.net.update_pairs && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.mini.is_none() && s.current.is_none() && s.transfer_ready() && s.edit is .None &&
         s.preview.is_none() && s.net.personal.task == .Idle && s.net.marker_save.is_none() &&
         (s.settings == .Closed || s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile) {
         s.net.keep_settings = true
@@ -188,6 +189,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
         s.net.job = .SaveAnalysis
+    } else if s.net.importer.waiting() {
+        s.net.job = .ImportEpub
     } else if s.net.invitation.waiting() {
         s.net.job = .Invite
     } else if s.net.art.waiting() {
@@ -523,6 +526,9 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
         // A manage write has no idempotency key. Renew only to read a new form.
+        if job == .ImportEpub && (s.net.importer.page == .Creating || s.net.importer.page == .Sending) {
+            s.net.importer.list("Your session changed. Check the latest previews before continuing.")
+        }
         if job == .Invite && s.net.invitation.page == .Sending {
             s.net.invitation.reload("Your session changed. Review the libraries and enter the password again.")
         }
@@ -576,6 +582,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .ImportEpub { s.import_reply(-1, ""); return }
             if job == .Invite { s.invite_reply(-1, ""); return }
             if job == .Art { s.art_result(-1, []); return }
             if job == .Conversion { s.conversion_result(-1, ""); return }
@@ -647,6 +654,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }
+    if job == .ImportEpub { s.import_reply(code, bytes.to_str() ?? ""); return }
     if job == .Invite { s.invite_reply(code, bytes.to_str() ?? ""); return }
     if job == .Art { s.art_result(code, move bytes); return }
     if job == .Conversion { s.conversion_result(code, bytes.to_str() ?? ""); return }
@@ -876,6 +884,14 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
 // A rejected request never creates a handle to poll. Finish its local
 // journal transition now so the next frame can start the replacement load.
 fn State.request_failed(mut s: State) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.net.job == .ImportEpub {
+        s.net.job = .Idle
+        s.net.retry = .Idle
+        if !s.net.importer.bound(s) { s.net.importer = ImportDesk {}; return }
+        s.net.importer.list("Couldn’t send the request.")
+        s.net.importer.page = .Failed
+        return
+    }
     if s.net.job == .Invite && s.net.invitation.page == .Sending {
         s.net.job = .Idle
         s.net.retry = .Idle

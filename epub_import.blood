@@ -1,0 +1,262 @@
+namespace pagehound_desktop
+
+// Previews belong to /v1/manage. They never enter the reader, its history,
+// or the offline store. Only a new catalog can publish an added edition.
+@derive(Copy, Eq)
+enum ImportPage { Closed, Listing, Files, Creating, Reading, Excerpt, Contents, Confirm, Sending, Failed }
+
+enum ImportEvent {
+    Open
+    Back
+    Query { text: str }
+    Search
+    Pick { token: str }
+    Resume { id: str }
+    Contents
+    Section { spine: str }
+    Review { discard: bool }
+    Submit
+}
+
+struct ImportSource {
+    title: str
+    library: str
+    name: str
+    token: str
+}
+
+struct ImportPreview { title: str, id: str }
+struct ImportSection { label: str, spine: str }
+
+struct ImportDesk {
+    page: ImportPage = .Closed
+    origin: str = ""
+    server: Option<ServerId> = .None
+    actor: str = ""
+    query: str = ""
+    entered: str = ""
+    sources: Vec<ImportSource> = []
+    drafts: Vec<ImportPreview> = []
+    file: str = ""
+    preview: str = ""
+    revision: str = ""
+    spine: str = ""
+    title: str = ""
+    author: str = ""
+    chapter: str = ""
+    excerpt: str = ""
+    contents: str = ""
+    sections: Vec<ImportSection> = []
+    add: str = ""
+    discard: str = ""
+    removing: bool = false
+    processing: bool = false
+    message: str = ""
+}
+
+fn State.may_import(s: State) -> bool {
+    s.online() && s.net.catalog_ready && !s.net.grants_stale && s.net.import_receipt.is_empty() &&
+        s.net.account is .Some(a) && a.nativeManage && a.convert
+}
+
+fn ImportDesk.bound(q: ImportDesk, s: State) -> bool {
+    s.may_import() && s.settings == .Appearance && s.net.origin == q.origin && s.net.server == q.server &&
+        s.net.account is .Some(a) && a.userId == q.actor
+}
+
+fn ImportDesk.waiting(q: ImportDesk) -> bool {
+    q.page == .Listing || q.page == .Creating || q.page == .Reading || q.page == .Sending
+}
+
+fn ImportDesk.list(mut q: ImportDesk, notice: str = "") {
+    q = ImportDesk { page: .Listing, actor: q.actor.clone(), origin: q.origin.clone(), server: q.server.clone(),
+        processing: q.processing || q.page == .Creating, query: q.query.clone(), entered: q.query.clone(), message: notice.clone() }
+}
+
+fn ManageAction.import_action(a: ManageAction, key: str, count: u64, confirm: bool = false) -> bool {
+    a.id == key && a.values.len() == count && a.fields.is_empty() && a.image.is_empty() &&
+        a.destructive == (key == "discard") && a.confirmation.len() <= 1024 &&
+        (if confirm { !a.confirmation.trim().is_empty() } else { a.confirmation.is_empty() })
+}
+
+fn ImportDesk.load_files(mut q: ImportDesk, form: ManageForm, account: Account) -> GrantCheck {
+    if !form.revision.is_empty() || form.sections.len() < 2 || form.sections.len() > 101 ||
+        form.sections[0].actions.len() != 1 { return .Invalid }
+    let find = form.sections[0].actions[0]
+    if find.id != "search" || find.fields.len() != 1 || !find.values.is_empty() || find.destructive ||
+        !find.confirmation.is_empty() || find.fields[0].key != "q" || find.fields[0].kind != "text" ||
+        find.fields[0].value != q.query || !find.fields[0].choices.is_empty() { return .Invalid }
+    let taken = std.Set.new<str>()
+    let empty = false
+    for i in 1..form.sections.len() {
+        let row = form.sections[i]
+        if i == 1 && row.actions.is_empty() { empty = true; continue }
+        if row.actions.len() != 1 || row.title.trim().is_empty() || row.title.len() > 1024 { return .Invalid }
+        let a = row.actions[0]
+        if a.import_action("preview", 2) {
+            let .Some(library) = a.values.lookup("library") else { return .Invalid }
+            let .Some(file) = a.values.lookup("file") else { return .Invalid }
+            let name = std.text.lower(row.title)
+            if empty || q.sources.len() >= 50 || !edition_tag(file) ||
+                !(name.ends_with(".mobi") || name.ends_with(".azw3")) || name.contains("/") ||
+                !taken.insert(file.clone()) { return .Invalid }
+            if !account.offers(library, row.detail) { return .Changed }
+            q.sources.push(ImportSource { title: row.title.clone(), library, name: row.detail.clone(), token: file })
+        } else if a.import_action("read", 1) {
+            let .Some(id) = a.values.lookup("preview") else { return .Invalid }
+            if q.drafts.len() >= 50 || !safe_item(id) || !taken.insert(id.clone()) { return .Invalid }
+            q.drafts.push(ImportPreview { title: row.title.clone(), id })
+        } else { return .Invalid }
+    }
+    q.processing = false
+    q.page = .Files
+    .Ready
+}
+
+fn ImportDesk.load_preview(mut q: ImportDesk, form: ManageForm) -> bool {
+    if !edition_tag(form.revision) || (!q.revision.is_empty() && form.revision != q.revision) || form.sections.len() != 3 { return false }
+    let book = form.sections[0]
+    let sample = form.sections[1]
+    let index = form.sections[2]
+    if book.actions.len() != 2 || book.title.trim().is_empty() || book.title.len() > 960 || book.detail.len() > 960 ||
+        sample.title.len() > 960 || !sample.actions.is_empty() || sample.detail.len() > 14008 ||
+        (q.spine.is_empty() && sample.detail.trim().is_empty()) || index.title.len() > 256 ||
+        index.actions.is_empty() || index.actions.len() > 52 { return false }
+    let add = book.actions[0]
+    let discard = book.actions[1]
+    let .Some(id) = add.values.lookup("preview") else { return false }
+    if !add.import_action("add", 1, true) || !discard.import_action("discard", 1, true) ||
+        !safe_item(id) || (!q.preview.is_empty() && id != q.preview) || discard.values.lookup("preview") != .Some(id.clone()) { return false }
+    let links: Vec<ImportSection> = []
+    let seen = std.Set.new<str>()
+    for a in index.actions {
+        if !a.import_action("read", 2) || a.label.trim().is_empty() || a.label.len() > 980 ||
+            a.values.lookup("preview") != .Some(id.clone()) { return false }
+        let .Some(spine) = a.values.lookup("spine") else { return false }
+        let part: Option<u64> = try std.num.parse_u64(spine)
+        let .Some(n) = part else { return false }
+        if n >= 4096 || "$n" != spine || !seen.insert(spine.clone()) { return false }
+        links.push(ImportSection { label: a.label.clone(), spine })
+    }
+    if !q.spine.is_empty() && !seen.contains(q.spine) { return false }
+    q.sections = move links
+    q.preview = id
+    q.revision = form.revision.clone()
+    q.title = book.title.clone()
+    q.author = book.detail.clone()
+    q.chapter = sample.title.clone()
+    q.excerpt = sample.detail.clone()
+    q.contents = index.title.clone()
+    q.add = add.confirmation.clone()
+    q.discard = discard.confirmation.clone()
+    q.page = .Excerpt
+    true
+}
+
+fn ImportDesk.source(q: ImportDesk) -> Option<ImportSource> {
+    for item in q.sources { if item.token == q.file { return .Some(item.clone()) } }
+    .None
+}
+
+fn ImportDesk.offered(q: ImportDesk, spine: str) -> bool {
+    for link in q.sections { if link.spine == spine { return true } }
+    false
+}
+
+fn ImportDesk.request(q: ImportDesk, s: State, bearer: str) -> Option<Request> {
+    if !q.bound(s) || !q.waiting() { return .None }
+    let action = ""
+    let values = Map.new<str, str>()
+    if q.page == .Listing {
+        if q.query.len() > 512 { return .None }
+        if !q.query.is_empty() {
+            action = "search"
+            let _ = values.insert("q", q.query.clone())
+        }
+    } else if q.page == .Creating {
+        let .Some(item) = q.source() else { return .None }
+        if !(s.net.account is .Some(a) && a.offers(item.library, item.name)) { return .None }
+        action = "preview"
+        let _ = values.insert("file", item.token)
+        let _ = values.insert("library", item.library)
+    } else {
+        if !safe_item(q.preview) { return .None }
+        let _ = values.insert("preview", q.preview.clone())
+        if q.page == .Sending {
+            if !edition_tag(q.revision) || q.add.is_empty() || q.discard.is_empty() { return .None }
+            action = if q.removing { "discard" } else { "add" }
+        } else {
+            action = "read"
+            if !q.spine.is_empty() {
+                if !edition_tag(q.revision) || !q.offered(q.spine) { return .None }
+                let _ = values.insert("spine", q.spine.clone())
+            }
+        }
+    }
+    let body = "{\"area\":\"epub\""
+    if !action.is_empty() { body.push(",\"action\":\"$action\",\"values\":${std.json.encode(values)}") }
+    if !q.revision.is_empty() { body.push(",\"revision\":${std.json.encode(q.revision)}") }
+    body.push("}")
+    .Some(Request { method: 1, token: bearer.clone(), path: "/v1/manage", body,
+        timeout_ms: if q.page == .Creating { 120000 } else { 25000 } })
+}
+
+fn Connection.leave_import(mut c: Connection) {
+    // Give a final write the normal shutdown grace period, without starting a new request.
+    if c.job != .ImportEpub || c.request == 0 || c.importer.page != .Sending { c.importer = ImportDesk {} }
+}
+
+fn State.check_import(mut s: State, accepted: bool) {
+    s.net.import_receipt = s.net.importer.preview.clone()
+    s.net.importer = ImportDesk {}
+    s.net.update_pairs = true
+    s.net.notice = if accepted { "EPUB added." } else { "Check the library before adding this EPUB again." }
+    if s.mini.is_some() { s.net.notice.push(" The library will refresh when you close the player.") }
+}
+
+fn State.import_reply(mut s: State, code: i32, data: str) {
+    if !s.net.importer.bound(s) { s.net.importer = ImportDesk {}; return }
+    let stage = s.net.importer.page
+    if code == 200 && (try std.json.decode<ManageForm>(data)) is .Ok(form) {
+        if stage == .Sending && form.changed && form.sections.is_empty() {
+            if s.net.importer.removing { s.net.importer.list("Preview discarded.") }
+            else { s.check_import(true) }
+            return
+        }
+        if !form.changed && s.net.account is .Some(account) {
+            if stage == .Listing {
+                match s.net.importer.load_files(form, account) {
+                    .Ready => return
+                    .Invalid => {}
+                    .Changed => {
+                        s.net.importer = ImportDesk {}
+                        s.refresh_manage_grants(true, "The available libraries changed. Open Convert to EPUB again.")
+                        return
+                    }
+                }
+            }
+            if (stage == .Creating || stage == .Reading) && s.net.importer.load_preview(form) { return }
+        }
+    }
+    if code == 403 {
+        s.net.importer = ImportDesk {}
+        s.refresh_manage_grants(true, "Your permission to convert ebooks changed.")
+        return
+    }
+    let unsure = code <= 0 || code == 200 || code == 408 || code >= 500
+    if unsure && stage == .Sending && !s.net.importer.removing { s.check_import(false); return }
+    let reason = if code == 429 && s.net.importer.processing { "The server is busy. Your preview may still be processing. Check again shortly." }
+        else if code == 429 { "The server is busy. Check again shortly." }
+        else if code == 409 && stage == .Sending && !s.net.importer.removing { "The preview changed or the edition was already added. Check the library." }
+        else if code == 410 { "This preview expired. Choose the file again." }
+        else if code == 409 { "The file or preview changed. Check the available files." }
+        else if code == 404 { "This file or preview is no longer available." }
+        else if code == 422 && stage == .Creating { "Couldn’t convert this book. Choose a reflowable, DRM-free MOBI or AZW3." }
+        else if unsure && stage == .Creating { "The preview may still be processing. Check unfinished previews before trying again." }
+        else if unsure && stage == .Sending { "Couldn’t confirm whether the preview was discarded." }
+        else if stage == .Listing { "Couldn’t load the available files." }
+        else { "Couldn’t finish the request. Check the available files." }
+    s.net.importer.list(reason)
+    if stage == .Creating && !unsure { s.net.importer.processing = false }
+    s.net.importer.page = .Failed
+}

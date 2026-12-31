@@ -1,0 +1,26 @@
+"""Write one uncompressed, unprotected MOBI for the disposable converter test."""
+
+import sys
+import struct
+from pathlib import Path
+
+title = b"The Station Clock"
+body = b"<html><head><title>The Station Clock</title></head><body><h1>Platform Four</h1><p>The last train had gone. The clock was still ticking.</p><p>Mara put the parcel down and listened.</p></body></html>"
+# PalmDOC and MOBI version 6 headers, one text record, one end marker.
+header = bytearray(248)
+struct.pack_into(">HHIHHHH", header, 0, 1, 0, len(body), 1, 4096, 0, 0)
+struct.pack_into(">4s5I", header, 16, b"MOBI", 232, 2, 65001, 1234567, 6)
+for offset in [*range(40, 80, 4), 108, 164, 244]:
+    struct.pack_into(">I", header, offset, 0xffffffff)
+struct.pack_into(">7I", header, 80, 1, len(header), len(title), 1033, 0, 0, 6)
+struct.pack_into(">HH", header, 192, 1, 1)
+records = (header + title + b"\0"*16, body, b"\xe9\x8e\r\n")
+directory = bytearray(78)
+directory[:len(title)] = title
+directory[60:68] = b"BOOKMOBI"
+struct.pack_into(">H",directory,76,len(records))
+start = 80 + 8*len(records)
+for i, record in enumerate(records):
+    directory.extend(struct.pack(">II", start, i*2))
+    start += len(record)
+Path(sys.argv[1]).write_bytes(directory + b"\0\0" + b"".join(records))

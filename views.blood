@@ -41,6 +41,10 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .Art { event: .Open { .. } } => .Some(.Image)
         .Art { event: .Find } | .Art { event: .Submit } => .Some(.Search)
         .Art { event: .Pick } => .Some(.Upload)
+        .ImportEpub { event: .Back } => .Some(if label == "Settings" { .Settings } else if label == "Files" { .Folder } else { .Book })
+        .ImportEpub { event: .Search } => .Some(.Search)
+        .ImportEpub { event: .Contents } => .Some(.Contents)
+        .ImportEpub { event: .Review { discard: false } } => .Some(.Plus)
         .Invite { event: .Back } => .Some(.Settings)
         .Invite { event: .Submit { .. } } => .Some(.AddReader)
         .Curate { event: .Join { .. } } => .Some(.Narration)
@@ -295,6 +299,10 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
         folder_review(mut v, folder, t, width)
         return
     }
+    if s.net.importer.page != .Closed {
+        import_screen(mut v, s, t, margin, width)
+        return
+    }
     if s.net.invitation.page != .Closed {
         invite_screen(mut v, s, t, margin, width)
         return
@@ -459,7 +467,7 @@ priv fn minimized_player(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) 
     let shape = width >= 720.0 && s.audio_mode() == .Listen && b.frames() > 0 && !p.changed_recording()
     v.rect("player-rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
     v.row("mini-player", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 8.0), gap: 8.0 }) { mut v =>
-        let navigate = s.net.conversion.page == .Closed && s.net.invitation.page == .Closed && s.net.originals.files.is_empty()
+        let navigate = s.net.conversion.page == .Closed && s.net.importer.page == .Closed && s.net.invitation.page == .Closed && s.net.originals.files.is_empty()
         let back = navigate && s.can_return_audio()
         let surface = v.style(if back { ui.Style { radius: 8.0, hover_bg: .Some(t.tint(0.06)), pressed_bg: .Some(t.tint(0.14)) } }
             else { ui.Style {} })

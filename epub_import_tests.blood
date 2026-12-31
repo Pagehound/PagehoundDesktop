@@ -1,0 +1,331 @@
+namespace pagehound_desktop
+
+test "disposable Pagehound EPUB conversion reviews, recovers, discards and publishes a real book" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [], settings: .Account }
+        assert !s.may_import()
+        if std.sys.Env.var("PAGEHOUND_TEST_EPUB_TOOL") != .Some("yes") { return }
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        s.login.home = "$root/binder/"
+        defer HTTPS.drop(s.net.request)
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "binder"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert s.may_import() && s.books.is_empty()
+        s.settings = .Appearance
+        let c = ui.Cmds.new<Msg>()
+        s.import_event(.Open, mut c)
+        exchange(mut s)
+        assert s.net.importer.page == .Files && s.net.importer.sources.len() == 1
+        for remove in [true, false] {
+            s.import_event(.Query { text: " Station " }, mut c)
+            s.import_event(.Search, mut c)
+            exchange(mut s)
+            assert s.net.importer.sources.len() == 1 && s.net.importer.drafts.is_empty()
+            let source = s.net.importer.sources[0].clone()
+            assert source.title == "Station Clock.mobi" && source.name == "Drafts"
+            s.import_event(.Pick { token: source.token.clone() }, mut c)
+            exchange(mut s)
+            assert s.net.importer.page == .Excerpt
+            assert s.net.importer.excerpt.contains("parcel")
+            let id = s.net.importer.preview.clone()
+            s.import_event(.Back, mut c)
+            exchange(mut s)
+            assert s.net.importer.drafts.len() == 1 && s.net.importer.drafts[0].id == id
+            s.import_event(.Resume { id: id.clone() }, mut c)
+            exchange(mut s)
+            assert s.net.importer.page == .Excerpt && s.net.importer.source().is_none()
+            s.import_event(.Contents, mut c)
+            s.import_event(.Section { spine: s.net.importer.sections[0].spine.clone() }, mut c)
+            exchange(mut s)
+            assert s.net.importer.page == .Excerpt && s.net.importer.preview == id
+            s.import_event(.Review { discard: remove }, mut c)
+            assert s.net.importer.page == .Confirm && !s.net.importer.waiting()
+            assert s.books.is_empty() && s.net.progress.pending.is_none()
+            s.import_event(.Submit, mut c)
+            exchange(mut s)
+            if remove { assert s.net.importer.page == .Files && s.net.importer.drafts.is_empty() && s.books.is_empty() }
+            else {
+                assert s.net.importer.page == .Closed && s.settings == .Appearance && s.books.len() == 1
+                assert s.books[0].ebook == id && s.net.import_receipt.is_empty()
+            }
+        }
+    }
+}
+
+priv fn import_start() -> State {
+    let s = manager()
+    let .Some(a) = s.net.account.clone() else { assert false; return move s }
+    a.convert = true
+    s.net.account = .Some(move a)
+    let c = ui.Cmds.new<Msg>()
+    s.import_event(.Open, mut c)
+    s.schedule()
+    assert s.net.job == .ImportEpub && s.request_for() is .Some(r) && r.path == "/v1/manage" && r.body == "{\"area\":\"epub\"}"
+    move s
+}
+
+priv fn import_list(n: u64 = 1) -> str {
+    let find = "{\"actions\":[{\"id\":\"search\",\"label\":\"Search\",\"fields\":[{\"key\":\"q\",\"kind\":\"text\"}]}]}"
+    let rows: Vec<str> = [find]
+    for i in 0..n {
+        let token = test_digest("$i")
+        let file = "{\"id\":\"preview\",\"label\":\"Create preview\",\"values\":{\"file\":\"$token\",\"library\":\"lib-0\"}}"
+        rows.push("{\"title\":\"Station $i.AZW3\",\"detail\":\"Library 0\",\"actions\":[$file]}")
+    }
+    if n == 0 { rows.push("{\"actions\":[]}") }
+    rows.push("{\"title\":\"The Station Clock\",\"actions\":[{\"id\":\"read\",\"label\":\"Open\",\"values\":{\"preview\":\"draft\"}}]}")
+    "{\"changed\":false,\"sections\":[${std.text.join(rows, ",")}]}"
+}
+
+priv fn import_review() -> str {
+    let add = "{\"id\":\"add\",\"label\":\"Add edition\",\"values\":{\"preview\":\"draft\"},\"confirmation\":\"Add to the library?\"}"
+    let discard = "{\"id\":\"discard\",\"label\":\"Discard\",\"values\":{\"preview\":\"draft\"},\"destructive\":true,\"confirmation\":\"Discard this preview?\"}"
+    let header = "{\"title\":\"The Station Clock\",\"actions\":[$add,$discard]}"
+    let excerpt = "{\"title\":\"Platform Four\",\"detail\":\"The last train had gone.\"}"
+    let links: Vec<str> = []
+    for i in 0..51 {
+        links.push("{\"id\":\"read\",\"label\":\"Platform $i\",\"values\":{\"preview\":\"draft\",\"spine\":\"$i\"}}")
+    }
+    let index = "{\"title\":\"Contents\",\"actions\":[${std.text.join(links, ",")}]}"
+    "{\"changed\":false,\"revision\":\"${test_digest("rev")}\",\"sections\":[$header,$excerpt,$index]}"
+}
+
+priv fn import_ready() -> State {
+    let s = import_start()
+    let c = ui.Cmds.new<Msg>()
+    reply(mut s, 200, import_list())
+    s.import_event(.Pick { token: test_digest("0") }, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.timeout_ms == 120000 && r.body.contains(test_digest("0")) && !r.body.contains("Station")
+    reply(mut s, 200, import_review())
+    assert s.net.importer.page == .Excerpt
+    move s
+}
+
+test "EPUB files require a granted library and an offered token, never a path" {
+    let c = ui.Cmds.new<Msg>()
+    let s = manager()
+    s.import_event(.Open, mut c)
+    assert s.net.importer.page == .Closed
+    let revoked = import_start()
+    revoked.net.origin = "https://changed.example.org"
+    revoked.import_event(.Back, mut c)
+    assert revoked.net.job == .Idle && revoked.net.importer.page == .Closed
+    let files = import_list()
+    for changed in [files.replace("lib-0", "own"), files.replace("Library 0", "Elsewhere")] {
+        let t = import_start()
+        reply(mut t, 200, changed)
+        assert t.net.importer.page == .Closed && t.net.reload && t.net.keep_settings && !t.may_import()
+    }
+    for invalid in [files.replace("AZW3", "zip"),
+        files.replace(test_digest("0"), "/path"), files.replace("draft", "../draft"), files.replace("preview\"", "delete\""), import_list(51)] {
+        let t = import_start()
+        reply(mut t, 200, invalid)
+        assert t.net.importer.page == .Failed && t.net.importer.sources.is_empty()
+    }
+    let t = import_start()
+    reply(mut t, 200, import_list(50))
+    assert t.net.importer.sources.len() == 50
+    t.import_event(.Pick { token: test_digest("other") }, mut c)
+    assert t.net.importer.page == .Files
+    t.import_event(.Query { text: "clock" }, mut c)
+    t.import_event(.Search, mut c)
+    t.schedule()
+    assert t.request_for() is .Some(r) && r.body.contains("\"q\":\"clock\"")
+    reply(mut t, 200, import_list(0).replace("\"kind\":\"text\"", "\"kind\":\"text\",\"value\":\"clock\""))
+    assert t.net.importer.page == .Files && t.net.importer.drafts.len() == 1
+    t.import_event(.Resume { id: "draft" }, mut c)
+    t.schedule()
+    assert t.request_for() is .Some(r) && r.body.contains("\"preview\":\"draft\"") && !r.body.contains("clock") && !r.body.contains("revision")
+    t.net.origin = "https://elsewhere.example.org"
+    assert t.request_for().is_none()
+    reply(mut t, 200, import_review())
+    assert t.net.importer.page == .Closed
+}
+
+test "EPUB contents require the same preview revision and only offered sections" {
+    let c = ui.Cmds.new<Msg>()
+    let review = import_review()
+    for data in [review.replace("draft", "another"), review.replace(test_digest("rev"), test_digest("changed")),
+        review.replace("Discard this preview?", ""), review.replace("\"destructive\":true", "\"destructive\":false"),
+        review.replace("\"spine\":\"50\"", "\"spine\":\"4096\""), review.replace("\"spine\":\"0\"", "\"spine\":\"7\"")] {
+        let s = import_ready()
+        s.import_event(.Contents, mut c)
+        s.import_event(.Section { spine: "4095" }, mut c)
+        assert s.net.importer.page == .Contents
+        s.import_event(.Section { spine: "50" }, mut c)
+        s.schedule()
+        assert s.request_for() is .Some(r) && r.body.contains("\"spine\":\"50\"") && r.body.contains(test_digest("rev"))
+        reply(mut s, 200, data)
+        assert s.net.importer.page == .Failed && s.net.importer.preview.is_empty()
+    }
+    let s = import_ready()
+    s.import_event(.Contents, mut c)
+    s.import_event(.Section { spine: "5" }, mut c)
+    s.schedule()
+    reply(mut s, 200, review.replace("The last train had gone.", ""))
+    assert s.net.importer.page == .Excerpt && s.net.importer.excerpt.is_empty() && s.net.progress.pending.is_none()
+}
+
+test "EPUB confirmation cannot replay on renewal, changed sources or uncertain writes" {
+    let c = ui.Cmds.new<Msg>()
+    for code in [401i32, 403, 409, 410, 422, 503, -1, 200] {
+        let s = import_ready()
+        s.import_event(.Submit, mut c)
+        assert s.net.importer.page == .Excerpt
+        s.import_event(.Review { discard: false }, mut c)
+        s.import_event(.Back, mut c)
+        assert s.net.importer.page == .Excerpt
+        s.import_event(.Review { discard: false }, mut c)
+        s.import_event(.Submit, mut c)
+        s.schedule()
+        assert s.request_for() is .Some(r) && r.body.contains("\"action\":\"add\"") && r.body.contains(test_digest("rev"))
+        reply(mut s, code, "{}")
+        assert !s.net.importer.waiting() || s.net.importer.page == .Listing
+        if code == 401 {
+            assert s.net.job == .Renew && s.net.importer.page == .Listing
+            assert s.net.importer.request(s, "new") is .Some(r) && !r.body.contains("add")
+        } else if code == 409 || code == 410 || code == 422 {
+            assert s.net.importer.page == .Failed && s.net.import_receipt.is_empty()
+        } else if code == 403 {
+            assert s.net.reload && !s.may_import() && s.net.feedback.contains("permission")
+        } else {
+            assert s.net.importer.page == .Closed && s.net.update_pairs && !s.may_import()
+            assert s.net.import_receipt == "draft"
+        }
+    }
+}
+
+test "EPUB keyboard reaches the last file and every section, with Escape to cancel" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for w in [320.0f32, 840.0] {
+            let s = import_start()
+            reply(mut s, 200, import_list(12))
+            let scene = ui.Scene.new<Msg>(w, 480.0)
+            let shell = ui.FakeShell {}
+            let c = ui.Cmds.new<Msg>()
+            let root = ui.key("window").child("page").child("epub")
+            s.net.request = 1
+            s.import_focus(mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, root.child("search").child("query"))
+            for _ in 0..14 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("file-${test_digest("11")}"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.importer.page == .Creating
+            s.net.job = .ImportEpub
+            reply(mut s, 200, import_review())
+            s.import_event(.Contents, mut c)
+            settle_form(mut s, mut scene, mut shell)
+            for _ in 0..51 { form_key(mut s, mut scene, mut shell, .Tab) }
+            expect_in_view(scene, root, root.child("part-50"))
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.importer.page == .Excerpt
+            s.import_event(.Review { discard: true }, mut c)
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.importer.page == .Excerpt
+        }
+    }
+}
+
+test "EPUB preview interruption and discard never silently repeat a write" {
+    let c = ui.Cmds.new<Msg>()
+    for status in [401i32, 409, 422, -1] {
+        let s = import_start()
+        reply(mut s, 200, import_list())
+        s.import_event(.Pick { token: test_digest("0") }, mut c)
+        s.schedule()
+        reply(mut s, status)
+        assert s.net.importer.file.is_empty()
+        if status == 401 { assert s.net.job == .Renew && s.net.importer.page == .Listing }
+        else {
+            assert s.net.importer.page == .Failed
+            s.import_event(.Search, mut c)
+            s.schedule()
+            assert s.request_for() is .Some(r) && r.body == "{\"area\":\"epub\"}"
+        }
+        let t = import_ready()
+        t.import_event(.Review { discard: true }, mut c)
+        t.import_event(.Submit, mut c)
+        t.schedule()
+        assert t.request_for() is .Some(r) && r.body.contains("\"action\":\"discard\"")
+        reply(mut t, status)
+        assert t.net.import_receipt.is_empty() && t.net.importer.preview.is_empty() && t.net.importer.page != .Sending
+    }
+}
+
+test "EPUB reconciliation waits for playback and uses the returned edition ID" {
+    let c = ui.Cmds.new<Msg>()
+    let s = import_ready()
+    s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: test_generation("voice"),
+        mode: .Listen, trigger: ui.Id.none() })
+    s.player.playing = true
+    s.import_event(.Review { discard: false }, mut c)
+    s.import_event(.Submit, mut c)
+    s.schedule()
+    reply(mut s, -1)
+    s.schedule()
+    assert s.net.update_pairs && s.net.import_receipt == "draft" && s.net.job != .Catalog
+    assert s.player.playing && s.mini.is_some() && !s.may_import()
+    s.player.playing = false
+    s.mini = .None
+    s.schedule()
+    assert s.net.job == .Catalog && s.net.keep_settings
+    reply(mut s, 503)
+    assert s.net.job == .Idle && s.net.keep_settings && s.net.import_receipt == "draft"
+    assert s.account_event(.Reload, mut c) && s.net.job == .Catalog
+    assert s.request_for() is .Some(req) && req.path.starts_with("/v1/catalog")
+    reply(mut s, 410)
+    assert s.net.job == .Catalog && s.net.import_receipt == "draft"
+    s.suspend_catalog(true)
+    assert s.net.import_receipt == "draft"
+    let book = catalog_edition("draft", false, "")
+    book.pair = .None
+    s.publish(Catalog { items: [book] })
+    assert s.net.notice.starts_with("Added ") && s.net.import_receipt.is_empty()
+    s.net.import_receipt = "absent"
+    s.net.keep_settings = true
+    s.net.job = .Catalog
+    reply(mut s, 503)
+    assert s.account_event(.Reload, mut c) && s.net.job == .Catalog
+    s.publish(Catalog { items: [] })
+    assert s.net.notice.contains("verify") && s.net.import_receipt.is_empty()
+    s.net.import_receipt = "earlier"
+    s.disconnect("Signed out.")
+    assert s.net.import_receipt.is_empty()
+}
+
+test "closing a running EPUB preview can recover after the converter was busy" {
+    let s = import_start()
+    let c = ui.Cmds.new<Msg>()
+    reply(mut s, 200, import_list())
+    s.import_event(.Pick { token: test_digest("0") }, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"action\":\"preview\"")
+    s.net.request = 4
+    s.import_event(.Back, mut c)
+    assert s.net.request == 0
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body == "{\"area\":\"epub\"}"
+    reply(mut s, 429)
+    assert s.net.importer.page == .Failed && !s.net.importer.waiting() &&
+        s.net.importer.message.contains("busy") && s.net.importer.message.contains("processing")
+    s.import_event(.Search, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body == "{\"area\":\"epub\"}"
+    reply(mut s, 200, import_list(0))
+    assert s.net.importer.page == .Files && s.net.importer.drafts.len() == 1
+    s.import_event(.Resume { id: "draft" }, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"action\":\"read\"")
+    reply(mut s, 200, import_review())
+    assert s.net.importer.page == .Excerpt
+}

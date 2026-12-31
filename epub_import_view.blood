@@ -1,0 +1,193 @@
+namespace pagehound_desktop
+
+fn State.import_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let page = ui.key("window").child("page")
+    let stage = s.net.importer.page
+    if stage == .Closed {
+        if s.settings == .Appearance {
+            let account = page.child("settings").child("appearance").child("account")
+            s.form_target(account.child(if s.may_import() { "epub" } else { "profile" }), mut cmds)
+        }
+        return
+    }
+    if stage == .Sending { return }
+    if stage == .Files { s.form_target(page.child("epub").child("search").child("query"), mut cmds); return }
+    let key = match stage {
+        .Listing | .Failed => "Settings"
+        .Contents | .Confirm => "Preview"
+        _ => "Files"
+    }
+    s.form_target(page.child("epub").child(key), mut cmds)
+}
+
+fn State.import_event(mut s: State, event: ImportEvent, mut cmds: ui.Cmds<Msg>) {
+    let q = s.net.importer
+    if q.page == .Closed {
+        if event is .Open && s.may_import() && s.settings == .Appearance && s.preview.is_none() &&
+            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload &&
+            s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
+            s.net.importer = ImportDesk { page: .Listing, origin: s.net.origin.clone(), server: s.net.server.clone(), actor: a.userId.clone() }
+            s.import_focus(mut cmds)
+        }
+        return
+    }
+    if q.page == .Sending { return }
+    let step = q.page
+    let bound = q.bound(s)
+    if event is .Back || !bound {
+        if s.net.job == .ImportEpub {
+            s.net.request = 0
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.job == .Renew && s.net.retry == .ImportEpub { s.net.retry = .NoResume }
+        if !bound { s.net.importer = ImportDesk {} }
+        else if step == .Confirm || step == .Contents { s.net.importer.page = .Excerpt }
+        else if step == .Creating { s.net.importer.list("The preview may still be processing. Check unfinished previews before trying again.") }
+        else if step == .Excerpt || step == .Reading { s.net.importer.list() }
+        else { s.net.importer = ImportDesk {} }
+    } else if event is .Search && (step == .Files || step == .Failed) {
+        if q.entered.trim().len() > 512 { s.net.importer.message = "Shorten the file name." }
+        else { s.net.importer.query = q.entered.trim().clone(); s.net.importer.list() }
+    } else if step == .Files {
+        if event is .Query { text } {
+            s.net.importer.entered = text.clone()
+            s.net.importer.message = ""
+            return
+        }
+        if event is .Pick { token } {
+            for item in q.sources {
+                if item.token == token {
+                    s.net.importer.file = token.clone()
+                    s.net.importer.page = .Creating
+                    break
+                }
+            }
+        } else if event is .Resume { id } {
+            for item in q.drafts {
+                if item.id == id {
+                    s.net.importer.preview = id.clone()
+                    s.net.importer.page = .Reading
+                    break
+                }
+            }
+        }
+    } else if step == .Excerpt {
+        if event is .Contents { s.net.importer.page = .Contents }
+        if event is .Review { discard } {
+            s.net.importer.removing = discard
+            s.net.importer.page = .Confirm
+        }
+    } else if step == .Contents && event is .Section { spine } && q.offered(spine) {
+        s.net.importer.spine = spine.clone()
+        s.net.importer.page = .Reading
+    } else if step == .Confirm && event is .Submit { s.net.importer.page = .Sending }
+    if step != s.net.importer.page { s.import_focus(mut cmds) }
+}
+
+fn import_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f32) {
+    let q = s.net.importer
+    if q.page != .Sending { v.key(.Escape, ui.Mods {}, .ImportEpub { event: .Back }) }
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
+        style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        form_tabs(mut v)
+        v.scroll("epub", ui.Box { w: .Fixed { pt: std.num.min<f32>(width, 660.0) }, h: .Fill,
+            pad: ui.Insets.xy(0.0, 22.0), gap: 14.0 }) { mut v =>
+            if q.page != .Sending {
+                let back = match q.page {
+                    .Files | .Listing | .Failed => "Settings"
+                    .Contents | .Confirm => "Preview"
+                    _ => "Files"
+                }
+                action(mut v, t, back, .ImportEpub { event: .Back })
+            }
+            if q.waiting() {
+                let status = match q.page {
+                    .Creating => "Creating preview…"
+                    .Reading => "Opening preview…"
+                    .Sending => if q.removing { "Discarding preview…" } else { "Adding EPUB…" }
+                    _ => "Looking for ebooks…"
+                }
+                account_text(mut v, t, "working", status)
+                v.describe_live_polite()
+                return
+            }
+            let title = match q.page {
+                .Contents => q.contents.clone()
+                .Files | .Failed => "Convert to EPUB"
+                _ => q.title.clone()
+            }
+            v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+            v.describe_heading()
+            if !q.message.is_empty() {
+                account_text(mut v, t, "notice", q.message)
+                v.describe_live_polite()
+            }
+            if q.page == .Failed { action(mut v, t, "Check files", .ImportEpub { event: .Search }, true) }
+            if q.page == .Files { import_sources(mut v, t, q, width) }
+            if q.page == .Excerpt { import_excerpt(mut v, t, q, width, s.options) }
+            if q.page == .Contents {
+                for link in q.sections {
+                    settings_action(mut v, t, "part-${link.spine}", link.label, .Book, .ImportEpub { event: .Section { spine: link.spine.clone() } })
+                }
+            }
+            if q.page == .Confirm {
+                if q.source() is .Some(source) { account_text(mut v, t, "target", shared_label(source.name)) }
+                account_text(mut v, t, "confirm", if q.removing { q.discard.clone() } else { q.add.clone() })
+                action(mut v, t, if q.removing { "Discard preview" } else { "Add edition" }, .ImportEpub { event: .Submit }, true)
+            }
+        }
+        if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+    }
+}
+
+fn import_sources(mut v: ui.View<Msg>, t: Palette, q: ImportDesk, width: f32) {
+    let spec = field_style(mut v, t)
+    v.row("search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("query", if width < 380.0 { "File name" } else { "Find a MOBI or AZW3 file" }, q.entered, spec,
+            |move text| { .ImportEpub { event: .Query { text: move text } } })
+        v.describe_label("Find a MOBI or AZW3 by file name")
+        v.on_key(.Enter, ui.Mods {}, .ImportEpub { event: .Search })
+        action(mut v, t, "Search", .ImportEpub { event: .Search })
+    }
+    if !q.drafts.is_empty() {
+        v.text("drafts", "Unfinished previews", v.style(type_style(t.ink, 20.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        for draft in q.drafts {
+            settings_action(mut v, t, "draft-${draft.id}", draft.title, .Book, .ImportEpub { event: .Resume { id: draft.id.clone() } })
+        }
+    }
+    if q.sources.is_empty() { account_text(mut v, t, "empty", "No matching MOBI or AZW3 files.") }
+    else {
+        v.text("files", "Create preview", v.style(type_style(t.ink, 20.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        if q.sources.len() == 50 { account_text(mut v, t, "limit", "Showing the first 50 files. Search by name to narrow the list.") }
+        for item in q.sources {
+            settings_action(mut v, t, "file-${item.token}", item.title, .Convert, .ImportEpub { event: .Pick { token: item.token.clone() } }, shared_label(item.name))
+        }
+    }
+}
+
+fn import_actions(mut v: ui.View<Msg>, t: Palette, q: ImportDesk) {
+    action(mut v, t, "Add edition", .ImportEpub { event: .Review { discard: false } }, true)
+    if q.sections.len() > 1 { action(mut v, t, "Contents", .ImportEpub { event: .Contents }) }
+    action(mut v, t, "Discard preview", .ImportEpub { event: .Review { discard: true } })
+}
+
+fn import_excerpt(mut v: ui.View<Msg>, t: Palette, q: ImportDesk, width: f32, reading: Reading) {
+    if !q.author.is_empty() && q.author != q.title { account_text(mut v, t, "author", q.author) }
+    if width < 500.0 {
+        v.col("actions", ui.Box { gap: 4.0 }) { mut v => import_actions(mut v, t, q) }
+    } else {
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v => import_actions(mut v, t, q) }
+    }
+    if q.sections.len() > 1 && !q.chapter.is_empty() && q.chapter != q.title && !q.excerpt.starts_with(q.chapter) {
+        v.text_box("section", q.chapter, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))
+        v.describe_heading()
+    }
+    if q.excerpt.is_empty() { account_text(mut v, t, "empty", "This section has no text.") }
+    else {
+        let style = v.style(type_style(t.ink, reading.size.to_f32(), reading.face.native()))
+        let paragraphs = std.text.split(q.excerpt, "\n\n")
+        for i in 0..paragraphs.len() { v.text_box("passage-$i", paragraphs[i], .Fill, .Hug, style) }
+    }
+}

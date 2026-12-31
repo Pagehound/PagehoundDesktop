@@ -307,7 +307,11 @@ fn State.remember_view(mut s: State) {
 fn State.await_catalog(mut s: State, purge: bool) {
     s.remember_view()
     let pending = std.mem.replace(mut s.net.refresh_view, .None)
+    // A failed refresh is not a sign-out. A lost Add reply still needs a
+    // catalog from this account before the user can start another conversion.
+    let receipt = std.mem.take(mut s.net.import_receipt)
     s.clear_remote(purge)
+    s.net.import_receipt = move receipt
     s.net.refresh_view = move pending
 }
 
