@@ -23,34 +23,45 @@ fn State.close_comparison(mut s: State) {
 
 fn Edition.marked_at(ed: Edition, op: PlaceChange) -> bool {
     for m in ed.bookmarks {
-        if m.spine == .Some(op.spine) && m.paragraph == op.paragraph { return true }
+        if ed.kind == "audio" {
+            if std.f64.abs(m.seconds - op.seconds) < 0.001 { return true }
+        } else if m.spine == .Some(op.spine) && m.paragraph == op.paragraph { return true }
     }
     false
 }
 
 fn State.can_mark_offline(s: State, b: Book, p: Pending) -> bool {
     let .Some(n) = s.offline_row(b) else { return false }
-    let .Some(j) = b.edition_index(b.ebook) else { return false }
-    let ed = b.editions[j]
     let op = p.request
-    !s.kept.index.books[n].same_pair(b, ed) && !b.on_hold() && !ed.marked_at(op) &&
-        s.net.read_error.is_empty() && !b.unreadable.contains(op.spine) &&
-        find_position(b.positions, Place { spine: .Some(op.spine), paragraph: op.paragraph }).is_some()
+    let .Some(j) = b.edition_index(op.item) else { return false }
+    let ed = b.editions[j]
+    let k = s.kept.index.books[n]
+    k.edition.item == op.item && !k.same_pair(b, ed) && !b.on_hold() && !ed.marked_at(op) &&
+        s.net.read_error.is_empty() && b.preview_ready(ed, op)
+}
+
+fn Book.preview_ready(b: Book, ed: Edition, op: PlaceChange) -> bool {
+    if ed.kind == "audio" { return std.f64.is_finite(op.seconds) && op.seconds >= 0.0 && op.seconds <= ed.length_seconds() + 0.001 }
+    !b.unreadable.contains(op.spine) && find_position(b.positions, Place { spine: .Some(op.spine), paragraph: op.paragraph }).is_some()
 }
 
 fn KeptBook.observation_id(k: KeptBook, scope: str) -> str {
     let parts: Vec<str> = [k.key(scope), "${k.revision}", std.json.encode(k.position)]
+    if k.sound is .Some(a) { parts.push("${a.frame}/${a.finished}") }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
 }
 
 fn State.offline_row(s: State, b: Book) -> Option<u64> {
-    if !s.online() || b.ebook.is_empty() || s.kept.index.books.is_empty() { return .None }
-    let .Some(n) = s.kept.index.find(b.ebook) else { return .None }
-    let k = s.kept.index.books[n]
-    if !k.changed || k.position.is_none() || s.kept.index.scope != s.kept_scope() { return .None }
-    let .Some(j) = b.edition_index(b.ebook) else { return .None }
-    if !k.matches(b.editions[j], s.net.advertised) { return .None }
-    .Some(n)
+    if !s.online() || s.kept.index.books.is_empty() { return .None }
+    for id in [b.ebook.clone(), b.audio.clone()] {
+        if id.is_empty() { continue }
+        let .Some(n) = s.kept.index.find(id) else { continue }
+        let k = s.kept.index.books[n]
+        if !k.changed || (k.position.is_none() && k.sound.is_none()) || s.kept.index.scope != s.kept_scope() { continue }
+        let .Some(j) = b.edition_index(id) else { continue }
+        if k.matches(b.editions[j], s.net.advertised) { return .Some(n) }
+    }
+    .None
 }
 
 fn State.review_draft(s: State, b: Book) -> Option<Pending> {
@@ -59,26 +70,33 @@ fn State.review_draft(s: State, b: Book) -> Option<Pending> {
         !s.net.progress.problem.is_empty() || s.net.progress.changed || s.net.reload { return .None }
     let .Some(n) = s.offline_row(b) else { return .None }
     let k = s.kept.index.books[n]
-    let .Some(point) = k.position else { return .None }
-    let .Some(j) = b.edition_index(b.ebook) else { return .None }
+    let .Some(j) = b.edition_index(k.edition.item) else { return .None }
     let ed = b.editions[j]
     let .Some(identity) = b.change("follow", j) else { return .None }
     let proof = OfflineProof { scope: s.kept.index.scope.clone(), observation: k.observation_id(s.kept.index.scope), source: ed.stamp(s.net.advertised) }
-    let op = PlaceChange { item: b.ebook.clone(), generation: ed.generation.clone(), base: ed.revision(),
-        spine: point.spine, paragraph: point.paragraph, pairRevision: ed.pairRevision, followRevision: ed.followRevision,
-        otherGeneration: identity.otherGeneration.clone() }
+    let op = PlaceChange { item: ed.id.clone(), generation: ed.generation.clone(), base: ed.revision(),
+        pairRevision: ed.pairRevision, followRevision: ed.followRevision, otherGeneration: identity.otherGeneration.clone() }
+    if k.sound is .Some(sound) {
+        op.seconds = sound.frame.to_f64() / RATE.to_f64()
+        op.finished = sound.finished
+    } else if k.position is .Some(point) {
+        op.spine = point.spine
+        op.paragraph = point.paragraph
+    } else { return .None }
     if ed.pair is .Some(id) {
         let .Some(m) = b.edition_index(id) else { return .None }
         op.otherBase = b.editions[m].revision()
         proof.mate = .Some(b.editions[m].stamp(s.net.advertised))
     }
-    .Some(Pending { request: move op, intent: .Some(PlaceIntent { verb: "offline", ebook: true, offline: .Some(move proof) }) })
+    .Some(Pending { request: move op, intent: .Some(PlaceIntent { verb: "offline", ebook: ed.kind == "epub", offline: .Some(move proof) }) })
 }
 
 fn Book.valid_offline(b: Book, j: u64, op: PlaceChange, intent: PlaceIntent) -> bool {
     let .Some(proof) = intent.offline else { return false }
     let ed = b.editions[j]
-    if !intent.ebook || ed.kind != "epub" || !edition_tag(proof.observation) || op.finished || op.anchor.is_some() ||
+    if intent.ebook != (ed.kind == "epub") || (intent.ebook && op.finished) || (!intent.ebook &&
+        (ed.kind != "audio" || op.spine != 0 || op.paragraph != 0 || !b.preview_ready(ed, op))) { return false }
+    if !edition_tag(proof.observation) || op.anchor.is_some() ||
         !op.mapId.is_empty() || intent.reset || b.on_hold() || proof.source != ed.stamp(proof.source.audience.is_some()) { return false }
     if ed.pair is .Some(id) {
         let .Some(k) = b.edition_index(id) else { return false }
@@ -96,9 +114,10 @@ fn Pending.comparison_id(p: Pending) -> str {
 fn State.can_use_offline(s: State, b: Book, p: Pending) -> bool {
     let op = p.request
     let .Some(n) = s.offline_row(b) else { return false }
-    let .Some(j) = b.edition_index(b.ebook) else { return false }
-    s.kept.index.books[n].same_pair(b, b.editions[j]) && !s.net.opening() && s.net.read_error.is_empty() && !b.unreadable.contains(op.spine) &&
-        find_position(b.positions, Place { spine: .Some(op.spine), paragraph: op.paragraph }).is_some() && s.permits_progress(p)
+    let .Some(j) = b.edition_index(op.item) else { return false }
+    let k = s.kept.index.books[n]
+    k.edition.item == op.item && k.same_pair(b, b.editions[j]) && !s.net.opening() &&
+        s.net.read_error.is_empty() && b.preview_ready(b.editions[j], op) && s.permits_progress(p)
 }
 
 // Run after the item and its companion have both passed the normal
@@ -110,12 +129,16 @@ fn State.offline_compared(mut s: State, i: u64) {
     let .Some(p) = s.review_draft(s.books[i]) else { return }
     let .Some(j) = s.books[i].edition_index(p.request.item) else { return }
     let ed = s.books[i].editions[j]
-    if ed.place is .Some(saved) && !saved.finished && saved.spine == .Some(p.request.spine) && saved.paragraph == p.request.paragraph {
+    let same = if ed.kind == "audio" {
+        let place = ed.saved()
+        place.finished == p.request.finished && to_frame(place.seconds) == to_frame(p.request.seconds)
+    } else { ed.place is .Some(saved) && !saved.finished && saved.spine == .Some(p.request.spine) && saved.paragraph == p.request.paragraph }
+    if same {
         s.kept.accepted = .Some(move p)
         return
     }
     s.net.decisions.comparison = .Some(move p)
-    s.net.load_book = true
+    s.net.load_book = ed.kind == "epub"
 }
 
 fn State.review_download(mut s: State, choice: ReviewChoice, key: str) {
@@ -138,9 +161,11 @@ fn State.review_download(mut s: State, choice: ReviewChoice, key: str) {
         let .Some(op) = s.books[i].change("bookmark", j) else { return }
         op.spine = p.request.spine
         op.paragraph = p.request.paragraph
+        op.seconds = p.request.seconds
         s.net.edits.queue(move op)
         return
     }
+    let key_item = p.request.item.clone()
     if choice is .Offline {
         if !s.can_use_offline(s.books[i], p) { return }
         s.net.progress.pending = .Some(move p)
@@ -149,7 +174,7 @@ fn State.review_download(mut s: State, choice: ReviewChoice, key: str) {
     s.net.decisions = Decisions {}
     s.net.read_error = ""
     // Do not let the comparison's preview become a resumed reading page.
-    s.books[i].release_text()
+    if s.books[i].ebook == key_item { s.books[i].release_text() }
 }
 
 fn State.accept_download(mut s: State) needs { std.sys.Fs, std.os.Libc } {
@@ -157,9 +182,9 @@ fn State.accept_download(mut s: State) needs { std.sys.Fs, std.os.Libc } {
     let .Some(intent) = p.intent else { return }
     let .Some(proof) = intent.offline else { return }
     for b in s.books {
-        if b.ebook != p.request.item { continue }
-        let .Some(n) = s.offline_row(b) else { return }
-        let .Some(j) = b.edition_index(b.ebook) else { return }
+        let .Some(j) = b.edition_index(p.request.item) else { continue }
+        let .Some(n) = s.kept.index.find(p.request.item) else { return }
+        if proof.scope != s.kept.index.scope || proof.scope != s.kept_scope() || !s.kept.index.books[n].changed { return }
         let ed = b.editions[j]
         if !s.kept.checked || proof.observation != s.kept.index.books[n].observation_id(s.kept.index.scope) ||
             proof.source != ed.stamp(s.net.advertised) { return }
@@ -167,8 +192,9 @@ fn State.accept_download(mut s: State) needs { std.sys.Fs, std.os.Libc } {
         next.books[n].changed = false
         next.books[n].follow(ed, b)
         if !s.kept.store(move next) { s.storage_error(); return }
-        if s.panel == .Details && s.book_page == .Summary && s.current is .Some(i) && s.books[i].ebook == b.ebook {
-            s.form = FormFocus { target: s.detail_controls_id(i).child("modes").child("Read") }
+        if s.panel == .Details && s.book_page == .Summary && s.current is .Some(i) && s.books[i].edition_index(p.request.item).is_some() {
+            let label = if s.offline_row(s.books[i]).is_some() { "Review offline place" } else if intent.ebook { "Read" } else { "Listen" }
+            s.form = FormFocus { target: s.detail_controls_id(i).child("modes").child(label) }
         }
         return
     }
@@ -200,50 +226,83 @@ priv fn comparison_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, 
         v.describe_live_polite()
         return
     }
+    let .Some(row) = s.offline_row(b) else { return }
+    let item = s.kept.index.books[row].edition.item
     let offer = s.net.decisions.comparison
-    if offer is .Some(p) && p.request.item == b.ebook && b.edition_index(b.ebook) is .Some(j) {
-        if s.net.decisions.rejected == b.ebook {
+    if offer is .Some(p) && p.request.item == item && b.edition_index(item) is .Some(j) {
+        if s.net.decisions.rejected == item {
             account_text(mut v, t, "changed", s.net.decisions.message)
             v.describe_live_polite()
         }
         let local = Place { spine: .Some(p.request.spine), paragraph: p.request.paragraph }
         let remote = b.editions[j].place ?? Place {}
         if remote.revision == 0 && !remote.active() { remote.spine = .None }
-        place_preview(mut v, b, t, "Offline", local)
-        place_preview(mut v, b, t, "Server", remote)
+        let audio = b.editions[j].kind == "audio"
+        if audio {
+            listening_preview(mut v, t, "Offline", b.editions[j], p.request.seconds, p.request.finished)
+            listening_preview(mut v, t, "Server", b.editions[j], remote.seconds, remote.finished)
+        } else {
+            place_preview(mut v, b, t, "Offline", local)
+            place_preview(mut v, b, t, "Server", remote)
+        }
         let use = s.can_use_offline(b, p)
         if !use {
             let changed = s.offline_row(b) is .Some(n) && !s.kept.index.books[n].same_pair(b, b.editions[j])
             let reason = if !s.net.read_error.is_empty() { s.net.read_error.clone() }
                 else if b.on_hold() { "Resolve the pending edition changes before moving the server place." }
+                else if audio && changed && b.editions[j].marked_at(p.request) { "The offline listening time is bookmarked." }
+                else if audio && changed { "Can’t verify the original ebook match." }
+                else if audio { "Can’t verify the offline listening time." }
                 else if changed && b.editions[j].marked_at(p.request) { "The offline passage is bookmarked." }
                 else if changed { "Can’t verify the original audiobook match." }
                 else { "Can’t locate the offline paragraph in this edition." }
             account_text(mut v, t, "why", reason)
-        } else if remote.finished { account_text(mut v, t, "finished", "Using the offline place will reopen this ebook.") }
+        } else if p.request.finished && !b.ebook.is_empty() && p.request.otherBase == 0 && b.editions[j].mapId.is_none() {
+            account_text(mut v, t, "finish", "Your server settings may also mark the ebook as read.")
+        } else if remote.finished && !p.request.finished {
+            account_text(mut v, t, "finished", if audio { "Using the offline time will reopen this audiobook." } else { "Using the offline place will reopen this ebook." })
+        }
         let key = p.comparison_id()
         if !use && s.can_mark_offline(b, p) {
-            action(mut v, t, "Bookmark offline passage", .ReviewDownload { choice: .Bookmark, key: key.clone() })
+            action(mut v, t, if audio { "Bookmark listening time" } else { "Bookmark offline passage" }, .ReviewDownload { choice: .Bookmark, key: key.clone() })
         }
         if width >= 385.0 {
-            v.row("choices", ui.Box { gap: 8.0 }) { mut v => review_actions(mut v, s, b, t, key, use) }
+            v.row("choices", ui.Box { gap: 8.0 }) { mut v => review_actions(mut v, s, item, t, key, use) }
         } else {
-            v.col("choices", ui.Box { gap: 4.0 }) { mut v => review_actions(mut v, s, b, t, key, use) }
+            v.col("choices", ui.Box { gap: 4.0 }) { mut v => review_actions(mut v, s, item, t, key, use) }
         }
         return
     }
     if (s.net.decisions.failed && b.edition_index(s.net.decisions.checking).is_some()) ||
-        (s.net.decisions.rejected == b.ebook && !s.net.decisions.message.is_empty()) {
+        (s.net.decisions.rejected == item && !s.net.decisions.message.is_empty()) {
         account_text(mut v, t, "retry", s.net.decisions.message)
     }
     v.row("modes", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-        action(mut v, t, "Review offline place", .ReviewDownload { choice: .Compare, key: b.ebook.clone() }, true)
+        action(mut v, t, "Review offline place", .ReviewDownload { choice: .Compare, key: item.clone() }, true)
         more_button(mut v, s, t)
     }
 }
 
-priv fn review_actions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, key: str, use: bool) {
+priv fn review_actions(mut v: ui.View<Msg>, s: State, item: str, t: Palette, key: str, use: bool) {
     if use { action(mut v, t, "Use offline place", .ReviewDownload { choice: .Offline, key: key.clone() }) }
-    else if !s.net.read_error.is_empty() { action(mut v, t, "Try again", .ReviewDownload { choice: .Compare, key: b.ebook.clone() }) }
+    else if !s.net.read_error.is_empty() { action(mut v, t, "Try again", .ReviewDownload { choice: .Compare, key: item.clone() }) }
     action(mut v, t, "Keep server place", .ReviewDownload { choice: .Server, key: key.clone() })
+}
+
+priv fn listening_preview(mut v: ui.View<Msg>, t: Palette, label: str, ed: Edition, seconds: f64, finished: bool) {
+    let frame = to_frame(seconds)
+    let where = if finished { "Finished · ${timestamp(frame)}" } else if frame == 0 { "Not started" } else { timestamp(frame) }
+    let chapter = ""
+    for ch in ed.chapters {
+        if ch.start <= seconds { chapter = ch.title.clone() }
+    }
+    if chapter.is_empty() && ed.tracks.len() > 1 {
+        for track in ed.tracks { if track.offset <= seconds { chapter = track.title.clone() } }
+    }
+    v.col(label, ui.Box { gap: 4.0 }) { mut v =>
+        v.text_box("label", "$label  ·  $where", .Fill, .Hug, v.style(type_style(t.accent, 15.0, ui.FACE_MEDIUM)))
+        if !finished && frame > 0 && !chapter.trim().is_empty() && chapter.trim() != ed.title {
+            v.text_box("chapter", excerpt(chapter, 72), .Fill, .Hug, v.style(type_style(t.ink, 18.0, ui.FACE_USER)))
+        }
+    }
 }

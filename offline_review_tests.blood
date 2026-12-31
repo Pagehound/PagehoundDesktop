@@ -174,6 +174,33 @@ test "disposable Pagehound offline place review" {
         assert q.account_event(.ReadBook, mut c)
         exchange(mut q)
         assert q.reading_page() && q.books[0].unmapped_paragraph == 1
+        // Download the companion. A direct time save is not a request to
+        // move the text through the timing map.
+        q.decoder = true
+        q.inspect_book(0, ui.Id.none())
+        q.change_book_page(.Options, mut c)
+        q.original_event(.Open, mut c)
+        q.original_event(.Keep { row: 1, remove: false }, mut c)
+        assert q.download.keeping
+        await_download(mut q, mut c)
+        q.original_event(.Back, mut c)
+        q.change_book_page(.Summary, mut c)
+        let next = q.kept.index.clone()
+        let .Some(sound) = next.books[0].sound.clone() else { assert false; return }
+        sound.frame = 10 * RATE
+        next.books[0].sound = .Some(move sound)
+        next.books[0].changed = true
+        assert q.kept.store(move next)
+        let text_rev = q.books[0].editions[0].revision()
+        q.review_download(.Compare, q.books[0].audio)
+        exchange(mut q)
+        let .Some(listen) = q.net.decisions.comparison.clone() else { assert false; return }
+        assert q.can_use_offline(q.books[0], listen) && listen.request.seconds == 10.0 && listen.request.otherBase == text_rev
+        q.review_download(.Offline, listen.comparison_id())
+        exchange(mut q)
+        let _ = q.sync_downloads(wall_ms())
+        assert !q.kept.index.books[0].changed && q.books[0].editions[1].saved().seconds == 10.0
+        assert q.books[0].editions[0].revision() == text_rev && q.books[0].editions[0].saved().paragraph == 1
         q.leave_account()
         exchange(mut q)
     }

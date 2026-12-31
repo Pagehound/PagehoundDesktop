@@ -12,6 +12,8 @@ import ssl
 import subprocess
 
 hits = Counter()
+parts = Counter()
+albums = {"between", "interrupted", "twice", "revoked"}
 renewing = Event()
 done = Event()
 block = b"x" * 65536
@@ -22,7 +24,19 @@ class Server(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        assert self.path == "/v1/refresh" and not renewing.is_set()
+        assert self.path == "/v1/refresh"
+        token = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["refreshToken"]
+        if token in albums:
+            parts[token, "refresh"] += 1
+            body = json.dumps(dict(product="Pagehound", version=1, generation=9007199254740993,
+                                   instance="one", userId="a", username="reader", libraries=[],
+                                   download=token != "revoked", accessToken="second", refreshToken="rotated")).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        assert not renewing.is_set()
         renewing.set()
         body = json.dumps(dict(product="Pagehound", version=1, generation=9007199254740993,
                                instance="one", userId="a", username="reader", libraries=[],
@@ -64,6 +78,29 @@ class Server(BaseHTTPRequestHandler):
 
     def do_GET(self):
         job = self.path.removeprefix("/v1/output/")
+        if job.startswith("/v1/files/") and job.split("/")[3] in albums:
+            name, index = job.split("/")[3:]
+            token = self.headers.get("Authorization")
+            parts[name, index] += 1
+            attempt = parts[name, index]
+            assert token == ("Bearer first" if attempt == 1 else "Bearer second")
+            if attempt == 2:
+                # The partial track must be gone before the retry gets here.
+                assert len(list((root / name).glob(".pagehound-*.part"))) == 1
+            retry = index == "2" and (attempt == 1 or name == "twice")
+            if retry and name != "interrupted":
+                self.send_response(401)
+                self.end_headers()
+                return
+            data = b"x" * 65536
+            tag = sha256(f"{len(data)}:{sha256(data).hexdigest()}".encode()).hexdigest()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("ETag", f'"{tag}"')
+            self.end_headers()
+            self.wfile.write(data[:4096] if retry else data)
+            return
         hits[job] += 1
         assert self.headers.get("Authorization") == "Bearer first"
         if job.startswith("/v1/files/"):
@@ -142,6 +179,9 @@ int main(int argc, char **argv) {
             s->offline = 1;
             space = 262144;
             assert(!save_room(s,1));
+            // Release the partial track to recover the final block above
+            // the reserve. The retry needs space for its full size.
+            assert(!save_room(s,4096));
             ++space;
             assert(save_room(s,4096));
             space = 0;
@@ -171,6 +211,9 @@ int main(int argc, char **argv) {
         finally:
             done.set()
             server.shutdown()
+    for album in albums:
+        assert parts[album, "1"] == parts[album, "refresh"] == 1, parts
+        assert parts[album, "2"] == (1 if album == "revoked" else 2), parts
     assert len(hits) == 32 and set(hits.values()) == {1}, hits
     assert not list(root.glob("*.part"))
     assert sorted(x.name for x in root.glob("*.epub")) == ["boundary.epub", "intact.epub"]
@@ -182,4 +225,4 @@ int main(int argc, char **argv) {
         for _ in range(560):
             assert f.read(len(block)) == block
         assert not f.read(1)
-print("Verified original checksums, 35 MiB streaming, no overwrite, cancellation, permission loss and malformed responses.")
+print("Verified original checksums, 35 MiB streaming, no overwrite, cancellation, track retry after renewal, permission loss and malformed responses.")

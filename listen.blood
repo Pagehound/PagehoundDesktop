@@ -83,7 +83,7 @@ fn centered_caption(mut v: ui.View<Msg>, width: f32, name: str, text: str, style
     }
 }
 
-priv fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, refresh: bool, extra: CompanionArt, reason: str = "", link: bool = false) {
+priv fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, refresh: bool, extra: CompanionArt, reason: str = "", link: bool = false, downloaded: bool = false) {
     let chapters_visible = !p.changed_recording() && !b.chapters.is_empty()
     let wide = width >= 740.0 && chapters_visible
     let gap: f32 = if wide { 64.0 } else { 24.0 }
@@ -109,7 +109,7 @@ priv fn listen(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, 
                     centered_caption(mut v, deck, "chapter", b.chapters[i].title, type_style(t.accent, 16.0, ui.FACE_SEMIBOLD))
                 }
             }
-            transport(mut v, b, p, t, deck, .Listen, refresh, reason, link)
+            transport(mut v, b, p, t, deck, .Listen, refresh, reason, link, downloaded)
         }
         if chapters_visible { chapters(mut v, b, t) }
         v.end(move group)

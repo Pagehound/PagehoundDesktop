@@ -138,8 +138,9 @@ priv fn opened(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
             if !b.supports(mode) {
                 v.text("missing", "Can’t open this book. Check the original file.", v.style(type_style(t.ink, 18.0)))
             } else if mode == .Listen {
+                if s.kept.open && !s.kept.message.is_empty() { account_text(mut v, t, "error", s.kept.message) }
                 listen(mut v, b, s.player, t, measure, refresh, s.net.companion, s.wave_reason(b),
-                    !(s.net.work.monitor.report is .Some(r) && r.unavailable.contains(b.audio)))
+                    !(s.net.work.monitor.report is .Some(r) && r.unavailable.contains(b.audio)), s.kept.open)
             } else if mode == .Read && b.blocked_section is .Some(n) {
                 unavailable_section(mut v, b, t, n)
             } else {

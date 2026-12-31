@@ -5,6 +5,9 @@ extern service HTTPS {
     fn vault_finish(mut out: [u8]) -> i32 = "ph_vault_finish"
     fn save_as(name: [u8], mut out: [u8]) -> i32 = "ph_save_as"
     fn keep(url: [u8], token: [u8], hash: [u8], path: [u8], length: u64) -> u64 = "ph_keep"
+    fn keep_track(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64) -> u64 = "ph_keep_track"
+    fn verify_track(path: [u8], hash: [u8], length: u64) -> u64 = "ph_verify_track"
+    fn checked_file(id: u64) -> u64 = "ph_checked_file"
     fn read_kept(path: [u8], hash: [u8], length: u64) -> u64 = "ph_read_kept"
     fn original(url: [u8], token: [u8], hash: [u8], path: [u8], mime: [u8], length: u64) -> u64 = "ph_original"
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
@@ -310,6 +313,7 @@ fn State.authenticated(mut s: State, data: str) {
     // A simultaneous play or account refresh has already handled a
     // download's expired token. Do not rotate the new login twice.
     s.net.renew_download = false
+    s.net.renewed_at = s.net.usage.now
     // During sign-out the only permitted use of the rotated access token
     // is revocation. No catalog grants or upload options should be installed.
     if s.net.retry == .Logout {

@@ -17,7 +17,7 @@
 #include "save_file.h"
 
 // Negative statuses are local. Only a transient media failure may be retried.
-enum { RANGE_RETRY = -3, RANGE_INVALID = -4 };
+enum { TRANSFER_RETRY = -3, RANGE_INVALID = -4 };
 
 typedef struct {
     SDL_atomic_t refs, cancelled, status, rejection;
@@ -30,7 +30,7 @@ typedef struct {
     size_t body_size;
     uint64_t file, offset;
     char range[80], expected[96], tag[68];
-    int span_ok, tag_ok;
+    int span_ok, tag_ok, verify_audio;
     uint64_t start, timeout_ms, server_ms;
 } Transfer;
 
@@ -109,8 +109,9 @@ static int json_type(const char *v, size_t len) {
 
 static int win_failure(Transfer *r) {
     DWORD error = GetLastError();
-    if (*r->range && (error == ERROR_WINHTTP_TIMEOUT || error == ERROR_WINHTTP_CANNOT_CONNECT ||
-        error == ERROR_WINHTTP_CONNECTION_ERROR || error == ERROR_WINHTTP_NAME_NOT_RESOLVED)) return RANGE_RETRY;
+    if ((*r->range || (r->save && r->save->offline && save_headers(r->save))) &&
+        (error == ERROR_WINHTTP_TIMEOUT || error == ERROR_WINHTTP_CANNOT_CONNECT ||
+        error == ERROR_WINHTTP_CONNECTION_ERROR || error == ERROR_WINHTTP_NAME_NOT_RESOLVED)) return TRANSFER_RETRY;
     return -1;
 }
 
@@ -165,7 +166,7 @@ static int fetch(Transfer *r) {
     }
     n = (DWORD)r->body_size;
     const WCHAR *type = r->file ? L"Content-Type: application/octet-stream" : L"Content-Type: application/json";
-    if (expired(r)) { if (*r->range) status = RANGE_RETRY; goto end; }
+    if (expired(r)) { if (*r->range) status = TRANSFER_RETRY; goto end; }
     if (!WinHttpSendRequest(req, n ? type : NULL, n ? (DWORD)-1 : 0,
         n ? r->body : NULL, n, n, 0) || !WinHttpReceiveResponse(req, NULL) ||
         !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -232,10 +233,10 @@ static int fetch(Transfer *r) {
     }
     if (code == (*r->range ? 206 : 200)) {
         do {
-            if (expired(r)) { if (*r->range) status = RANGE_RETRY; goto end; }
+            if (expired(r)) { if (*r->range) status = TRANSFER_RETRY; goto end; }
             if (!WinHttpReadData(req, block, sizeof block, &n)) { status = win_failure(r); goto end; }
             if (!append(r, block, n)) {
-                if (*r->range) status = expired(r) ? RANGE_RETRY : RANGE_INVALID;
+                if (*r->range) status = expired(r) ? TRANSFER_RETRY : RANGE_INVALID;
                 goto end;
             }
         } while (n);
@@ -372,6 +373,10 @@ static int fetch(Transfer *r) {
         status = http;
         r->error_complete = result == CURLE_OK && collect_error(r, (int)http) &&
                             SDL_AtomicGet(&r->rejection) == http && r->length <= ERROR_CAP;
+    } else if (http == 200 && r->save && r->save->offline && save_headers(r->save) &&
+               (result == CURLE_PARTIAL_FILE || result == CURLE_RECV_ERROR ||
+                result == CURLE_HTTP2 || result == CURLE_HTTP2_STREAM)) {
+        status = TRANSFER_RETRY;
     } else if (*r->range && result != CURLE_OK) {
         if (http == 200 || (http == 206 && (r->span_ok < 0 || r->tag_ok < 0 ||
                  (result == CURLE_WRITE_ERROR && !expired(r))))) status = RANGE_INVALID;
@@ -379,7 +384,7 @@ static int fetch(Transfer *r) {
                  result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR ||
                  result == CURLE_SEND_ERROR || result == CURLE_PARTIAL_FILE ||
                  result == CURLE_HTTP2 || result == CURLE_HTTP2_STREAM ||
-                 result == CURLE_GOT_NOTHING || expired(r)) status = RANGE_RETRY;
+                 result == CURLE_GOT_NOTHING || expired(r)) status = TRANSFER_RETRY;
     } else if (result == CURLE_OK || (result == CURLE_WRITE_ERROR && http >= 300 && http < 400)) {
         status = http;
     }
@@ -403,6 +408,10 @@ static int SDLCALL request_worker(void *ctx) {
         if (status == 206 && r->span_ok == 1 && r->tag_ok == 1 && r->length == r->limit) status = 200;
         else if (status >= 200 && status < 300) status = RANGE_INVALID;
     }
+    // A short read with valid headers can mean the login expired mid-track.
+    // Never retry a local write, ETag, content type or verification failure.
+    if (r->save && r->save->offline && status == 200 && save_headers(r->save) &&
+        r->length < r->save->length) status = TRANSFER_RETRY;
     if (r->save && status == 200 && (expired(r) || !save_headers(r->save) ||
         r->length != r->save->length || !save_flush(r->save))) status = -1;
     SDL_AtomicSet(&r->status, status);
@@ -488,7 +497,7 @@ int32_t ph_status(uint64_t id) {
     int status = SDL_AtomicGet(&r->status);
     if (status || !expired(r)) return status;
     int rejection = SDL_AtomicGet(&r->rejection);
-    return rejection ? rejection : (*r->range ? RANGE_RETRY : -1);
+    return rejection ? rejection : (*r->range ? TRANSFER_RETRY : -1);
 }
 
 uint64_t ph_error(uint64_t id, unsigned char *out, size_t capacity) {
@@ -582,44 +591,80 @@ uint64_t ph_keep(const char *url, size_t nu, const char *token, size_t nt,
     return export_file(url,nu,token,nt,hash,nh,path,np,mime,strlen(mime),length,1);
 }
 
-// Return only the bytes that were actually verified. A rename between
-// checking a file and parsing it must not change the contents of the book.
+#define AUDIO_MAX (4ULL << 30)
+
+uint64_t ph_keep_track(const char *url, size_t nu, const char *token, size_t nt,
+                       const char *hash, size_t nh, const char *path, size_t np,
+                       const char *mime, size_t nm, uint64_t length) {
+    if (!length || length > AUDIO_MAX || nh != 64 || nm < 7 || memcmp(mime, "audio/", 6)) return 0;
+    return export_file(url,nu,token,nt,hash,nh,path,np,mime,nm,length,1);
+}
+
+// Parse the verified EPUB bytes directly. For audio retain only the verified
+// file handle. read_piece checks file size and mtime before and after each read.
 static int SDLCALL kept_worker(void *arg) {
     Transfer *r = arg;
     void *digest = ph_digest_start(r->limit);
-    r->data = malloc(r->limit);
-    while (digest && r->data && r->length < r->limit && !expired(r)) {
-        size_t n = r->limit - r->length;
+    unsigned char *buf = malloc(r->verify_audio ? 524288 : r->limit);
+    size_t offset = 0;
+    while (digest && buf && offset < r->limit && !expired(r)) {
+        size_t n = r->limit - offset;
         if (n > 524288) n = 524288;
-        if (!read_piece(r->file,r->length,(char *)r->data+r->length,n)) break;
-        ph_digest_update(digest,r->data+r->length,n);
-        r->length += n;
+        unsigned char *part = buf + (r->verify_audio ? 0 : offset);
+        if (!read_piece(r->file,offset,(char *)part,n)) break;
+        ph_digest_update(digest,part,n);
+        offset += n;
     }
-    int ok = r->length == r->limit && ph_digest_finish(digest,r->tag);
+    int ok = offset == r->limit && ph_digest_finish(digest,r->tag);
     ph_digest_free(digest);
-    ph_close_file(r->file);
-    r->file = 0;
+    if (r->verify_audio) {
+        free(buf);
+    } else {
+        r->data = buf;
+        r->length = offset;
+        ph_close_file(r->file);
+        r->file = 0;
+    }
     SDL_AtomicSet(&r->status,ok ? 200 : -1);
     release(r);
     return 0;
 }
 
-uint64_t ph_read_kept(const char *path, size_t np, const char *hash, size_t nh, uint64_t length) {
-    if (!length || length > KEPT_MAX || nh != 64) return 0;
+static uint64_t verify_kept(const char *path, size_t np, const char *hash, size_t nh, uint64_t length, int audio) {
+    if (!length || length > (audio ? AUDIO_MAX : KEPT_MAX) || nh != 64) return 0;
     Transfer *r = calloc(1,sizeof *r);
     if (!r) return 0;
     SDL_AtomicSet(&r->refs,2);
-    r->timeout_ms = 45000;
+    r->verify_audio = audio;
+    r->timeout_ms = audio ? 600000 : 45000;
     r->start = SDL_GetTicks64();
     r->limit = (size_t)length;
     memcpy(r->tag,hash,nh);
     r->file = ph_open_file(path,np);
     SDL_Thread *worker = NULL;
     if (ph_file_size(r->file) == length)
-        worker = SDL_CreateThread(kept_worker,"Pagehound EPUB",r);
+        worker = SDL_CreateThread(kept_worker,"Pagehound download",r);
     if (!worker) { release(r); release(r); return 0; }
     SDL_DetachThread(worker);
     return (uintptr_t)r;
+}
+
+uint64_t ph_read_kept(const char *path, size_t np, const char *hash, size_t nh, uint64_t length) {
+    return verify_kept(path,np,hash,nh,length,0);
+}
+
+uint64_t ph_verify_track(const char *path, size_t np, const char *hash, size_t nh, uint64_t length) {
+    return verify_kept(path,np,hash,nh,length,1);
+}
+
+// The UI owns the verification request until the track changes. The decoder
+// borrows a separate reference on each play or seek and closes it as usual.
+uint64_t ph_checked_file(uint64_t id) {
+    Transfer *r = (Transfer *)(uintptr_t)id;
+    if (!r || !r->verify_audio || SDL_AtomicGet(&r->status) != 200 || ph_file_size(r->file) != r->limit) return 0;
+    SelectedFile *file = (SelectedFile *)(uintptr_t)r->file;
+    SDL_AtomicIncRef(&file->refs);
+    return r->file;
 }
 
 int32_t ph_export_progress(uint64_t id) {

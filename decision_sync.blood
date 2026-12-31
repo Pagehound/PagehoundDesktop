@@ -24,6 +24,14 @@ fn ManualReceipt.confirms(r: ManualReceipt, p: Pending) -> bool {
             other.revision <= op.otherBase || other.revision - op.otherBase != 1 { return false }
     }
     if intent.verb == "offline" {
+        if !intent.ebook {
+            // A natural finish may also mark an untouched ebook read when
+            // enabled on the server. Never accept a moved paragraph.
+            if r.otherPlace is .Some(other) && (!op.finished || op.otherBase != 0 || !other.finished ||
+                other.spine != .Some(0) || other.paragraph != 0 || other.seconds != 0.0) { return false }
+            return r.tied.is_some() && r.place.finished == op.finished && r.place.paragraph == 0 &&
+                (r.place.spine.is_none() || r.place.spine == .Some(0)) && std.f64.abs(r.place.seconds - op.seconds) <= 0.001
+        }
         return r.tied.is_some() && r.otherPlace.is_none() && !r.place.finished &&
             r.place.spine == .Some(op.spine) && r.place.paragraph == op.paragraph && r.place.seconds == 0.0
     }

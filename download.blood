@@ -9,6 +9,13 @@ struct Download {
     percent: u64 = 0
     original: bool = false
     keeping: bool = false
+    key: str = ""
+    part: u64 = 0
+    completed: u64 = 0
+    waiting: bool = false
+    retried: bool = false
+    attempted_at: i64 = -1
+    total: u64 = 0
     token: str = ""
 }
 
@@ -101,9 +108,46 @@ fn State.save_dialog(mut s: State, name: str) -> Option<str> needs { HTTPS, Medi
     .Some("")
 }
 
-fn State.cancel_download(mut s: State) needs { HTTPS } {
+fn State.cancel_download(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     if s.download.handle != 0 { HTTPS.drop(s.download.handle) }
+    if s.download.keeping && s.kept.checked { s.kept.sweep() }
     s.download = Download {}
+}
+
+// Established native file transfers check the login throughout. Rotate it
+// before its hour is up, including during a single long M4B download.
+fn State.extend_download(mut s: State, now: i64) {
+    let last = s.net.renewed_at
+    // A saved login does not contain the previous token's issue time.
+    if (last > 0 && now - last < 2700000) || s.download.attempted_at == last ||
+        s.net.job == .Renew || s.net.renew_download || s.net.tokens.refreshToken.is_empty() { return }
+    s.download.attempted_at = last
+    s.net.renew_download = true
+}
+
+// Keep verified earlier tracks private. Retry the interrupted part once
+// after the account pump has renewed access and checked the same grants.
+fn State.retry_track(mut s: State, code: i32) -> bool needs { HTTPS, std.sys.Clock } {
+    if s.download.retried || (code != 401 && code != -3) { return false }
+    if !s.download.waiting && s.download.token == s.net.tokens.accessToken {
+        if s.net.tokens.refreshToken.is_empty() { return false }
+        if s.net.job != .Renew { s.net.renew_download = true }
+        s.download.waiting = true
+        return true
+    }
+    if s.net.renew_download || s.net.job == .Renew || s.net.loading() || s.login.worker != 0 { return true }
+    if s.net.reload || s.download.token == s.net.tokens.accessToken || !s.kept.current(wall_ms()) { return false }
+    let .Some(k) = s.keep_pick(s.net.originals.selected) else { return false }
+    if k.key(s.kept.index.scope) != s.download.key || k.bytes != s.download.total ||
+        s.download.part >= k.parts() || s.kept.index.find(k.edition.item).is_some() { return false }
+    // Release the incomplete file before reserving space for the retry.
+    HTTPS.drop(std.mem.replace(mut s.download.handle, 0))
+    s.download.handle = s.keep_part(k, s.download.part)
+    if s.download.handle == 0 { return false }
+    s.download.token = s.net.tokens.accessToken.clone()
+    s.download.retried = true
+    s.download.waiting = false
+    true
 }
 
 fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, HTTPS, Media, std.sys.Fs, std.os.Libc, std.sys.Random } {
@@ -128,17 +172,25 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     }
     let code = HTTPS.status(handle)
     if code == 0 {
-        s.download.percent = HTTPS.export_progress(handle).to_u64()
+        if s.download.keeping { s.extend_download(wall_ms()) }
+        let percent = HTTPS.export_progress(handle).to_u64()
+        let row = s.net.originals.selected + s.download.part
+        if s.download.keeping && s.download.total > 0 && row < s.net.originals.files.len() {
+            let bytes = s.net.originals.files[row].track.bytes
+            percent = (100 * s.download.completed + percent * bytes) / s.download.total
+        }
+        s.download.percent = percent
         return
     }
     // A successful worker owns a private file until this final decision.
     if code == 200 && (s.net.job == .Renew || s.net.loading() || s.net.reload || (s.download.keeping && s.login.worker != 0)) { return }
     let keeping = s.download.keeping
+    if keeping && s.retry_track(code) { return }
     let result = if code == 200 && keeping { s.publish_kept(handle, wall_ms()) }
         else if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
-    let expired = original && code == 401 && s.download.token == s.net.tokens.accessToken
+    if keeping && result == 2 { return }
+    let expired = original && code == 401 && !keeping && s.download.token == s.net.tokens.accessToken
     s.cancel_download()
-    if keeping && result != 1 { s.kept.sweep() }
     if code == 403 || code == 426 {
         // An item lookup can still succeed after download permission is lost.
         // A renewal may already have rotated the token. Keep its reply,
@@ -171,7 +223,8 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
             s.net.originals.message = "Checking access to this book…"
         } else {
             s.net.originals.message = if code == 401 { "Session expired. Try the download again." }
-                else if keeping { if result == 1 { "" } else { "Couldn’t keep this book offline. Check free space and try again." } }
+                else if keeping && code == -3 { "The download was interrupted. Check your connection and try again." }
+                else if keeping { if result == 1 { "" } else { "Couldn’t save a verified offline copy. Try again." } }
                 else { save_result(code, result, "File saved.") }
         }
         s.form_target(original_button(s.net.originals.selected), mut cmds)
@@ -195,7 +248,8 @@ fn save_result(code: i32, result: i32, success: str) -> str {
 }
 
 fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
-    let title = if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
+    let title = if s.download.keeping && s.current is .Some(i) { s.books[i].title.clone() }
+        else if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
         else { s.net.conversion.sections[0].title.clone() }
     v.text_box("name", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
     let progress = s.download.percent

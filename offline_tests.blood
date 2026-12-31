@@ -82,7 +82,7 @@ test "downloaded editions do not cross audience, content or storage limits" {
     }
 }
 
-priv fn cold_shelf(r: LoginRecord, dir: str, now: i64) -> State needs { HTTPS, std.sys.Fs, std.os.Libc } {
+priv fn cold_shelf(r: LoginRecord, dir: str, now: i64) -> State needs { HTTPS, Media, std.sys.Fs, std.os.Libc } {
     let s = State { books: [Book { title: "Local", author: "", ebook: "local", audio: "" }],
         settings: .Account, local: DeviceShelf { loaded: true }, kept: Downloads { root: dir.clone() } }
     s.login.marker = r.install.clone()
@@ -141,6 +141,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         ed.generation = test_digest(ed.tracks[0].sha256)
         let s = album(1)
         s.books = works(Catalog { items: [ed.clone()] })
+        s.net.renewed_at = wall_ms()
         s.net.origin = "https://localhost:$n"
         let .Some(a) = s.net.account else { assert false; return }
         let .Some(server) = s.net.server else { assert false; return }
@@ -237,7 +238,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         assert s.kept.index.books[0].changed
         let prior_index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index", 4194304)?
         // The first release of the offline shelf predates the companion stamp.
-        let old = std.json.encode(s.kept.index).replace(",\"companion\":null", "")
+        let old = std.json.encode(s.kept.index).replace(",\"sound\":null", "").replace(",\"companion\":null", "")
         let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old)))
         std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
         let .Some(legacy) = s.kept.read_index() else { assert false; return }
@@ -289,5 +290,262 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         let _ = s.sync_downloads(now)
         assert (try std.sys.Fs.lstat(file)) is .Err && (try std.sys.Fs.lstat("$dir/index")) is .Err &&
             (try std.sys.Fs.lstat("$dir/unrelated")) is .Ok
+    }
+}
+
+priv fn open_offline_audio(mut s: State, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random, Audio, Desktop, HTTPS, Media } {
+    assert s.kept.available
+    s.decoder = true
+    s.stream.silent = true
+    s.update_client(.OfflineBook { event: .Library }, mut cmds)
+    s.update_client(.OfflineBook { event: .Read { row: 0 } }, mut cmds)
+    assert s.kept.open && s.mode == .Listen && s.current == .Some(0) && !s.local.loaded
+    assert s.books[0].duration > 30 * RATE && s.books[0].chapters.len() >= 2
+}
+
+priv fn hear_download(mut s: State, until: u64, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random, Audio, Desktop, HTTPS, Media } {
+    for _ in 0..700 {
+        s.update_client(.Poll, mut cmds)
+        if !s.player.playing { break }
+        // The last decoded frame can precede the device's end signal.
+        if until < s.books[0].duration && !s.books[0].finished && s.books[0].frame >= until { break }
+        std.time.sleep(std.time.millis(8))
+    }
+    assert !s.player.failed && s.books[0].frame >= until
+    assert s.net.request == 0 && s.net.job == .Idle && s.net.progress.pending.is_none() && !s.net.progress.dirty
+}
+
+test "disposable Pagehound offline audio crosses tracks, resumes and checks every file" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media, Audio, Desktop } {
+        assert HTTPS.verify_track([], [], 1) == 0 && HTTPS.checked_file(0) == 0
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let c = ui.Cmds.new<Msg>()
+        let s = State { books: [], settings: .Account, decoder: true }
+        let home = "$root/walker"
+        std.os.mkdir(home, 448)?
+        s.login.home = "$home/"
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "walker"
+        s.net.password = "sample-local-127"
+        s.begin_login()
+        exchange(mut s)
+        assert s.online()
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        let login = LoginRecord { origin: s.net.origin.clone(), server: server.clone(), install: "scratch",
+            user: a.userId.clone(), tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1 }
+        s.login.marker = "scratch"
+        s.login.record = .Some(login.clone())
+        let dir = "$home/downloads"
+        s.kept.root = dir.clone()
+        assert s.sync_downloads(wall_ms()) && s.kept.checked
+        let i = for j in 0..s.books.len() {
+            if !s.books[j].audio.is_empty() && s.books[j].editions[0].tracks.len() == 2 { break j }
+        } else { assert false; return }
+        s.inspect_book(i, ui.Id.none())
+        s.change_book_page(.Options, mut c)
+        s.original_event(.Open, mut c)
+        assert s.net.originals.files.len() == 2 && s.keep_pick(1).is_none()
+        let .Some(pick) = s.keep_pick(0) else { assert false; return }
+        let first = "$dir/${pick.part_key(login.download_scope(), 0)}"
+        let second = "$dir/${pick.part_key(login.download_scope(), 1)}"
+        assert first != second && pick.parts() == 2 && pick.valid_files()
+        s.original_event(.Keep { row: 0, remove: false }, mut c)
+        assert s.download.keeping
+        wait_for_reply(s.download.handle)
+        s.poll_export(mut c)
+        assert s.download.part == 1 && s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Ok
+        s.original_event(.Back, mut c)
+        assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Err && (try std.sys.Fs.lstat(second)) is .Err
+        s.original_event(.Keep { row: 0, remove: false }, mut c)
+        await_download(mut s, mut c)
+        assert s.download.handle == 0 && s.kept.index.books.len() == 1 && pick.intact(dir, login.download_scope())
+        let q = cold_shelf(login, dir, wall_ms())
+        open_offline_audio(mut q, mut c)
+        q.update_client(.Show { panel: .Reading }, mut c)
+        assert q.panel == .None
+        let boundary = q.books[0].chapters[1].frame
+        q.update_client(.Seek { frame: boundary - RATE / 2 }, mut c)
+        q.update_client(.Play, mut c)
+        assert q.player.playing && q.stream.track == 0
+        hear_download(mut q, boundary + RATE / 4, mut c)
+        assert q.stream.track == 1
+        q.update_client(.Seek { frame: RATE }, mut c)
+        assert q.player.playing && q.stream.track == 0
+        hear_download(mut q, RATE + RATE / 4, mut c)
+        q.update_client(.Play, mut c)
+        assert !q.player.playing && q.kept.index.books[0].changed
+        let end = q.books[0].duration
+        q.update_client(.Seek { frame: end - RATE / 2 }, mut c)
+        q.update_client(.Play, mut c)
+        hear_download(mut q, end, mut c)
+        assert q.books[0].finished && q.kept.index.books[0].sound is .Some(done) && done.finished
+        q.update_client(.Scrub { kind: .Start, frame: RATE }, mut c)
+        q.update_client(.Scrub { kind: .Cancel, frame: RATE }, mut c)
+        assert q.books[0].finished && q.books[0].frame == end
+        q.update_client(.Play, mut c)
+        assert q.player.playing && q.stream.track == 0
+        hear_download(mut q, RATE / 8, mut c)
+        q.update_client(.Play, mut c)
+        assert q.books[0].frame < boundary && !q.books[0].finished && !q.player.playing
+        q.update_client(.Seek { frame: 24 * RATE }, mut c)
+        q.update_client(.Shelf, mut c)
+        q.update_client(.OfflineBook { event: .Back }, mut c)
+        assert q.local.loaded && q.books[0].title == "Local" && q.kept.verification == 0
+        let resumed = cold_shelf(login, dir, wall_ms())
+        open_offline_audio(mut resumed, mut c)
+        assert resumed.books[0].frame == 24 * RATE
+        resumed.update_client(.Play, mut c)
+        hear_download(mut resumed, 24 * RATE + RATE / 4, mut c)
+        assert resumed.sync_downloads(wall_ms() + LOAN_MS)
+        assert !resumed.kept.open && !resumed.player.playing && resumed.stream.handle == 0 &&
+            resumed.kept.verification == 0 && resumed.local.loaded
+        s.keep_catalog(wall_ms())
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(second, 4194304)?
+        raw.set(12, raw.byte(12) ^ 1)
+        std.sys.Fs.write_atomic(second, raw)?
+        let broken = cold_shelf(login, dir, wall_ms())
+        open_offline_audio(mut broken, mut c)
+        broken.update_client(.Play, mut c)
+        wait_for_reply(broken.kept.verification)
+        broken.update_client(.Poll, mut c)
+        assert broken.player.failed && broken.stream.handle == 0 && broken.kept.verification == 0 && !broken.kept.message.is_empty()
+        broken.leave_downloads()
+
+        // Reconnect without ever opening an EPUB. The device's position
+        // stays private until the user explicitly chooses it.
+        s.original_event(.Back, mut c)
+        s.change_book_page(.Summary, mut c)
+        s.review_download(.Compare, s.books[i].audio)
+        exchange(mut s)
+        let .Some(offer) = s.net.decisions.comparison.clone() else { assert false; return }
+        assert s.can_use_offline(s.books[i], offer) && offer.request.seconds >= 24.0 && !s.net.load_book
+        assert s.books[i].editions[0].saved().seconds == 0.0 && s.net.progress.pending.is_none()
+        s.review_download(.Offline, offer.comparison_id())
+        s.pump(false)
+        let .Some(sent) = s.request_for() else { assert false; return }
+        assert s.net.job == .SavePlace && !s.net.progress.stored.is_empty()
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 200
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        // Drop the receipt. On the next launch, a retry must use the
+        // original operation, with no second change to the revision.
+        s = State { books: [], settings: .Account, decoder: true, login: s.login.clone(), kept: Downloads { root: dir.clone() } }
+        s.restore_login()
+        exchange(mut s)
+        assert s.sync_downloads(wall_ms()) && s.kept.checked && s.kept.index.books[0].changed
+        assert s.net.action_pending() && s.account_event(.RetryPlace, mut c)
+        s.pump(false)
+        let .Some(retry) = s.request_for() else { assert false; return }
+        assert retry.body == sent.body
+        exchange(mut s)
+        s.inspect_book(i, ui.Id.none())
+        let _ = s.sync_downloads(wall_ms())
+        let saved = s.books[i].editions[0].saved()
+        assert !s.kept.index.books[0].changed && std.f64.abs(saved.seconds - offer.request.seconds) < 0.001
+        assert saved.revision == offer.request.base + 1
+        let next = s.kept.index.clone()
+        let .Some(sound) = next.books[0].sound.clone() else { assert false; return }
+        sound.frame = 3 * RATE
+        next.books[0].sound = .Some(move sound)
+        next.books[0].changed = true
+        assert s.kept.store(move next)
+        s.review_download(.Compare, s.books[i].audio)
+        exchange(mut s)
+        let .Some(rewind) = s.net.decisions.comparison.clone() else { assert false; return }
+        assert rewind.request.seconds == 3.0 && rewind.request.base == saved.revision
+        s.review_download(.Offline, offer.comparison_id())
+        assert s.net.progress.pending.is_none()
+        s.review_download(.Server, rewind.comparison_id())
+        assert s.sync_downloads(wall_ms()) && !s.kept.index.books[0].changed
+        assert s.kept.index.books[0].sound is .Some(followed) && followed.frame == to_frame(saved.seconds)
+        assert s.books[i].editions[0].revision() == saved.revision && s.net.progress.pending.is_none()
+        s.kept.index.books[0].changed = true
+        s.change_book_page(.Options, mut c)
+        s.original_event(.Open, mut c)
+        s.original_event(.Keep { row: 0, remove: true }, mut c)
+        assert s.net.originals.removing == .Some(0)
+        s.original_event(.Keep { row: 0, remove: true }, mut c)
+        assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Err && (try std.sys.Fs.lstat(second)) is .Err
+    }
+}
+
+test "disposable HTTPS native copy retries only the incomplete audiobook track with a renewed grant" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS } {
+        let c = ui.Cmds.new<Msg>()
+        let s = album(2)
+        s.net.renewed_at = 0
+        s.extend_download(10)
+        assert s.net.renew_download
+        s.net.renew_download = false
+        s.extend_download(15)
+        assert !s.net.renew_download
+        s.net.renewed_at = 100
+        s.extend_download(2700099)
+        assert !s.net.renew_download
+        s.extend_download(2700100)
+        assert s.net.renew_download
+        s.net.renew_download = false
+        s.extend_download(2700101)
+        assert !s.net.renew_download
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_EXPORT_HOME") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_EXPORT_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let digest = track_digest(Vec.filled<u8>(65536, 120))
+        for name in ["between", "interrupted", "twice", "revoked"] {
+            let q = album(2)
+            q.decoder = true
+            let ed = q.books[0].editions[0].clone()
+            ed.id = name.clone()
+            for i in 0..2 {
+                ed.tracks[i].bytes = 65536
+                ed.tracks[i].sha256 = digest.clone()
+                ed.tracks[i].path = "/v1/files/$name/${i+1}"
+            }
+            ed.generation = test_digest("$digest|$digest")
+            q.books = works(Catalog { items: [move ed] })
+            q.net.origin = "https://localhost:$n"
+            q.net.tokens.refreshToken = name.clone()
+            q.net.renewed_at = wall_ms()
+            let .Some(server) = q.net.server else { assert false; return }
+            q.login.record = .Some(LoginRecord { user: "a", server: server.clone(), origin: q.net.origin.clone(),
+                tokens: q.net.tokens.clone(), private_scope: false, install: "scratch" })
+            q.login.marker = "scratch"
+            q.kept.root = "$root/$name"
+            assert q.sync_downloads(wall_ms()) && q.kept.checked
+            q.original_event(.Open, mut c)
+            q.original_event(.Keep { row: 0, remove: false }, mut c)
+            assert q.download.keeping
+            wait_for_reply(q.download.handle)
+            q.poll_export(mut c)
+            assert q.download.part == 1 && q.download.completed == 65536
+            wait_for_reply(q.download.handle)
+            q.poll_export(mut c)
+            assert q.download.waiting && q.net.renew_download && q.kept.index.books.is_empty()
+            q.pump(false)
+            assert q.net.job == .Renew && q.net.request != 0
+            wait_for_reply(q.net.request)
+            // Dispatch only this response. Background activity (including a
+            // new catalog after revocation) is outside the transfer fixture.
+            let id = std.mem.replace(mut q.net.request, 0)
+            assert HTTPS.status(id) == 200
+            let bytes = Vec.filled<u8>(HTTPS.length(id), 0)
+            HTTPS.copy(id, mut bytes)
+            HTTPS.drop(id)
+            q.receive(200, move bytes)
+            let _ = q.sync_downloads(wall_ms())
+            await_download(mut q, mut c)
+            assert q.download.handle == 0 && !q.net.renew_download && q.net.job != .Renew
+            if name == "revoked" || name == "twice" { assert q.kept.index.books.is_empty() }
+            else { assert q.kept.index.books.len() == 1 && q.kept.index.books[0].intact(q.kept.root, q.kept.index.scope) }
+            assert q.net.request == 0
+        }
     }
 }

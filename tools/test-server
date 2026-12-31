@@ -102,6 +102,7 @@ printf '%s\n' sample-local-127 | pagehound user-add travelers --library Sections
 printf '%s\n' sample-local-127 | pagehound user-add branches --library Books --library Sections --library Empty --download
 printf '%s\n' sample-local-127 | pagehound user-add switchers --library Match --download
 printf '%s\n' sample-local-127 | pagehound user-add reader --library Books --download
+printf '%s\n' sample-local-127 | pagehound user-add walker --library Books --download
 printf '%s\n' sample-local-127 | pagehound user-add guest --library Empty
 printf '%s\n' sample-local-127 | pagehound user-add listener --library Books
 pagehound scan
@@ -126,7 +127,7 @@ python3 tools/range-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/c
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server=180' \
     --timeout='pagehound_desktop.disposable Pagehound HTTPS server sync=90'
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
-    -- tools/blood-linux test -k 'disposable Pagehound offline place review' --timeout 90
+    -- tools/blood-linux test -k 'disposable Pagehound offline' --timeout 90
 # The server accepts two simultaneous logins. Do not race a third account
 # against the reader and two-client sync scenarios.
 python3 tools/catalog-fixture "$dir" bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \

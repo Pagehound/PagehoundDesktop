@@ -70,6 +70,7 @@ fn State.verified_server(mut s: State, id: ServerId) {
     s.net.account = .Some(Account { userId: r.user.clone(), username: "", libraries: [], download: false,
         privateLibrariesV1: r.private_scope })
     s.net.tokens = r.tokens.clone()
+    s.net.renewed_at = 0
     if s.net.advertised && !r.private_scope {
         s.kept.suspend = true
         s.net.job = .Capabilities

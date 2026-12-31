@@ -19,6 +19,7 @@ struct KeptBook {
     changed: bool = false
     revision: u64 = 0
     companion: Option<DownloadMate> = .None
+    sound: Option<KeptAudio> = .None
 }
 
 @derive(std.Json)
@@ -52,6 +53,9 @@ struct Downloads {
     open: bool = false
     selection: u64 = 0
     opening: u64 = 0
+    verification: u64 = 0
+    track_key: str = ""
+    checkpoint: u64 = 0
     message: str = ""
     stored: Option<Offline> = .None
     device: DeviceShelf = DeviceShelf {}
@@ -70,9 +74,9 @@ fn KeptBook.key(b: KeptBook, scope: str) -> str {
 
 fn KeptBook.matches(b: KeptBook, ed: Edition, negotiated: bool) -> bool {
     let stamp = ed.stamp(negotiated)
-    ed.kind == "epub" && b.edition.item == stamp.item && b.edition.generation == stamp.generation &&
+    b.edition.item == stamp.item && b.edition.generation == stamp.generation &&
         b.edition.visibility == stamp.visibility && b.edition.library == stamp.library && b.edition.audience == stamp.audience &&
-        ed.tracks.len() == 1 && ed.tracks[0].sha256 == b.hash && ed.tracks[0].bytes == b.bytes
+        b.same_files(ed)
 }
 
 fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
@@ -83,8 +87,7 @@ fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
     let total: u64 = 0
     for b in index.books {
         if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
-            b.edition.generation != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(b.hash))) ||
-            b.bytes == 0 || b.bytes > EPUB_MAX || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
+            !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
         total += b.bytes
     }
     total <= DOWNLOAD_CAP
@@ -108,11 +111,15 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
     let encoded = std.json.encode(r.index)
     if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
-        // Prior indexes predate the companion identity. Never infer the
-        // original match of an offline edit from today's catalog.
-        for book in r.index.books { if book.companion.is_some() { return .None } }
-        let old = encoded.replace(",\"companion\":null", "")
-        if old == encoded || r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old))) { return .None }
+        // Accept only the exact encodings written before support for
+        // audio and companion IDs. Never infer an old match from today's catalog.
+        for book in r.index.books { if book.sound.is_some() { return .None } }
+        let older = encoded.replace(",\"sound\":null", "")
+        if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(older))) {
+            for book in r.index.books { if book.companion.is_some() { return .None } }
+            let old = older.replace(",\"companion\":null", "")
+            if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old))) { return .None }
+        }
     }
     .Some(move r.index)
 }
@@ -131,7 +138,9 @@ fn Downloads.store(mut d: Downloads, move next: DownloadIndex) -> bool needs { s
 fn Downloads.sweep(d: Downloads) needs { std.sys.Fs, std.os.Libc } {
     if !d.ready() { return }
     let live = std.Set.new<str>()
-    for b in d.index.books { let _ = live.insert(b.key(d.index.scope)) }
+    for b in d.index.books {
+        for i in 0..b.parts() { let _ = live.insert(b.part_key(d.index.scope, i)) }
+    }
     let .Ok(entries) = try std.sys.Fs.list(d.root) else { return }
     for file in entries {
         let entry = file.name
@@ -216,14 +225,15 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
         for i in 0..s.books.len() {
             let b = s.books[i]
             if !b.ebook.is_empty() { ids.insert(b.ebook.clone(), i) }
+            if !b.audio.is_empty() { ids.insert(b.audio.clone(), i) }
         }
         for item in prior.books {
             let .Some(i) = ids.lookup(item.edition.item) else { continue }
             let b = s.books[i]
-            let .Some(j) = b.edition_index(b.ebook) else { continue }
+            let .Some(j) = b.edition_index(item.edition.item) else { continue }
             let ed = b.editions[j]
             let .Some(a) = s.net.account else { continue }
-            if !s.net.permitted(a, ed) || b.epub_file().is_none() { continue }
+            if !a.download || !s.net.permitted(a, ed) || (item.sound.is_none() && b.epub_file().is_none()) { continue }
             let refreshed = ed.stamp(s.net.advertised)
             let updated = item.clone()
             // The grant was rechecked for the entire catalog. A change of
@@ -235,14 +245,15 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
                 if item.changed { s.net.notice = "An edition changed. Its offline place no longer applies." }
                 continue
             }
-            let key = item.key(next.scope)
-            if (try std.sys.Fs.lstat("${s.kept.root}/$key")) is .Ok(st) {
-                if st.kind != .File || st.len != item.bytes {
-                    if !item.changed { continue }
-                }
-            } else if !item.changed { continue }
+            if !item.changed && !item.intact(s.kept.root, next.scope) { continue }
             updated.title = ed.title.clone()
             updated.author = ed.author.clone()
+            if updated.sound is .Some(aud) {
+                let sound = aud.clone()
+                sound.wave = s.wave_target(i).is_some()
+                sound.chapters = ed.chapters.clone()
+                updated.sound = .Some(move sound)
+            }
             if !item.changed { updated.follow(ed, b) }
             next.books.push(move updated)
         }
@@ -272,6 +283,15 @@ fn KeptBook.follow(mut b: KeptBook, ed: Edition, book: Book) {
     b.edition.pair = ed.pairRevision
     b.companion = book.download_mate(ed)
     b.position = .None
+    if b.sound is .Some(a) {
+        let saved = ed.saved()
+        let sound = a.clone()
+        sound.frame = std.num.min(recording_length(ed, true), to_frame(saved.seconds))
+        sound.finished = saved.finished
+        b.sound = .Some(move sound)
+        b.revision = saved.revision
+        return
+    }
     b.revision = 0
     if ed.place is .Some(p) {
         b.revision = p.revision
@@ -299,7 +319,7 @@ fn Downloads.current(d: Downloads, now: i64) -> bool {
     a.issued > 0 && now >= a.seen - 60000 && now - a.issued < LOAN_MS && a.seen - a.issued < LOAN_MS
 }
 
-fn State.check_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.Fs, std.os.Libc } {
+fn State.check_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc } {
     if !s.kept.available { return false }
     if s.kept.allow && s.net.saved && !s.net.loading() && !s.online() && s.login.worker == 0 &&
         s.kept.current(now) && s.kept_scope() == s.kept.index.scope && !s.kept.access.is_empty() && s.kept.ready() {
@@ -308,13 +328,14 @@ fn State.check_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.
         next.seen = now
         if s.kept.store(move next) { return true }
     }
+    s.pause_download(now)
     s.leave_downloads()
     s.kept.invalidate()
     s.net.notice = "Reconnect to check access to your downloads."
     false
 }
 
-fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.Fs, std.os.Libc } {
+fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, std.sys.Fs, std.os.Libc } {
     if s.kept.root.is_empty() { return false }
     let before = s.kept.available
     if s.kept.purge || (s.kept.reconcile && s.net.account is .Some(a) && !a.download) {
@@ -334,6 +355,7 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.F
         if s.kept.grant_error { s.net.notice = "Couldn’t lock downloads. Check folder permissions." }
     }
     if s.kept.reconcile && s.login.worker == 0 && s.online() && s.net.catalog_ready {
+        if s.download.keeping { s.cancel_download() }
         s.kept.reconcile = false
         s.kept.checked = false
         s.keep_catalog(now)
@@ -351,13 +373,13 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.F
             let ids = Map.new<str, u64>()
             for i in 0..next.books.len() { ids.insert(next.books[i].edition.item.clone(), i) }
             for b in s.books {
-                let .Some(n) = ids.lookup(b.ebook) else { continue }
-                let .Some(j) = b.edition_index(b.ebook) else { continue }
-                let ed = b.editions[j]
-                if !next.books[n].matches(ed, s.net.advertised) { s.kept.invalidate(); return true }
-                if !next.books[n].changed && (ed.revision() != next.books[n].revision || !next.books[n].same_pair(b, ed)) {
-                    next.books[n].follow(ed, b)
-                    changed = true
+                for ed in b.editions {
+                    let .Some(n) = ids.lookup(ed.id) else { continue }
+                    if !next.books[n].matches(ed, s.net.advertised) { s.kept.invalidate(); return true }
+                    if !next.books[n].changed && (ed.revision() != next.books[n].revision || !next.books[n].same_pair(b, ed)) {
+                        next.books[n].follow(ed, b)
+                        changed = true
+                    }
                 }
             }
             if changed && !s.kept.store(move next) { s.storage_error(); return true }
@@ -397,11 +419,18 @@ fn State.keep_pick(s: State, row: u64) -> Option<KeptBook> {
     let .Some(i) = s.current else { return .None }
     let b = s.books[i]
     let pick = s.net.originals.files[row]
-    if pick.ext != "epub" || b.ebook != pick.edition.item || b.epub_file().is_none() { return .None }
-    let .Some(j) = b.edition_index(b.ebook) else { return .None }
+    if pick.index != 0 { return .None }
+    let .Some(j) = b.edition_index(pick.edition.item) else { return .None }
     let ed = b.editions[j]
     let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: pick.track.sha256.clone(),
         bytes: pick.track.bytes, edition: ed.stamp(s.net.advertised) }
+    if ed.kind == "audio" {
+        if (!s.decoder && s.kept.index.find(ed.id).is_none()) || !s.downloadable(ed) || recording_length(ed, true) == 0 { return .None }
+        next.bytes = 0
+        for track in ed.tracks { next.bytes += track.bytes }
+        next.hash = ed.generation.clone()
+        next.sound = .Some(KeptAudio { tracks: ed.tracks.clone(), chapters: ed.chapters.clone(), wave: s.wave_target(i).is_some() })
+    } else if pick.ext != "epub" || b.ebook != pick.edition.item || b.epub_file().is_none() { return .None }
     next.follow(ed, b)
     .Some(move next)
 }
@@ -411,8 +440,6 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
     let .Some(pick) = s.keep_pick(row) else { return }
     let next = s.kept.index.clone()
     let found = next.find(pick.edition.item)
-    let key = pick.key(next.scope)
-    let path = "${s.kept.root}/$key"
     if remove {
         let .Some(n) = found else { return }
         if next.books[n].changed && s.net.originals.removing != .Some(row) {
@@ -424,28 +451,47 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
         let _ = next.books.try_remove(n)
         if !s.kept.store(move next) { s.net.originals.message = "Couldn’t remove the download."; return }
         s.close_comparison()
-        std.os.unlink_bytes_quiet(std.bytes.of_str(path))
-        s.net.originals.message = if (try std.sys.Fs.lstat(path)) is .Ok { "Couldn’t delete the file. Refresh the library to retry." } else { "" }
+        s.net.originals.message = ""
+        for i in 0..pick.parts() {
+            let path = "${s.kept.root}/${pick.part_key(s.kept.index.scope, i)}"
+            std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+            if (try std.sys.Fs.lstat(path)) is .Ok { s.net.originals.message = "Couldn’t delete the file. Refresh the library to retry." }
+        }
         return
     }
     if found.is_some() { return }
     next.books.push(pick.clone())
     if !s.kept.current(now) { s.net.originals.message = "Refresh the library to check access."; return }
     if !next.valid(next.scope, now) { s.net.originals.message = "Remove a download to make room."; return }
-    let f = s.net.originals.files[row].track
-    let handle = HTTPS.keep(std.bytes.of_str("${s.net.origin}${f.path}"), std.bytes.of_str(s.net.tokens.accessToken),
-        std.bytes.of_str(f.sha256), std.bytes.of_str(path), f.bytes)
+    let handle = s.keep_part(pick, 0)
     if handle == 0 { s.net.originals.message = "Can’t save the download. Keep at least 1 GB free."; return }
     s.net.originals.message = ""
-    s.download = Download { handle, original: true, keeping: true, token: s.net.tokens.accessToken.clone() }
+    s.download = Download { handle, original: true, keeping: true, total: pick.bytes, key: pick.key(s.kept.index.scope), token: s.net.tokens.accessToken.clone() }
+    s.extend_download(now)
 }
 
 fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS, std.sys.Fs, std.os.Libc } {
     let .Some(pick) = s.keep_pick(s.net.originals.selected) else { return 0 }
     let next = s.kept.index.clone()
     if next.find(pick.edition.item).is_some() || !s.kept.ready() { return 0 }
+    if !s.kept.current(now) || pick.key(next.scope) != s.download.key || pick.bytes != s.download.total { return 0 }
+    let part = s.download.part
+    if part >= pick.parts() || HTTPS.publish(handle) != 1 { return 0 }
+    // A track may be on disk, but only a complete recording enters the shelf.
+    if pick.sound is .Some(a) && part + 1 < a.tracks.len() {
+        let worker = s.keep_part(pick, part + 1)
+        if worker == 0 { return 0 }
+        s.download.part += 1
+        s.download.retried = false
+        s.download.completed += a.tracks[part].bytes
+        s.download.token = s.net.tokens.accessToken.clone()
+        s.download.handle = worker
+        HTTPS.drop(handle)
+        return 2
+    }
+    if !pick.intact(s.kept.root, next.scope) { return 0 }
     next.books.push(move pick)
-    if !next.valid(next.scope, now) || HTTPS.publish(handle) != 1 { return 0 }
+    if !next.valid(next.scope, now) { return 0 }
     next.seen = std.num.max(next.seen, now)
     if !s.kept.store(move next) { return 0 }
     1

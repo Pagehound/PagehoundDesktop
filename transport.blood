@@ -123,7 +123,7 @@ fn playback_keys(mut v: ui.View<Msg>, p: Player) {
     }
 }
 
-priv fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool, reason: str = "", link: bool = false) {
+priv fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f32, mode: Mode, refresh: bool, reason: str = "", link: bool = false, downloaded: bool = false) {
     let times = v.style(type_style(t.tint(0.76), 15.0, ui.FACE_MEDIUM))
     playback_keys(mut v, p)
     v.col("player", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
@@ -181,7 +181,8 @@ priv fn transport(mut v: ui.View<Msg>, b: Book, p: Player, t: Palette, width: f3
             transport_button(mut v, t, "back", "Back 15 seconds", .Skip { forward: false }, p, 48.0)
             transport_button(mut v, t, "playback", if p.playing { "Pause" } else if p.failed && p.failure == .Connection { "Retry playback" } else { "Play" }, .Play, p, side)
             transport_button(mut v, t, "forward", "Forward 15 seconds", .Skip { forward: true }, p, 48.0)
-            transport_button(mut v, t, "mark", "Add bookmark", .BookmarkTime, p, outer)
+            if downloaded { v.rect("spacer", ui.Box { w: .Fixed { pt: outer } }) }
+            else { transport_button(mut v, t, "mark", "Add bookmark", .BookmarkTime, p, outer) }
         }
     }
 }

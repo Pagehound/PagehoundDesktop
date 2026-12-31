@@ -73,6 +73,7 @@ struct Connection {
     reauthenticate: bool = false
     originals: Originals = Originals {}
     renew_download: bool = false
+    renewed_at: i64 = 0
     conversion: Conversion = Conversion {}
     curation: Curation = Curation {}
     work: WorkQueue = WorkQueue {}

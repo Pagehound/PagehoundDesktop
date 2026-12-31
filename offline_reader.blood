@@ -3,7 +3,17 @@ namespace pagehound_desktop
 @derive(Copy)
 enum OfflineAction { Library, Read { row: u64 }, Back, Forget, Cancel, AskReset, Reset }
 
-fn State.close_download(mut s: State) needs { HTTPS } {
+fn State.close_download(mut s: State) needs { HTTPS, Media } {
+    if s.mode == .Listen && s.current.is_some() {
+        s.stop_stream()
+        s.seek_index = SeekIndex {}
+        s.player = Player { device: s.player.device, quarters: s.player.quarters }
+        s.stream = Stream { silent: s.stream.silent }
+        s.mode = .Read
+    }
+    HTTPS.drop(s.kept.verification)
+    s.kept.verification = 0
+    s.kept.track_key = ""
     if s.kept.opening != 0 { HTTPS.drop(s.kept.opening); s.kept.opening = 0 }
     s.preview = .None
     s.preview_size = .None
@@ -17,7 +27,7 @@ fn State.close_download(mut s: State) needs { HTTPS } {
     s.kept.last_place = .None
 }
 
-fn State.leave_downloads(mut s: State) needs { HTTPS } {
+fn State.leave_downloads(mut s: State) needs { HTTPS, Media } {
     if !s.kept.open { return }
     s.close_download()
     if std.mem.replace(mut s.kept.stored, .None) is .Some(prior) {
@@ -33,7 +43,7 @@ fn State.leave_downloads(mut s: State) needs { HTTPS } {
     s.settings = .Account
 }
 
-fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs } {
+fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Media, std.sys.Fs } {
     if s.current.is_some() || !s.net.saved || s.net.loading() || s.online() { return }
     let root = ui.key("window").child("page").child("downloads")
     if !s.kept.open {
@@ -58,6 +68,11 @@ fn State.download_action(mut s: State, event: OfflineAction, mut cmds: ui.Cmds<M
     let .Read { row } = event else { return }
     if s.kept.opening != 0 || row >= s.kept.index.books.len() { return }
     let b = s.kept.index.books[row]
+    if b.sound.is_some() {
+        s.kept.selection = row
+        if !s.open_recording() { s.kept.message = "Can’t open this recording. Reconnect to download it again." }
+        return
+    }
     let key = b.key(s.kept.index.scope)
     let path = "${s.kept.root}/$key"
     s.kept.selection = row
@@ -117,8 +132,9 @@ fn State.poll_download(mut s: State, mut cmds: ui.Cmds<Msg>) needs { HTTPS } {
 }
 
 // A downloaded place never enters the live account's write queue.
-fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs } {
+fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs, HTTPS, Media } {
     if !s.kept.open || s.current.is_none() || s.books.is_empty() || !s.kept.current(now) { return }
+    if s.mode == .Listen { s.pause_download(now); return }
     s.flow.dirty = false
     s.books[0].text_waiting = false
     let .Some(p) = s.books[0].device_position() else { return }
@@ -133,7 +149,7 @@ fn State.save_kept(mut s: State, now: i64) needs { std.sys.Fs } {
     } else { s.kept.message = "Couldn’t save your offline place. Check free space." }
 }
 
-fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, std.sys.Fs, std.sys.Clock } {
+fn State.offline_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     if !s.kept.open { return false }
     if msg is .Quit { s.save_kept(wall_ms()); cmds.quit(); return true }
     if msg is .Poll {
@@ -175,8 +191,9 @@ fn download_shelf(mut v: ui.View<Msg>, d: Downloads, t: Palette, width: f32) {
             let b = d.index.books[row]
             v.row("book-$row", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 14.0),
                 style: detail_target(mut v, t) }) { mut v =>
-                activate(mut v, .OfflineBook { event: .Read { row } }, "Read ${b.title} by ${b.author}")
-                glyph(mut v, "read", .Book, 24.0, t.accent)
+                let mode = if b.sound.is_some() { "Listen to" } else { "Read" }
+                activate(mut v, .OfflineBook { event: .Read { row } }, "$mode ${b.title} by ${b.author}")
+                glyph(mut v, "read", if b.sound.is_some() { .Headphones } else { .Book }, 24.0, t.accent)
                 v.decorative()
                 v.col("book", ui.Box { gap: 4.0 }) { mut v =>
                     v.text_box("title", b.title, .Fill, .Hug, v.style(type_style(t.ink, 23.0, ui.FACE_USER)))

@@ -94,11 +94,16 @@ fn State.wave_target(s: State, i: u64) -> Option<WaveTarget> {
     let .Some(j) = b.edition_index(b.audio) else { return .None }
     let ed = b.editions[j]
     if ed.kind != "audio" || !safe_item(ed.id) || ed.waveform != .Some("/v1/waveforms/${ed.id}") || ed.generation.len() != 64 { return .None }
+    wave_identity(i, ed, s.net.origin, server.instance, server.generation, a.userId, a.privateLibrariesV1, ed.library_id(), ed.audienceRevision ?? 0)
+}
+
+fn wave_identity(i: u64, ed: Edition, origin: str, instance: str, generation: u64, user: str, private_scope: bool,
+    library: str, audience: u64) -> Option<WaveTarget> {
     let seconds: f64 = 0.0
     for track in ed.tracks { seconds += track.seconds }
     if !std.f64.is_finite(seconds) || seconds <= 0.0 || seconds >= 360000.0 { return .None }
-    let fields: Vec<str> = [s.net.origin.clone(), server.instance.clone(), "${server.generation}", a.userId.clone(),
-        "${a.privateLibrariesV1}", ed.library_id(), "${ed.audienceRevision ?? 0}", ed.id.clone(), ed.generation.clone()]
+    let fields: Vec<str> = [origin.clone(), instance.clone(), "$generation", user.clone(),
+        "$private_scope", library.clone(), "$audience", ed.id.clone(), ed.generation.clone()]
     let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(fields))))
     .Some(WaveTarget { index: i, item: ed.id.clone(), generation: ed.generation.clone(), key,
         millis: std.f64.round(seconds * 1000.0).to_u64() })

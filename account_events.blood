@@ -491,6 +491,13 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         s.download_action(event, mut cmds)
         return
     }
+    if s.kept.open && s.current.is_some() && s.mode == .Listen && !(msg is .Quit || msg is .Shelf ||
+        msg is .RefreshLook || msg is .Pick || msg is .Split || msg is .ChooseTheme ||
+        msg is .ChooseStyle || msg is .FinishLook || msg is .Resize) {
+        // Only playback and appearance actions are available on this screen.
+        if msg is .Poll || s.preview.is_none() { let _ = s.offline_player(msg, mut cmds) }
+        return
+    }
     if s.kept.open && !(msg is .Poll || msg is .Quit || msg is .Shelf || msg is .ReadingControls ||
         msg is .OpenText || msg is .OpenFind || msg is .RefreshLook || msg is .Pick || msg is .Split ||
         msg is .ChooseTheme || msg is .ChooseStyle || msg is .FinishLook || msg is .ScrollText ||

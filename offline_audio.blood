@@ -1,0 +1,174 @@
+namespace pagehound_desktop
+
+// The track list is an ordered manifest. No network request is made from
+// these paths. Playback uses only files derived from the account and edition.
+@derive(std.Json)
+struct KeptAudio {
+    tracks: Vec<Track>
+    chapters: Vec<AudioSection>
+    wave: bool = false
+    frame: u64 = 0
+    finished: bool = false
+}
+
+fn KeptBook.recording_entry(k: KeptBook) -> Option<Edition> {
+    let .Some(a) = k.sound else { return .None }
+    .Some(Edition { id: k.edition.item.clone(), generation: k.edition.generation.clone(),
+        title: k.title.clone(), author: k.author.clone(), pair: .None, kind: "audio",
+        tracks: a.tracks.clone(), chapters: a.chapters.clone(),
+        place: .Some(Place { seconds: a.frame.to_f64() / RATE.to_f64(), finished: a.finished, revision: k.revision }) })
+}
+
+fn KeptBook.valid_files(k: KeptBook) -> bool {
+    if k.bytes == 0 || k.bytes > DOWNLOAD_CAP { return false }
+    let .Some(a) = k.sound else {
+        return k.bytes <= EPUB_MAX && k.edition.generation == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(k.hash)))
+    }
+    let .Some(ed) = k.recording_entry() else { return false }
+    let length = recording_length(ed, true)
+    if k.position.is_some() || k.hash != ed.generation || length == 0 || a.frame > length { return false }
+    let bytes: u64 = 0
+    for f in a.tracks {
+        if !edition_tag(f.sha256) { return false }
+        bytes += f.bytes
+    }
+    bytes == k.bytes
+}
+
+fn KeptBook.parts(k: KeptBook) -> u64 {
+    if k.sound is .Some(a) { return a.tracks.len() }
+    1
+}
+
+fn KeptBook.part_key(k: KeptBook, scope: str, part: u64) -> str {
+    let key = k.key(scope)
+    if k.sound.is_none() { return key }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$key/$part")))
+}
+
+fn KeptBook.intact(k: KeptBook, root: str, scope: str) -> bool needs { std.sys.Fs } {
+    for i in 0..k.parts() {
+        let size = if k.sound is .Some(a) { a.tracks[i].bytes } else { k.bytes }
+        let .Ok(st) = try std.sys.Fs.lstat("$root/${k.part_key(scope, i)}") else { return false }
+        if st.kind != .File || st.len != size { return false }
+    }
+    true
+}
+
+fn KeptBook.same_files(k: KeptBook, ed: Edition) -> bool {
+    if k.sound is .Some(a) {
+        if ed.kind != "audio" || a.tracks.len() != ed.tracks.len() { return false }
+        for i in 0..a.tracks.len() {
+            let before = a.tracks[i]
+            let now = ed.tracks[i]
+            if before.sha256 != now.sha256 || before.bytes != now.bytes || before.mime != now.mime ||
+                before.path != now.path || before.offset != now.offset || before.seconds != now.seconds { return false }
+        }
+        return true
+    }
+    ed.kind == "epub" && ed.tracks.len() == 1 && ed.tracks[0].sha256 == k.hash && ed.tracks[0].bytes == k.bytes
+}
+
+fn State.keep_part(s: State, k: KeptBook, part: u64) -> u64 needs { HTTPS } {
+    let path = std.bytes.of_str("${s.kept.root}/${k.part_key(s.kept.index.scope, part)}")
+    let token = std.bytes.of_str(s.net.tokens.accessToken)
+    if k.sound is .Some(a) {
+        let f = a.tracks[part]
+        return HTTPS.keep_track(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256),
+            path, std.bytes.of_str(f.mime), f.bytes)
+    }
+    let f = s.net.originals.files[s.net.originals.selected].track
+    HTTPS.keep(std.bytes.of_str("${s.net.origin}${f.path}"), token, std.bytes.of_str(f.sha256), path, f.bytes)
+}
+
+fn State.open_recording(mut s: State) -> bool needs { std.sys.Fs } {
+    let k = s.kept.index.books[s.kept.selection]
+    let .Some(ed) = k.recording_entry() else { return false }
+    if !s.decoder || !k.intact(s.kept.root, s.kept.index.scope) { return false }
+    let b = Book { title: k.title.clone(), author: k.author.clone(), ebook: "", audio: ed.id.clone(),
+        finished: ed.saved().finished, editions: [move ed] }
+    if s.login.record is .Some(r) && s.shapes.ready() && k.sound is .Some(sound) && sound.wave {
+        let current = b.editions[0]
+        if wave_identity(0, current, r.origin, r.server.instance, r.server.generation, r.user, r.private_scope,
+            k.edition.library, k.edition.audience ?? 0) is .Some(w) {
+            if (try std.sys.Fs.read_regular_bounded_nofollow("${s.shapes.root}/${w.key}", WAVE_MAX)) is .Ok(data) {
+                b.peaks = w.decode(data.view_of())
+            }
+        }
+    }
+    s.books = [move b]
+    s.current = .Some(0)
+    s.panel = .Details
+    s.listen_book()
+    s.kept.checkpoint = 0
+    s.form = FormFocus {}
+    true
+}
+
+// Keep the verified descriptor for repeated seeks within this track. A
+// track change cancels a pending check before starting the next one.
+fn State.check_track(mut s: State, part: u64, track: Track) -> bool needs { HTTPS, std.sys.Fs } {
+    let k = s.kept.index.books[s.kept.selection]
+    let key = k.part_key(s.kept.index.scope, part)
+    if s.kept.verification != 0 && s.kept.track_key == key { return true }
+    HTTPS.drop(s.kept.verification)
+    s.kept.verification = 0
+    s.kept.track_key = key.clone()
+    let path = "${s.kept.root}/$key"
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if st.kind != .File || st.len != track.bytes { return false }
+    s.kept.verification = HTTPS.verify_track(std.bytes.of_str(path), std.bytes.of_str(track.sha256), track.bytes)
+    s.kept.verification != 0
+}
+
+fn State.damaged_recording(mut s: State) needs { HTTPS, Media } {
+    s.stop_stream(true)
+    HTTPS.drop(s.kept.verification)
+    s.kept.verification = 0
+    s.kept.message = "Can’t verify this track. Reconnect to download it again."
+}
+
+fn State.save_listening_time(mut s: State, now: i64) needs { std.sys.Fs } {
+    if s.player.drag.is_some() { return }
+    let b = s.books[0]
+    let row = s.kept.selection
+    let .Some(sound) = s.kept.index.books[row].sound else { return }
+    if sound.frame == b.frame && sound.finished == b.finished { return }
+    let next = s.kept.index.clone()
+    if s.kept.current(now) { next.seen = std.num.max(next.seen, now) }
+    let updated = sound.clone()
+    updated.frame = b.frame
+    updated.finished = b.finished
+    next.books[row].sound = .Some(move updated)
+    next.books[row].changed = true
+    if !s.kept.store(move next) { s.kept.message = "Couldn’t save your listening time. Check free space." }
+    else if !s.player.failed { s.kept.message = "" }
+}
+
+fn State.pause_download(mut s: State, now: i64) needs { HTTPS, Media, std.sys.Fs } {
+    if !s.kept.open || s.current.is_none() || s.mode != .Listen { return }
+    s.finish_stream()
+    s.save_listening_time(now)
+}
+
+fn State.offline_player(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool
+    needs { HTTPS, Media, std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Random } {
+    let tick = msg is .Tick || msg is .Poll
+    if !tick && !(msg is .Play || msg is .Skip || msg is .Seek || msg is .SpeedMenu || msg is .Speed || msg is .Scrub) { return false }
+    let committed = s.player.drag.is_some() && msg is .Scrub { kind: .End, .. }
+    let before = s.player.playing
+    let frame = s.books[0].frame
+    if tick { s.stream_step(true) }
+    else { let _ = s.stream_event(msg, mut cmds) }
+    if (s.books[0].frame != frame || committed) && s.player.drag.is_none() &&
+        !(msg is .Scrub { kind: .Cancel, .. }) && s.books[0].frame < s.books[0].duration {
+        s.books[0].finished = false
+    }
+    let clock = std.sys.Clock.now() / 1000000
+    if !before && s.player.playing { s.kept.checkpoint = clock }
+    if !tick || (before && !s.player.playing) || clock >= s.kept.checkpoint + 12000 {
+        s.save_listening_time(wall_ms())
+        s.kept.checkpoint = clock
+    }
+    true
+}

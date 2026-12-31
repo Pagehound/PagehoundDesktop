@@ -217,6 +217,13 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         let end = std.num.min(q.start + FILE_PAGE, q.files.len())
         for row in q.start..end {
             let pick = q.files[row]
+            if pick.index == 0 && pick.ext != "epub" && s.keep_pick(row) is .Some(copy) {
+                let remove = s.kept.index.find(pick.edition.item).is_some()
+                let label = if remove { "Remove offline audiobook" }
+                    else if width < 390.0 { "Keep offline · ${file_size_text(copy.bytes)}" }
+                    else { "Keep audiobook offline · ${file_size_text(copy.bytes)}" }
+                action(mut v, t, label, .Original { event: .Keep { row, remove } })
+            }
             let format = if pick.track.mime == "audio/mp4" { "MP4 audio" } else { std.text.upper(pick.ext) }
             let info = "$format · ${file_size_text(pick.track.bytes)}"
             v.row("file-$row", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
@@ -230,7 +237,8 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                         v.describe_live_polite()
                     }
                 }
-                if pick.ext == "epub" && width >= 390.0 { v.text("save-as", "Save as…", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
+                let single = pick.index == 0 && (row+1 == q.files.len() || q.files[row+1].edition.item != pick.edition.item)
+                if width >= 390.0 && single { v.text("save-as", "Save as…", v.style(type_style(t.accent, 15.0, ui.FACE_SEMIBOLD))) }
                 glyph(mut v, "save", .Download, 22.0, t.accent)
                 v.decorative()
             }
