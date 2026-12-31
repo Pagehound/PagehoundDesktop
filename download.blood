@@ -14,11 +14,16 @@ struct Download {
     key: str = ""
     part: u64 = 0
     completed: u64 = 0
+    checking: bool = false
     waiting: bool = false
     retried: bool = false
     attempted_at: i64 = -1
     total: u64 = 0
     token: str = ""
+}
+
+fn Download.can_pause(d: Download) -> bool {
+    d.keeping && (d.checking || d.part > 0)
 }
 
 fn copy_save_id(q: Conversion) -> ui.Id {
@@ -110,10 +115,13 @@ fn State.save_dialog(mut s: State, name: str) -> Option<str> needs { HTTPS, Medi
     .Some("")
 }
 
-fn State.cancel_download(mut s: State) needs { HTTPS, std.sys.Fs, std.os.Libc } {
+fn State.cancel_download(mut s: State, preserve: bool = false) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     if s.download.handle != 0 { HTTPS.drop(s.download.handle) }
     if s.download.verify != 0 { HTTPS.drop(s.download.verify) }
-    if s.download.keeping && s.kept.checked { s.kept.sweep() }
+    if s.download.keeping && s.kept.checked {
+        if !s.kept.unchanged() || (!preserve && !s.forget_prefix()) { s.storage_error() }
+        else { s.kept.sweep() }
+    }
     s.download = Download {}
 }
 
@@ -160,7 +168,9 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     let original = s.download.original
     if original {
         if !s.original_bound(s.net.originals.selected) {
-            s.cancel_download()
+            // The account pump can hide a catalog before sync_downloads
+            // runs. Only the replacement catalog can confirm lost access.
+            s.cancel_download((s.kept.suspend || s.kept.reconcile) && !s.login.forget)
             s.net.originals = Originals {}
             if s.current is .Some(i) && s.visible_book(i) && s.panel == .Details {
                 s.net.read_error = "This edition changed. Open Download again to check the files."
@@ -173,6 +183,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
         if s.net.conversion.page == .Exporting { s.net.conversion.reload("") }
         return
     }
+    if s.download.checking { s.poll_prefix(wall_ms(), mut cmds); return }
     let code = HTTPS.status(handle)
     if code == 0 {
         if s.download.timing.is_some() { return }
@@ -206,9 +217,15 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
     if keeping && s.retry_track(code) { return }
     let result = if code == 200 && keeping { s.publish_kept(handle, wall_ms()) }
         else if code == 200 { HTTPS.publish(handle) } else if code == -5 { -1i32 } else { 0i32 }
-    if keeping && result == 2 { return }
+    if keeping && result == 2 {
+        if s.download.part == 1 { s.form_target(pause_button(), mut cmds) }
+        return
+    }
     let expired = original && code == 401 && !keeping && s.download.token == s.net.tokens.accessToken
-    s.cancel_download()
+    // No response headers, a stalled worker, or failure to reserve space
+    // for the next track says nothing about files already verified.
+    let lost = code == 403 || code == 410 || code == 426
+    s.cancel_download(keeping && !lost)
     if code == 403 || code == 426 {
         // An item lookup can still succeed after download permission is lost.
         // A renewal may already have rotated the token. Keep its reply,
@@ -241,6 +258,7 @@ fn State.poll_export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock
             s.net.originals.message = "Checking access to this book…"
         } else {
             s.net.originals.message = if code == 401 { "Session expired. Try the download again." }
+                else if keeping && result == -2 { DOWNLOAD_SPACE }
                 else if keeping && code == -3 { "The download was interrupted. Check your connection and try again." }
                 else if keeping { if result == 1 { "" } else { "Couldn’t save a verified offline copy. Try again." } }
                 else { save_result(code, result, "File saved.") }
@@ -265,6 +283,8 @@ fn save_result(code: i32, result: i32, success: str) -> str {
     else { "Couldn’t finish saving. Check the connection and free space." }
 }
 
+fn pause_button() -> ui.Id { original_root().child("controls").child("Pause download") }
+
 fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let title = if s.download.keeping && s.current is .Some(i) { s.books[i].title.clone() }
         else if s.download.original { s.net.originals.files[s.net.originals.selected].label.clone() }
@@ -275,12 +295,23 @@ fn saving_copy(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         action(mut v, t, "Cancel", .Original { event: .Back })
         return
     }
+    if s.download.checking {
+        account_text(mut v, t, "checking", "Checking saved tracks…")
+    } else {
+        account_text(mut v, t, "saving", "Saving · ${s.download.percent}%")
+    }
     let progress = s.download.percent
-    account_text(mut v, t, "saving", "Saving · $progress%")
     v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)), radius: 2.5 }) }) { mut v =>
         v.rect("done", ui.Box { w: .Fixed { pt: width * progress.to_f32() / 100.0 }, h: .Fill,
             style: v.style(ui.Style { bg: .Some(t.accent), radius: 2.5 }) })
     }
     v.decorative()
+    if s.download.can_pause() {
+        v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
+            action(mut v, t, "Pause download", .Original { event: .Pause })
+            action(mut v, t, "Cancel", .Original { event: .Back })
+        }
+        return
+    }
     action(mut v, t, "Cancel", if s.download.original { .Original { event: .Back } } else { .Convert { event: .Back } })
 }

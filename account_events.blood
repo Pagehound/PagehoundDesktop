@@ -540,7 +540,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
     if msg is .AskSignOut {
         if !s.online() || (s.settings != .Appearance && !s.net.transfer_logout()) { return }
         s.kept.confirm_reset = false
-        s.net.warn_downloads = !s.kept.index.books.is_empty() || (!s.kept.checked && s.kept.exists())
+        s.net.warn_downloads = s.kept.index.storage_count() > 0 || (!s.kept.checked && s.kept.exists())
         if s.unsynced() || s.net.warn_downloads {
             s.net.confirm_logout = true
             s.form_target(s.net.logout_action("Cancel"), mut cmds)

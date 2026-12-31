@@ -1,0 +1,66 @@
+namespace pagehound_desktop
+
+test "interrupted downloads count only complete tracks and never count as playable books" {
+    let (_, d) = timed_download()
+    let audio = d.books[1].clone()
+    let _ = d.books.try_remove(1)
+    d.partials.push(SavedTracks { book: audio.clone(), count: 1 })
+    assert d.valid(d.scope, d.seen) && d.storage_count() == 2 && d.find("voice").is_none()
+    assert d.storage_book(1).bytes == 200 && d.storage_book(0).edition.item == "text"
+    assert d.along_rows(0).is_none()
+    d.partials[0].count = 0
+    assert !d.valid(d.scope, d.seen)
+    d.partials[0].count = 2
+    assert !d.valid(d.scope, d.seen)
+    d.partials[0].count = 1
+    d.books.push(audio.clone())
+    assert !d.valid(d.scope, d.seen)
+    d.books.clear()
+    d.partials.push(SavedTracks { book: audio.clone(), count: 1 })
+    assert !d.valid(d.scope, d.seen)
+    d.partials.clear()
+    d.partials.push(SavedTracks { book: saved_edition(catalog_edition("other", false, "")), count: 1 })
+    assert !d.valid(d.scope, d.seen)
+}
+
+test "unfinished recordings stay in the right library and can be removed separately or with all downloads" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Audio, Desktop, Media } {
+        let s = storage_fixture()
+        let home = ".blood/resume-${std.sys.Clock.wall().ns}"
+        std.os.mkdir(home, 448)?
+        s.kept.root = home.clone()
+        let d = s.kept.index.clone()
+        let p = d.books[d.books.len()-1].clone()
+        let _ = d.books.try_remove(d.books.len()-1)
+        d.partials.push(SavedTracks { book: p.clone(), count: 1 })
+        let path = "$home/${p.part_key(d.scope, 0)}"
+        assert s.kept.store(d.clone())
+        std.sys.Fs.write_atomic(path, Vec.filled<u8>(200, 120))?
+        s.kept.sweep()
+        assert std.os.exists(path)?
+        s.browser.scope = "id:north"
+        assert s.managed_downloads().len() == 12 && !s.remove_downloads("voice").is_empty()
+        s.browser.scope = "id:south"
+        assert s.managed_downloads().len() == 1 && !s.remove_downloads("").is_empty()
+        s.settings = .Storage
+        let root = storage_root()
+        let scene = ui.Scene.new<Msg>(320.0, 430.0)
+        let shell = ui.FakeShell {}
+        let c = ui.Cmds.new<Msg>()
+        s.form_target(root.child("row-0").child("Remove"), mut c)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, root.child("row-0").child("Remove"))
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.kept.panel.prompt.is_some()
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.kept.index.partials.is_empty() && s.kept.index.books.len() == 12 && !(std.os.exists(path)?)
+        s.browser.scope = ""
+        assert s.kept.store(d.clone())
+        std.sys.Fs.write_atomic(path, Vec.filled<u8>(200, 120))?
+        assert s.remove_downloads("").is_empty()
+        assert s.kept.index.storage_count() == 0 && !(std.os.exists(path)?)
+        s.kept.clear()
+        std.os.rmdir(home)?
+    }
+}

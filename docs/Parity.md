@@ -31,6 +31,8 @@ The [download index](../offline_store.blood) allows up to 1,024 editions and 4 G
 
 [Reconnection tests](../offline_review_tests.blood) use a disposable server with a matched ebook and audiobook. They cover a lost response, retry after restart, further offline reading, a concurrent server change and a listening time update that preserves the ebook paragraph. [Playback tests](../offline_tests.blood) use two synthetic MP3 tracks and a silent output device to check cancellation, a track boundary, backward seek, completion, replay, cold resume, expiry and damaged audio. When a listening receipt goes missing, retrying after restart changes the revision only once. [Transfer tests](../tools/test-export) interrupt the second track between requests and mid-stream. Desktop renews the session and retries just that track once if access still permits the download. [Read Along tests](../offline_timing_tests.blood) check cancellation, a changed match, an older download index, offline launch, gaps in narration, seeking, detached reading, expiry and recovery from damaged timing. After reconnect, accepting eight seconds of narration updated only the audio edition. Offline note editing remains open.
 
+[Interrupted recordings](../offline_resume.blood) keep completed tracks on pause, Escape, quit, connection loss or insufficient space for the next track. An unfinished audiobook takes space in Settings → Downloads and stays off the offline shelf. After a new catalog check, **Resume download** verifies each saved track before fetching the remaining tracks. A changed recording, library or audience invalidates the partial download. **Cancel** discards it. The interrupted file restarts from the beginning. The loopback fixture verifies that a failed second track can resume without requesting the first track again.
+
 ## Home and book details
 
 **Manage editions** offers [matching and quick edits](../edition_views.blood) on the server. Shared matches require management permission. A match involving a private edition is personal. Both editions must be in the selected library scope. The picker excludes existing matches and shows the affected audience before confirmation.
@@ -184,7 +186,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Resume interrupted transfers after relaunch and add automatic downloads.
+1. Add automatic downloads and investigate resuming a single interrupted file.
 2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

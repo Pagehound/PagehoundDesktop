@@ -2,7 +2,7 @@ namespace pagehound_desktop
 
 // Only catalogued download routes are eligible. A playback grant never
 // permits a file export, even for a recording already open in Listen.
-enum FileEvent { Open, Timing { remove: bool, stamp: str }, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
+enum FileEvent { Open, Pause, Timing { remove: bool, stamp: str }, Keep { row: u64, remove: bool }, CancelRemoval, Save { row: u64 }, Page { start: u64 }, Back }
 
 struct OriginalFile {
     edition: EditionStamp
@@ -161,7 +161,10 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
         return
     }
     if s.download.handle != 0 {
-        if event is .Back && s.download.original {
+        if event is .Pause && s.download.can_pause() {
+            s.cancel_download(true)
+            s.form_target(original_root().child("keep-${q.selected}"), mut cmds)
+        } else if event is .Back && s.download.original {
             let target = if s.download.timing.is_some() { original_root().child(timing_label(false)) } else { original_button(q.selected) }
             s.cancel_download()
             s.form_target(target, mut cmds)
@@ -177,7 +180,8 @@ fn State.original_event(mut s: State, event: FileEvent, mut cmds: ui.Cmds<Msg>) 
     if event is .Timing { remove, stamp } { s.timing_event(remove, stamp, mut cmds); return }
     if event is .Keep { row, remove } && row >= q.start && row < q.start + FILE_PAGE {
         s.keep_event(row, remove, wall_ms())
-        let target = if s.download.handle != 0 { original_root().child("Cancel") }
+        let target = if s.download.checking { pause_button() }
+            else if s.download.handle != 0 { original_root().child("Cancel") }
             else if s.net.originals.removing.is_some() { original_root().child("confirm").child("Cancel") }
             else { original_button(row) }
         s.form_target(target, mut cmds)
@@ -231,6 +235,10 @@ fn originals_page(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             if pick.index == 0 && pick.ext != "epub" && s.keep_pick(row) is .Some(copy) {
                 let remove = s.kept.index.find(pick.edition.item).is_some()
                 let label = if remove { "Remove offline audiobook" }
+                    else if s.kept.index.partial(pick.edition.item) is .Some(n) {
+                        let held = s.kept.index.partials[n].size()
+                        if width < 390.0 { "Resume download" } else { "Resume download · ${file_size_text(held)} saved" }
+                    }
                     else if width < 390.0 { "Keep offline · ${file_size_text(copy.bytes)}" }
                     else { "Keep audiobook offline · ${file_size_text(copy.bytes)}" }
                 action(mut v, t, label, .Original { event: .Keep { row, remove } })

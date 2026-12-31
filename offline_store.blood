@@ -29,6 +29,7 @@ struct DownloadIndex {
     seen: i64 = 0
     books: Vec<KeptBook> = []
     timings: Vec<SavedTiming> = []
+    partials: Vec<SavedTracks> = []
 }
 
 @derive(std.Json)
@@ -86,13 +87,20 @@ fn KeptBook.matches(b: KeptBook, ed: Edition, negotiated: bool) -> bool {
 fn DownloadIndex.valid(index: DownloadIndex, scope: str, now: i64) -> bool {
     if index.scope != scope || !edition_tag(scope) || index.issued <= 0 || index.seen < index.issued ||
         now <= 0 || now < index.seen - 60000 || now - index.issued >= LOAN_MS || index.seen - index.issued >= LOAN_MS ||
-        index.books.len() > 1024 { return false }
+        index.storage_count() > 1024 { return false }
     let ids = std.Set.new<str>()
     let total: u64 = 0
     for b in index.books {
         if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
             !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 { return false }
         total += b.bytes
+    }
+    for p in index.partials {
+        let b = p.book
+        if !safe_item(b.edition.item) || !ids.insert(b.edition.item.clone()) || !edition_tag(b.hash) ||
+            !b.valid_files() || b.title.is_empty() || b.title.len() + b.author.len() > 16384 ||
+            b.changed || p.size() == 0 { return false }
+        total += p.size()
     }
     let matched = std.Set.new<str>()
     if index.timings.len() > index.books.len() / 2 { return false }
@@ -122,9 +130,12 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
     let encoded = std.json.encode(r.index)
     if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
+        if !r.index.partials.is_empty() { return .None }
+        let complete = encoded.replace(",\"partials\":[]", "")
+        if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(complete))) { return .Some(move r.index) }
         if !r.index.timings.is_empty() { return .None }
         // Earlier releases wrote the index without the trailing timing list.
-        let prior = encoded.replace(",\"timings\":[]", "")
+        let prior = complete.replace(",\"timings\":[]", "")
         if r.checksum == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(prior))) { return .Some(move r.index) }
         // Accept only the exact encodings written before support for
         // audio and companion IDs. Never infer an old match from today's catalog.
@@ -156,6 +167,9 @@ fn Downloads.sweep(d: Downloads) needs { std.sys.Fs, std.os.Libc } {
     let live = std.Set.new<str>()
     for b in d.index.books {
         for i in 0..b.parts() { let _ = live.insert(b.part_key(d.index.scope, i)) }
+    }
+    for p in d.index.partials {
+        for i in 0..p.count { let _ = live.insert(p.book.part_key(d.index.scope, i)) }
     }
     for m in d.index.timings { let _ = live.insert(m.key()) }
     let .Ok(entries) = try std.sys.Fs.list(d.root) else { return }
@@ -211,8 +225,8 @@ fn State.renewal_covers_downloads(s: State, account: Account) -> bool needs { st
     let .Some(index) = s.kept.read_index() else { return false }
     if !account.download || account.userId != r.user || r.private_scope != account.privateLibrariesV1 ||
         !index.valid(s.kept_scope(), index.seen) { return false }
-    for book in index.books {
-        let stamp = book.edition
+    for i in 0..index.storage_count() {
+        let stamp = if i < index.books.len() { index.books[i].edition } else { index.partials[i-index.books.len()].book.edition }
         if !safe_item(stamp.library) { return false }
         let granted = for lib in account.libraries {
             if lib.id == stamp.library && !lib.name.trim().is_empty() &&
@@ -273,6 +287,21 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
             }
             if !item.changed { updated.follow(ed, b) }
             next.books.push(move updated)
+        }
+        for p in prior.partials {
+            let .Some(i) = ids.lookup(p.book.edition.item) else { continue }
+            let b = s.books[i]
+            let .Some(j) = b.edition_index(p.book.edition.item) else { continue }
+            let ed = b.editions[j]
+            let .Some(a) = s.net.account else { continue }
+            // A partial transfer has no unsynced place. A library,
+            // audience or content change requires a new transfer.
+            if !a.download || !s.net.permitted(a, ed) || !p.book.matches(ed, s.net.advertised) ||
+                !p.intact(s.kept.root, next.scope) { continue }
+            let updated = p.clone()
+            updated.book.title = ed.title.clone()
+            updated.book.author = ed.author.clone()
+            next.partials.push(move updated)
         }
         for m in prior.timings {
             if ids.lookup(m.ebook) is .Some(i) && m.intact(s.kept.root) {
@@ -372,12 +401,13 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, Media, st
     if s.kept.suspend || s.login.forget || s.kept.grant_error {
         s.kept.suspend = false
         s.leave_downloads()
-        if s.download.keeping { s.cancel_download() }
+        if s.download.keeping { s.cancel_download(!s.login.forget) }
         s.kept.invalidate()
         if s.kept.grant_error { s.net.notice = "Couldn’t lock downloads. Check folder permissions." }
     }
     if s.kept.reconcile && s.login.worker == 0 && s.online() && s.net.catalog_ready {
-        if s.download.keeping { s.cancel_download() }
+        // keep_catalog revalidates complete and unfinished books together.
+        if s.download.keeping { s.cancel_download(true) }
         s.kept.reconcile = false
         s.kept.checked = false
         s.keep_catalog(now)
@@ -463,6 +493,8 @@ fn State.keep_pick(s: State, row: u64) -> Option<KeptBook> {
     .Some(move next)
 }
 
+const DOWNLOAD_SPACE: str = "Can’t save the download. Keep at least 1 GB free."
+
 fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTPS, std.sys.Fs, std.os.Libc } {
     if !s.original_ready(row) || !s.kept.ready() { return }
     let .Some(pick) = s.keep_pick(row) else { return }
@@ -493,14 +525,31 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
         return
     }
     if found.is_some() { return }
+    let resume = next.partial(pick.edition.item)
+    next.drop_partial(pick.edition.item)
     next.books.push(pick.clone())
     if !s.kept.current(now) { s.net.originals.message = "Refresh the library to check access."; return }
     if !next.valid(next.scope, now) { s.net.originals.message = "Remove a download to make room."; return }
-    let handle = s.keep_part(pick, 0)
-    if handle == 0 { s.net.originals.message = "Can’t save the download. Keep at least 1 GB free."; return }
+    if !s.kept.unchanged() { s.net.originals.message = "Refresh the library to check your downloads."; return }
+    if resume is .Some(n) {
+        let p = s.kept.index.partials[n]
+        let .Some(i) = s.current else { return }
+        let .Some(j) = s.books[i].edition_index(pick.edition.item) else { return }
+        if !p.book.matches(s.books[i].editions[j], s.net.advertised) {
+            s.net.originals.message = "This recording changed. Refresh the library."
+            return
+        }
+    }
+    let handle = if resume.is_some() { s.kept.verify_part(pick, 0) } else { s.keep_part(pick, 0) }
+    if resume.is_some() && handle == 0 {
+        s.net.originals.message = "Couldn’t check the saved tracks. Refresh the library."
+        return
+    }
+    if handle == 0 { s.net.originals.message = DOWNLOAD_SPACE; return }
     s.net.originals.message = ""
-    s.download = Download { handle, original: true, keeping: true, total: pick.bytes, key: pick.key(s.kept.index.scope), token: s.net.tokens.accessToken.clone() }
-    s.extend_download(now)
+    s.download = Download { handle, original: true, keeping: true, checking: resume.is_some(),
+        total: pick.bytes, key: pick.key(s.kept.index.scope), token: s.net.tokens.accessToken.clone() }
+    if resume.is_none() { s.extend_download(now) }
 }
 
 fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS, std.sys.Fs, std.os.Libc } {
@@ -509,11 +558,12 @@ fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS,
     if next.find(pick.edition.item).is_some() || !s.kept.ready() { return 0 }
     if !s.kept.current(now) || pick.key(next.scope) != s.download.key || pick.bytes != s.download.total { return 0 }
     let part = s.download.part
-    if part >= pick.parts() || HTTPS.publish(handle) != 1 { return 0 }
+    if part >= pick.parts() || !s.kept.unchanged() || HTTPS.publish(handle) != 1 { return 0 }
     // A track may be on disk, but only a complete recording enters the shelf.
     if pick.sound is .Some(a) && part + 1 < a.tracks.len() {
+        if !s.save_prefix(pick, part + 1, now) { return 0 }
         let worker = s.keep_part(pick, part + 1)
-        if worker == 0 { return 0 }
+        if worker == 0 { return -2 }
         s.download.part += 1
         s.download.retried = false
         s.download.completed += a.tracks[part].bytes
@@ -523,6 +573,7 @@ fn State.publish_kept(mut s: State, handle: u64, now: i64) -> i32 needs { HTTPS,
         return 2
     }
     if !pick.intact(s.kept.root, next.scope) { return 0 }
+    next.drop_partial(pick.edition.item)
     next.books.push(move pick)
     if !next.valid(next.scope, now) { return 0 }
     next.seen = std.num.max(next.seen, now)

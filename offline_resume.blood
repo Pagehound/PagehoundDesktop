@@ -1,0 +1,114 @@
+namespace pagehound_desktop
+
+// A prefix never enters the offline shelf. The next download must prove the
+// same edition and recheck the complete files before skipping any requests.
+@derive(std.Json)
+struct SavedTracks {
+    book: KeptBook
+    count: u64
+}
+
+fn SavedTracks.size(p: SavedTracks) -> u64 {
+    let .Some(a) = p.book.sound else { return 0 }
+    if p.count == 0 || p.count >= a.tracks.len() { return 0 }
+    let sum: u64 = 0
+    for i in 0..p.count { sum += a.tracks[i].bytes }
+    sum
+}
+
+fn SavedTracks.intact(p: SavedTracks, root: str, scope: str) -> bool needs { std.sys.Fs } {
+    let .Some(sound) = p.book.sound else { return false }
+    if p.count == 0 || p.count >= sound.tracks.len() { return false }
+    for i in 0..p.count {
+        let .Ok(st) = try std.sys.Fs.lstat("$root/${p.book.part_key(scope, i)}") else { return false }
+        if st.kind != .File || st.len != sound.tracks[i].bytes { return false }
+    }
+    true
+}
+
+fn DownloadIndex.partial(d: DownloadIndex, item: str) -> Option<u64> {
+    for i in 0..d.partials.len() { if d.partials[i].book.edition.item == item { return .Some(i) } }
+    .None
+}
+
+fn DownloadIndex.drop_partial(mut d: DownloadIndex, item: str) {
+    if d.partial(item) is .Some(i) { let _ = d.partials.try_remove(i) }
+}
+
+fn DownloadIndex.storage_count(d: DownloadIndex) -> u64 { d.books.len() + d.partials.len() }
+
+fn DownloadIndex.storage_book(d: DownloadIndex, row: u64) -> KeptBook {
+    if row < d.books.len() { return d.books[row].clone() }
+    let p = d.partials[row - d.books.len()]
+    let item = p.book.clone()
+    item.bytes = p.size()
+    move item
+}
+
+fn State.save_prefix(mut s: State, k: KeptBook, count: u64, now: i64) -> bool needs { std.sys.Fs } {
+    if !s.kept.unchanged() || count == 0 || count >= k.parts() { return false }
+    let next = s.kept.index.clone()
+    next.drop_partial(k.edition.item)
+    next.partials.push(SavedTracks { book: k.clone(), count })
+    next.seen = std.num.max(next.seen, now)
+    next.valid(next.scope, now) && s.kept.store(move next)
+}
+
+fn State.forget_prefix(mut s: State) -> bool needs { std.sys.Fs } {
+    if !s.download.keeping || s.download.timing.is_some() || s.download.key.is_empty() { return true }
+    let d = s.kept.index
+    for i in 0..d.partials.len() {
+        if d.partials[i].book.key(d.scope) != s.download.key { continue }
+        let next = d.clone()
+        let _ = next.partials.try_remove(i)
+        return s.kept.store(move next)
+    }
+    true
+}
+
+fn Downloads.verify_part(d: Downloads, k: KeptBook, part: u64) -> u64 needs { HTTPS, std.sys.Fs } {
+    let .Some(a) = k.sound else { return 0 }
+    if part >= a.tracks.len() { return 0 }
+    let f = a.tracks[part]
+    let path = "${d.root}/${k.part_key(d.index.scope, part)}"
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return 0 }
+    if st.kind != .File || st.len != f.bytes { return 0 }
+    HTTPS.verify_track(std.bytes.of_str(path), std.bytes.of_str(f.sha256), f.bytes)
+}
+
+// Use the existing worker slot to verify one track at a time. A verifier can
+// never reach HTTPS.publish or the network retry path.
+fn State.poll_prefix(mut s: State, now: i64, mut cmds: ui.Cmds<Msg>) needs { HTTPS, std.sys.Fs, std.os.Libc } {
+    let code = HTTPS.status(s.download.handle)
+    if code == 0 || s.net.job == .Renew || s.net.loading() || s.net.reload || s.login.worker != 0 { return }
+    let row = s.net.originals.selected
+    let part = s.download.part
+    let d = s.kept.index
+    if code == 200 && s.kept.current(now) && s.keep_pick(row) is .Some(k) &&
+        k.key(d.scope) == s.download.key && d.partial(k.edition.item) is .Some(n) &&
+        d.partials[n].count > part && k.sound is .Some(a) && part + 1 < a.tracks.len() {
+        let check = part + 1 < d.partials[n].count
+        let worker = if check { s.kept.verify_part(k, part + 1) } else { s.keep_part(k, part + 1) }
+        if worker != 0 {
+            HTTPS.drop(s.download.handle)
+            s.download.handle = worker
+            s.download.checking = check
+            s.download.part += 1
+            s.download.completed += a.tracks[part].bytes
+            s.download.percent = 100 * s.download.completed / s.download.total
+            s.download.token = s.net.tokens.accessToken.clone()
+            if !check { s.extend_download(now) }
+            return
+        }
+        if !check {
+            s.cancel_download(true)
+            s.net.originals.message = DOWNLOAD_SPACE
+            s.form_target(original_root().child("keep-$row"), mut cmds)
+            return
+        }
+    }
+    s.cancel_download(code == 200)
+    s.net.originals.message = if code == 200 { "Couldn’t resume. Refresh the library and try again." }
+        else { "Couldn’t verify the saved tracks. Download the audiobook again." }
+    s.form_target(original_button(row), mut cmds)
+}

@@ -608,7 +608,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
             }
         }
         if state.kept.open { state.save_kept(wall_ms()); state.leave_downloads() }
-        state.cancel_download()
+        state.cancel_download(true)
         state.close_login()
         if !state.online() && state.local.loaded {
             state.finish_stream()

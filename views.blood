@@ -130,6 +130,7 @@ priv fn action(mut v: ui.View<Msg>, t: Palette, label: str, msg: Msg, primary: b
     let key = match msg {
         .Select { mode } => mode_key(mode)
         .Rate { stars } => "rate-$stars"
+        .Original { event: .Keep { row, .. } } => "keep-$row"
         .UndoMark { item } => "undo-$item"
         .Membership { id } => "member-$id"
         .ConfirmUpload { action } => "decision-$action"
@@ -284,7 +285,8 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
     let width = std.num.max<f32>(100.0, v.width() - margin * 2.0)
     quit_keys(mut v)
     if !s.net.originals.files.is_empty() {
-        v.key(.Escape, ui.Mods {}, .Original { event: .Back })
+        let back: FileEvent = if s.download.can_pause() { .Pause } else { .Back }
+        v.key(.Escape, ui.Mods {}, .Original { event: back })
         v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
             style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
             form_tabs(mut v)

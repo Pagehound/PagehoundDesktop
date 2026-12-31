@@ -13,7 +13,7 @@ import subprocess
 
 hits = Counter()
 parts = Counter()
-albums = {"between", "interrupted", "twice", "revoked"}
+albums = {"between", "interrupted", "twice", "revoked", "noheaders", "nostart", "unmounted", "added", "removed"}
 renewing = Event()
 done = Event()
 block = b"x" * 65536
@@ -28,8 +28,13 @@ class Server(BaseHTTPRequestHandler):
         token = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["refreshToken"]
         if token in albums:
             parts[token, "refresh"] += 1
+            libraries = []
+            if token in {"added", "removed"}:
+                libraries.append(dict(id="new", name="Other"))
+                if token == "added":
+                    libraries.append(dict(id="shelf", name="Books"))
             body = json.dumps(dict(product="Pagehound", version=1, generation=9007199254740993,
-                                   instance="one", userId="a", username="reader", libraries=[],
+                                   instance="one", userId="a", username="reader", libraries=libraries,
                                    download=token != "revoked", accessToken="second", refreshToken="rotated")).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -83,13 +88,16 @@ class Server(BaseHTTPRequestHandler):
             token = self.headers.get("Authorization")
             parts[name, index] += 1
             attempt = parts[name, index]
-            assert token == ("Bearer first" if attempt == 1 else "Bearer second")
+            assert token == ("Bearer first" if attempt == 1 or name == "unmounted" else "Bearer second")
+            if name == "noheaders" and index == "2":
+                self.close_connection = True
+                return
             if attempt == 2:
                 # The partial track must be gone before the retry gets here.
                 assert len(list((root / name).glob(".pagehound-*.part"))) == 1
-            retry = index == "2" and (attempt == 1 or name == "twice")
+            retry = index == "2" and (attempt == 1 or (name == "twice" and attempt == 2))
             if retry and name != "interrupted":
-                self.send_response(401)
+                self.send_response(404 if name == "unmounted" else 401)
                 self.end_headers()
                 return
             data = b"x" * 65536
@@ -212,8 +220,12 @@ int main(int argc, char **argv) {
             done.set()
             server.shutdown()
     for album in albums:
-        assert parts[album, "1"] == parts[album, "refresh"] == 1, parts
-        assert parts[album, "2"] == (1 if album == "revoked" else 2), parts
+        assert parts[album, "1"] == 1, parts
+        if album in {"noheaders", "nostart"}:
+            assert parts[album, "refresh"] == 0 and parts[album, "2"] == int(album == "noheaders"), parts
+            continue
+        assert parts[album, "refresh"] == int(album != "unmounted"), parts
+        assert parts[album, "2"] == (1 if album in {"revoked", "added", "removed"} else 3 if album == "twice" else 2), parts
     assert len(hits) == 32 and set(hits.values()) == {1}, hits
     assert not list(root.glob("*.part"))
     assert sorted(x.name for x in root.glob("*.epub")) == ["boundary.epub", "intact.epub"]
@@ -225,4 +237,4 @@ int main(int argc, char **argv) {
         for _ in range(560):
             assert f.read(len(block)) == block
         assert not f.read(1)
-print("Verified original checksums, 35 MiB streaming, no overwrite, cancellation, track retry after renewal, permission loss and malformed responses.")
+print("Verified original checksums, 35 MiB streaming, no overwrite, cancellation, track retry after renewal, restart without refetching track one, permission loss and malformed responses.")

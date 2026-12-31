@@ -238,7 +238,7 @@ test "disposable HTTPS native copy saves, opens, isolates and removes offline EP
         assert s.kept.index.books[0].changed
         let prior_index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index", 4194304)?
         // The first release of the offline shelf predates the companion stamp.
-        let old = std.json.encode(s.kept.index).replace(",\"timings\":[]", "").replace(",\"sound\":null", "").replace(",\"companion\":null", "")
+        let old = std.json.encode(s.kept.index).replace(",\"partials\":[]", "").replace(",\"timings\":[]", "").replace(",\"sound\":null", "").replace(",\"companion\":null", "")
         let checksum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old)))
         std.sys.Fs.write_atomic("$dir/index", std.bytes.of_str("{\"index\":$old,\"checksum\":\"$checksum\"}"))?
         let .Some(legacy) = s.kept.read_index() else { assert false; return }
@@ -362,8 +362,59 @@ test "disposable Pagehound offline audio crosses tracks, resumes and checks ever
         assert s.download.part == 1 && s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Ok
         s.original_event(.Back, mut c)
         assert s.kept.index.books.is_empty() && (try std.sys.Fs.lstat(first)) is .Err && (try std.sys.Fs.lstat(second)) is .Err
-        s.original_event(.Keep { row: 0, remove: false }, mut c)
-        await_download(mut s, mut c)
+        assert s.kept.index.partials.is_empty()
+        // Close during track two. Unlike Cancel, closing keeps completed tracks.
+        for damaged in [true, false] {
+            s.original_event(.Keep { row: 0, remove: false }, mut c)
+            wait_for_reply(s.download.handle)
+            s.poll_export(mut c)
+            assert s.download.part == 1
+            if damaged {
+                let scene = ui.Scene.new<Msg>(320.0, 430.0)
+                let shell = ui.FakeShell {}
+                settle_form(mut s, mut scene, mut shell)
+                form_key(mut s, mut scene, mut shell, .Escape)
+                assert s.download.handle == 0
+            } else { s.cancel_download(true) }
+            assert s.kept.index.partials.len() == 1 && s.kept.index.books.is_empty()
+            assert !cold_shelf(login, dir, wall_ms()).kept.available
+            if damaged {
+                let .Ok(st) = try std.sys.Fs.lstat(first) else { assert false; return }
+                std.sys.Fs.write_atomic(first, Vec.filled<u8>(st.len, 0))?
+            }
+            s.kept = Downloads { root: dir.clone(), reconcile: true }
+            assert s.sync_downloads(wall_ms()) && s.kept.checked && s.download.handle == 0
+            assert s.kept.index.partials.len() == 1 && s.managed_downloads().len() == 1
+            s.original_event(.Keep { row: 0, remove: false }, mut c)
+            assert s.download.checking && s.download.handle != 0
+            if !damaged {
+                s.original_event(.Pause, mut c)
+                assert s.download.handle == 0 && s.kept.index.partials.len() == 1
+                for lock in [false, true] {
+                    s.original_event(.Keep { row: 0, remove: false }, mut c)
+                    wait_for_reply(s.download.handle)
+                    s.poll_export(mut c)
+                    assert !s.download.checking && s.download.part == 1
+                    s.kept.suspend = lock
+                    s.kept.reconcile = !lock
+                    let _ = s.sync_downloads(wall_ms())
+                    assert s.download.handle == 0 && s.kept.checked != lock
+                    if lock {
+                        s.kept.reconcile = true
+                        assert s.sync_downloads(wall_ms()) && s.kept.checked
+                    }
+                    assert s.kept.index.partials.len() == 1 && std.os.exists(first)?
+                }
+                s.original_event(.Keep { row: 0, remove: false }, mut c)
+                assert s.download.checking
+            }
+            await_download(mut s, mut c)
+            assert s.kept.index.partials.is_empty()
+            if damaged {
+                assert s.kept.index.books.is_empty() && !(std.os.exists(first)?) && !(std.os.exists(second)?)
+                assert !s.net.originals.message.is_empty()
+            }
+        }
         assert s.download.handle == 0 && s.kept.index.books.len() == 1 && pick.intact(dir, login.download_scope())
         let q = cold_shelf(login, dir, wall_ms())
         open_offline_audio(mut q, mut c)
@@ -500,11 +551,18 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
         let n = std.num.parse_u64(port)?
         assert n >= 1024 && n <= 65535 && !root.is_empty()
         let digest = track_digest(Vec.filled<u8>(65536, 120))
-        for name in ["between", "interrupted", "twice", "revoked"] {
+        for name in ["between", "interrupted", "twice", "revoked", "noheaders", "nostart", "unmounted", "added", "removed"] {
             let q = album(2)
             q.decoder = true
             let ed = q.books[0].editions[0].clone()
             ed.id = name.clone()
+            let reloading = name == "added" || name == "removed"
+            if reloading {
+                ed.libraryId = "shelf"
+                let .Some(a) = q.net.account.clone() else { assert false; return }
+                a.libraries.push(Person { id: "shelf", name: "Books" })
+                q.net.account = .Some(move a)
+            }
             for i in 0..2 {
                 ed.tracks[i].bytes = 65536
                 ed.tracks[i].sha256 = digest.clone()
@@ -525,10 +583,36 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
             q.original_event(.Keep { row: 0, remove: false }, mut c)
             assert q.download.keeping
             wait_for_reply(q.download.handle)
+            // Force the same zero worker result as a failed space reservation
+            // without changing the host's free space or the catalog.
+            if name == "nostart" { q.net.tokens.accessToken = "" }
             q.poll_export(mut c)
-            assert q.download.part == 1 && q.download.completed == 65536
-            wait_for_reply(q.download.handle)
-            q.poll_export(mut c)
+            if name != "nostart" {
+                assert q.download.part == 1 && q.download.completed == 65536
+                wait_for_reply(q.download.handle)
+                if name == "noheaders" { assert HTTPS.status(q.download.handle) == -1 }
+                q.poll_export(mut c)
+            }
+            if name == "noheaders" || name == "nostart" {
+                assert q.download.handle == 0 && q.kept.index.books.is_empty()
+                if name == "nostart" { assert q.net.originals.message == DOWNLOAD_SPACE }
+                let .Some(d) = q.kept.read_index() else { assert false; return }
+                assert d.partials.len() == 1 && d.partials[0].intact(q.kept.root, d.scope)
+                continue
+            }
+            if name == "unmounted" {
+                assert q.net.check_media == name && !q.original_ready(0)
+                q.schedule()
+                assert q.net.job == .CheckMedia
+                let item = std.json.encode(q.books[0].editions[0])
+                reply(mut q, 200, item)
+                assert q.kept.index.partials.len() == 1 && q.original_ready(0)
+                q.original_event(.Keep { row: 0, remove: false }, mut c)
+                assert q.download.checking
+                await_download(mut q, mut c)
+                assert q.kept.index.partials.is_empty() && q.kept.index.books.len() == 1
+                continue
+            }
             assert q.download.waiting && q.net.renew_download && q.kept.index.books.is_empty()
             q.pump(false)
             assert q.net.job == .Renew && q.net.request != 0
@@ -540,6 +624,25 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
             let bytes = Vec.filled<u8>(HTTPS.length(id), 0)
             HTTPS.copy(id, mut bytes)
             HTTPS.drop(id)
+            if reloading {
+                let first = "$root/$name/${q.kept.index.partials[0].book.part_key(q.kept.index.scope, 0)}"
+                let items = if name == "added" { std.json.encode(q.books[0].editions) } else { "[]" }
+                q.receive(200, move bytes)
+                assert q.net.job == .Catalog && !q.net.catalog_ready && q.kept.suspend
+                // The poll that rotates credentials also polls the file
+                // worker *before* reconciling offline storage.
+                q.poll_export(mut c)
+                let _ = q.sync_downloads(wall_ms())
+                assert q.download.handle == 0 && !q.kept.checked && std.os.exists(first)?
+                let .Some(account) = q.net.account else { assert false; return }
+                let libraries = std.json.encode(account.libraries)
+                let page = empty_page().replace("\"libraries\":[]", "\"libraries\":$libraries").replace("\"items\":[]", "\"items\":$items")
+                reply(mut q, 200, page)
+                assert q.net.catalog_ready && q.sync_downloads(wall_ms()) && q.kept.checked
+                assert q.kept.index.partials.is_empty() == (name == "removed")
+                assert (std.os.exists(first)?) == (name == "added")
+                continue
+            }
             q.receive(200, move bytes)
             let _ = q.sync_downloads(wall_ms())
             await_download(mut q, mut c)
@@ -547,6 +650,20 @@ test "disposable HTTPS native copy retries only the incomplete audiobook track w
             if name == "revoked" || name == "twice" { assert q.kept.index.books.is_empty() }
             else { assert q.kept.index.books.len() == 1 && q.kept.index.books[0].intact(q.kept.root, q.kept.index.scope) }
             assert q.net.request == 0
+            if name == "twice" {
+                // Both attempts at the second track failed. Throw away
+                // the entire in-memory download state and check the disk.
+                assert q.kept.index.partials.len() == 1
+                q.kept = Downloads { root: "$root/$name", reconcile: true }
+                assert q.sync_downloads(wall_ms()) && q.kept.checked && q.download.handle == 0
+                assert q.kept.index.partials.len() == 1 && q.kept.index.books.is_empty()
+                assert q.kept.index.partials[0].size() == 65536
+                q.original_event(.Keep { row: 0, remove: false }, mut c)
+                assert q.download.checking && q.download.handle != 0
+                await_download(mut q, mut c)
+                assert q.download.handle == 0 && q.kept.index.partials.is_empty()
+                assert q.kept.index.books.len() == 1 && q.kept.index.books[0].intact(q.kept.root, q.kept.index.scope)
+            } else { assert q.kept.index.partials.is_empty() }
         }
     }
 }
