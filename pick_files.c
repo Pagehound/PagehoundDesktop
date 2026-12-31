@@ -101,6 +101,18 @@ finish:
 #include <objc/message.h>
 #include <objc/runtime.h>
 #define SEND(type, obj, sel) ((type (*)(id,SEL))objc_msgSend)((id)(obj),sel_registerName(sel))
+static long run_panel(id panel) {
+#ifdef PH_DIALOG_TEST
+    prepare_panel(panel);
+#endif
+    return SEND(long, panel, "runModal");
+}
+
+static int add_file_url(char *out, size_t cap, size_t *used, id url) {
+    return SEND(BOOL, url, "isFileURL") &&
+        add_path(out, cap, used, SEND(const char *, url, "fileSystemRepresentation"));
+}
+
 static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
     int folder = kind == FOLDER;
     id pool = SEND(id, objc_getClass("NSAutoreleasePool"), "new");
@@ -124,14 +136,13 @@ static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
             ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setAllowedFileTypes:"),types);
         }
         result = 0;
-        if (SEND(long, panel, "runModal") == 1) {
+        if (run_panel(panel) == 1) {
             id urls = SEND(id, panel, "URLs");
             unsigned long count = SEND(unsigned long, urls, "count");
             size_t used = 0;
             for (unsigned long i = 0; i < count; ++i) {
                 id url = ((id (*)(id,SEL,unsigned long))objc_msgSend)(urls,sel_registerName("objectAtIndex:"),i);
-                if (!SEND(BOOL, url, "isFileURL") ||
-                    !add_path(out, cap, &used, SEND(const char *, url, "fileSystemRepresentation"))) {
+                if (!add_file_url(out, cap, &used, url)) {
                     result = -1;
                     break;
                 }
@@ -257,11 +268,10 @@ static int choose_save(const char *name, char *out, size_t cap) {
     if (panel && suggestion) {
         ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setNameFieldStringValue:"),suggestion);
         result = 0;
-        if (SEND(long, panel, "runModal") == 1) {
+        if (run_panel(panel) == 1) {
             id url = SEND(id, panel, "URL");
             size_t used = 0;
-            result = SEND(BOOL, url, "isFileURL") &&
-                add_path(out, cap, &used, SEND(const char *, url, "fileSystemRepresentation")) ? (int)used : -1;
+            result = add_file_url(out, cap, &used, url) ? (int)used : -1;
         }
     }
     SEND(void, pool, "drain");

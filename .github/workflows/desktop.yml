@@ -153,6 +153,36 @@ jobs:
         if: runner.os == 'macOS'
         run: tools/release/test-dmg dist/Pagehound-macOS-${{ matrix.arch }}.dmg ${{ matrix.arch }} launch
 
+  dialogs:
+    name: Native file dialogs on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check AppKit panels and file URLs
+        if: runner.os == 'macOS'
+        run: |
+          clang -fblocks -framework AppKit tools/test-dialogs.m -o "$RUNNER_TEMP/check-dialogs"
+          python3 tools/test-dialogs
+      - name: Check Windows folder and save dialogs
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          $tools = if ($arch -eq 'arm64') { 'ARM64' } else { 'x86.x64' }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires "Microsoft.VisualStudio.Component.VC.Tools.$tools" -property installationPath
+          if (!$vs) { throw 'Missing Visual Studio' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch"
+          cl.exe /nologo /std:c11 /D_WIN32_WINNT=0x0A00 /Fe:"$env:RUNNER_TEMP\check-dialogs.exe" tools/test-dialogs.c ole32.lib shell32.lib comdlg32.lib uuid.lib user32.lib
+          python tools/test-dialogs
+
   transport:
     name: Native HTTPS on ${{ matrix.os }}
     needs: build
@@ -205,7 +235,7 @@ jobs:
 
   verify:
     runs-on: ubuntu-24.04
-    needs: [build, smoke, transport]
+    needs: [build, smoke, transport, dialogs]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

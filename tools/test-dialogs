@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Run one chooser at a time in a fresh directory on disposable runners."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+
+def architecture(exe):
+    with exe.open("rb") as file:
+        if sys.platform == "win32":
+            file.seek(60)
+            file.seek(int.from_bytes(file.read(4), "little"))
+            if file.read(4) != b"PE\0\0":
+                raise SystemExit("Expected a PE executable")
+            return {0x8664: "X64", 0xAA64: "ARM64"}[int.from_bytes(file.read(2), "little")]
+        if file.read(4) != b"\xcf\xfa\xed\xfe":
+            raise SystemExit("Expected a single native 64-bit Mach-O image")
+        return {0x01000007: "X64", 0x0100000C: "ARM64"}[int.from_bytes(file.read(4), "little")]
+
+
+if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_JOB") != "dialogs"
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or sys.platform not in ("darwin", "win32")):
+    raise SystemExit("Only the hosted dialog job may run this check")
+
+root = Path(os.environ["RUNNER_TEMP"]).resolve()
+binary = root / ("check-dialogs.exe" if sys.platform == "win32" else "check-dialogs")
+if architecture(binary) != os.environ["RUNNER_ARCH"]:
+    raise SystemExit("Dialog check must run at the native architecture")
+
+for kind in ("folder", "save"):
+    for action in (("cancel", "accept") if sys.platform == "win32" else ("cancel",)):
+        print(f"Testing {kind} {action}", flush=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix="Pagehound 本 ") as folder:
+            subprocess.run([binary, kind, action], cwd=folder, check=True, timeout=35)
+            if any(Path(folder).iterdir()):
+                raise SystemExit("Choosing a destination should not create a file")
