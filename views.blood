@@ -100,7 +100,7 @@ struct ButtonSize {
 
 priv fn button_size(width: f32, msg: Msg) -> ButtonSize {
     let filter = msg is .Convert { event: .Pick } || msg is .Scope || msg is .FilterBy || msg is .Progress || msg is .Order || msg is .PerPage
-    let compact = (width < 460.0 && (msg is .ReadAt || msg is .SectionGap || msg is .FinishText)) || (width < 500.0 && (msg is .Navigate || msg is .ManageEdition || filter)) ||
+    let compact = (width < 460.0 && (msg is .ReadAt || msg is .OpenSection || msg is .SectionGap || msg is .FinishText)) || (width < 500.0 && (msg is .Navigate || msg is .ManageEdition || filter)) ||
         (width < 360.0 && (msg is .Show || msg is .OpenText || msg is .Shelf || msg is .Settings))
     let small_bar = width < 400.0 && (msg is .Filters || msg is .ViewAs || msg is .Clear)
     let pad: f32 = if msg is .ManageAccess || msg is .ChangeDestination || msg is .ShareAction || msg is .BackTransfer { 0.0 }
@@ -587,7 +587,7 @@ priv fn masthead(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             if !from_reader && (s.inspecting || (s.online() && s.panel != .None)) { links.push(("Back", .Details)) }
             else if s.panel == .None {
                 if !s.kept.open { links.push(("Bookmarks", .Marks)) }
-                if s.books[open].supports(.Read) { links.push((if !s.books[open].positions.is_empty() { "Contents" } else { "Reading" }, .Reading)) }
+                if s.books[open].supports(.Read) { links.push((if !s.books[open].positions.is_empty() || !s.books[open].deferred.is_empty() { "Contents" } else { "Reading" }, .Reading)) }
             } else if !from_reader { links.push(("Back to book", .None)) }
             let drafting = s.mini.is_some() && !(s.edit is .None)
             if drafting { links.clear() }

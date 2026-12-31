@@ -62,6 +62,15 @@ fn State.read_percent(s: State, b: Book, row: u64) -> u64 {
     }
     let fraction = if following { b.word_fraction(row) }
         else if s.mode == .Along { s.along.read_fraction(row) } else { s.flow.read_fraction(row) }
+    if !b.deferred.is_empty() {
+        // The local row index starts over at each load. Measure within the
+        // section first, then place it on the full spine.
+        let p = b.positions[row]
+        if p.spine == 0 && p.paragraph == 0 && fraction == 0.0 { return 0 }
+        let span = b.section_at(row)
+        let part = (p.paragraph.to_f64() + fraction) / (span.end - span.start).to_f64()
+        return std.num.clamp<u64>(((p.spine.to_f64() + part) * 100.0 / b.sections.to_f64()).to_u64(), 1, 99)
+    }
     if row == 0 && fraction == 0.0 { return 0 }
     let position = row.to_f64() + fraction
     let total = count.to_f64()
@@ -142,14 +151,18 @@ fn State.page_turns(s: State, b: Book) -> PageTurns {
     let can_finish = s.can_queue_text(b) && s.net.progress.problem.is_empty()
     let can_leave = s.kept.open || b.source.is_some() || !b.text_waiting || can_finish
     let prior = if section.start > 0 { b.section_at(section.start - 1).start } else { 0 }
-    let prev = b.gap_between(if section.start > 0 { b.positions[prior].spine + 1 } else { 0 }, current)
-    if prev is .Some(spine) {
+    let prev = b.previous_gap(if section.start > 0 { b.positions[prior].spine + 1 } else { 0 }, current)
+    if section.start == 0 && b.pending_between(0, current, false) is .Some(n) && (prev.is_none() || n > (prev ?? 0)) {
+        if can_leave { turns.back = .Some(.OpenSection { spine: n }) }
+    } else if prev is .Some(spine) {
         if can_leave { turns.back = .Some(.SectionGap { spine }) }
     } else if section.start > 0 { turns.back = .Some(.ReadAt { paragraph: prior }) }
     if !f.at_end() { return move turns }
     let more = section.end < b.positions.len()
     let gap = b.gap_between(current + 1, if more { b.positions[section.end].spine } else { b.sections })
-    if gap is .Some(spine) {
+    if !more && b.pending_between(current + 1, b.sections, true) is .Some(n) && n < (gap ?? b.sections) {
+        if can_leave { turns.next = .Some(.OpenSection { spine: n }) }
+    } else if gap is .Some(spine) {
         if can_leave { turns.next = .Some(.SectionGap { spine }) }
     } else if more { turns.next = .Some(.ReadAt { paragraph: section.end }) }
     else if can_finish && !(b.source.is_some() && b.finished) && b.has_ending() && b.edition_index(b.ebook) is .Some(j) {
@@ -338,6 +351,7 @@ fn reading_page(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) 
                 v.rect("rule", ui.Box { w: .Fixed { pt: tools }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.line(0.14)) }) })
                 if !s.kept.open && b.show_modes() { modes(mut v, t, b, s.mode, tools) }
             }
+            section_problem(mut v, b, t)
             if along && s.kept.open && !s.kept.message.is_empty() { account_text(mut v, t, "copy-error", s.kept.message) }
             if along && s.transport_visible() {
                 transport(mut v, b, s.player, t, width, .Along, s.can_refresh_library(), "", false, s.kept.open)

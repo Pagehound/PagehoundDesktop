@@ -100,7 +100,7 @@ fn deliberate(msg: Msg) -> bool {
             .Navigate { .. } | .Group { .. } | .Query { .. } | .Filters | .Progress { .. } | .Order { .. } | .PerPage { .. } |
             .ViewAs { .. } | .Clear | .ClearQuery | .Resume { .. } | .Show { .. } | .Rate { .. } | .LaterRating { .. } |
             .Membership { .. } | .Edit { .. } | .Draft { .. } | .Save | .Cancel | .Jump { .. } | .Find { .. } |
-            .ReadingControls { .. } | .OpenText | .OpenFind | .Original { .. } | .BookView { .. } | .SectionGap { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
+            .ReadingControls { .. } | .OpenText | .OpenFind | .Original { .. } | .BookView { .. } | .SectionGap { .. } | .OpenSection { .. } | .ReaderTab { .. } | .ContentsPage { .. } | .SearchBook { .. } | .ScrollText { .. } | .FinishText |
             .FindPage { .. } | .Passage { .. } | .Resize { .. } | .Typography { .. } | .Marker | .Settings { .. } |
             .OpenPolicy | .Pick { .. } | .Split | .ChooseTheme { .. } | .ChooseStyle { .. } | .FinishLook { .. } |
             .Play | .ListenSpace | .Skip { .. } | .SpeedMenu { .. } | .Speed { .. } | .BookmarkTime | .AddNote { .. } |

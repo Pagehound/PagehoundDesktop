@@ -84,17 +84,28 @@ fn memberships(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, muted: ui.Sty
     }
 }
 
+fn Bookmark.label_place(mark: Bookmark) -> str {
+    if mark.mode != .Read { return timestamp(mark.frame) }
+    if mark.position is .Some(p) { return location(false, 0.0, .Some(p.spine), p.paragraph) }
+    "Page ${mark.paragraph / 2 + 1}"
+}
+
 fn marks(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32) {
     if b.blocked_section.is_none() { action(mut v, t, "Add bookmark", .Edit { task: .AddMark }, true) }
     for j in 0..b.marks.len() {
         let mark = b.marks[j]
-        let location = if mark.mode == .Read { "Page ${mark.paragraph / 2 + 1}" } else { timestamp(mark.frame) }
+        let place = mark.label_place()
+        let jump = mark.available(b)
         v.col_ix(j, ui.Box { gap: 4.0 }) { mut v =>
-            v.text_box("label", mark.label, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            if mark.label != place || !jump {
+                v.text_box("label", mark.label, .Fill, .Hug, v.style(type_style(t.ink, 21.0, ui.FACE_USER)))
+            }
+            let wide = width >= 480.0
+            if jump && !wide { action(mut v, t, place, .Jump { index: j }) }
             v.row("change", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                if mark.available(b) { action(mut v, t, "Go to $location", .Jump { index: j }) }
-                else { v.text("missing", "Unavailable", v.style(type_style(t.tint(0.76), 15.0))) }
-                if width > 410.0 { v.space() }
+                if jump && wide { action(mut v, t, place, .Jump { index: j }) }
+                if !jump { v.text("missing", "Unavailable", v.style(type_style(t.tint(0.76), 15.0))) }
+                if wide { v.space() }
                 action(mut v, t, "Edit", .Edit { task: .Note { index: j } })
                 action(mut v, t, "Delete", .Edit { task: .RemoveMark { index: j } })
             }
@@ -113,7 +124,8 @@ fn State.find_passages(mut s: State, query: str) {
     if needle.is_empty() { return }
     let b = s.books[i]
     let row = if s.mode == .Along { b.detached ?? b.narrated } else { b.unmapped_paragraph }
-    let part = if !b.positions.is_empty() && b.blocked_section.is_none() && !s.whole_book { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
+    if !b.deferred.is_empty() && b.blocked_section.is_some() { return }
+    let part = if !b.positions.is_empty() && b.blocked_section.is_none() && (!s.whole_book || !b.deferred.is_empty()) { b.section_at(row) } else { TextSection { start: 0, end: b.text.len() } }
     for j in part.start..part.end {
         if std.text.lower(b.text[j]).contains(needle) { s.hits.push(j) }
     }
@@ -125,13 +137,17 @@ fn reading_settings(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     else if !s.online() || s.net.reading.is_some() || s.net.no_reading {
         setting_toggle(mut v, t, "marker", "Paragraph marker", .Marker, s.options.marker)
     }
-    if b.positions.is_empty() { passage_search(mut v, s, b, t) }
+    if b.positions.is_empty() && b.deferred.is_empty() { passage_search(mut v, s, b, t) }
 }
 
 fn passage_search(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     let st = v.style(type_style(t.ink, 17.0))
-    v.field("find", if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
-    if b.sections > 1 && b.blocked_section.is_none() {
+    if !b.deferred.is_empty() && b.blocked_section.is_some() {
+        account_text(mut v, t, "choose", "Open a section to search it.")
+        return
+    }
+    v.field("find", if !b.deferred.is_empty() { "Find in this section" } else if s.online() { "Word or phrase" } else { "Find in this book" }, s.query, field_style(mut v, t), |move x| { .Find { query: move x } })
+    if b.sections > 1 && b.blocked_section.is_none() && b.deferred.is_empty() {
         v.row("scope", segments(mut v, t)) { mut v =>
             let ids: Vec<ui.Id> = [v.scope_id().child("This section"), v.scope_id().child("Whole book")]
             choice(mut v, t, "This section", .SearchBook { whole: false }, !s.whole_book)
@@ -190,7 +206,8 @@ fn book_panel(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32) {
         let key = if s.panel == .Collections { "collections-${b.id()}" } else { "book-${b.id()}-${s.panel}" }
         v.scroll(key, ui.Box { w: .Fixed { pt: std.num.min(width, 680.0) },
             h: .Fill, gap: 16.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
-            if s.panel == .Reading && !b.positions.is_empty() {
+            section_problem(mut v, b, t)
+            if s.panel == .Reading && (!b.positions.is_empty() || !b.deferred.is_empty()) {
                 reading_tools(mut v, s, b, t)
                 return
             }

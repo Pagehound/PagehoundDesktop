@@ -196,7 +196,7 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
             if scene.focus_visible() { s.form.target = scene.focused() }
             else if scene.focused().is_none() && s.form_keyboard { s.form.target = s.form_cursor }
         }
-        if s.panel == .Marks && s.online() && s.edit is .None && s.current is .Some(i) &&
+        if s.panel == .Marks && s.edit is .None && s.current is .Some(i) &&
             i < s.books.len() && !s.form.target.is_none() && scene.rect_of(s.form.target).is_none() {
             s.form.target = s.resized_mark_button(i, s.form.target)
         }

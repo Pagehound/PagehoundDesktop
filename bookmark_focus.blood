@@ -38,6 +38,16 @@ fn State.mark_return(s: State, save: bool) -> Option<MarkReturn> {
 // below the note. Only translate an ID that vanished during a resize.
 fn State.resized_mark_button(s: State, i: u64, target: ui.Id) -> ui.Id {
     let root = s.reading_panel(i)
+    if !s.online() {
+        for j in 0..s.books[i].marks.len() {
+            let place = s.books[i].marks[j].label_place()
+            let narrow = root.index(j).child(place)
+            let wide = root.index(j).child("change").child(place)
+            if target == narrow { return wide }
+            if target == wide { return narrow }
+        }
+        return target
+    }
     let row: u64 = 0
     for ed in s.books[i].editions {
         for _ in 0..ed.bookmarks.len() {

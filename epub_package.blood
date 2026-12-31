@@ -16,6 +16,8 @@ struct ReaderArchive {
     data: zip.Archive
     // A range projection omits oversized entries. Preserve why they are absent.
     limited: Vec<bool> = []
+    deferred: Vec<bool> = []
+    focus: Option<u64> = .None
 }
 
 // Charge repeated references independently, even when they point to a
@@ -37,6 +39,38 @@ fn chapter_limit(move sizes: Vec<u64>) -> Option<u64> {
         }
     }
     .Some(budget)
+}
+
+struct ChapterPlan {
+    limit: u64
+    deferred: Vec<bool> = []
+}
+
+// Keep the full text whenever possible. For books that would otherwise
+// fail, split by spine order so turning back restores the same group.
+// Two groups can coexist within the original inflate budget during a jump.
+// Zero denotes a missing, empty or image entry, never a deferred chapter.
+fn chapter_plan(sizes: Vec<u64>, focus: Option<u64>) -> Option<ChapterPlan> {
+    if chapter_limit(sizes.clone()) is .Some(limit) { return .Some(ChapterPlan { limit }) }
+    let .Some(wanted) = focus else { return .None }
+    let target = if wanted < sizes.len() { wanted } else { 0 }
+    let start: u64 = 0
+    let end = sizes.len()
+    let used: u64 = 0
+    for i in 0..sizes.len() {
+        if sizes[i] > 2097152 { continue }
+        if used + sizes[i] > 4194304 {
+            if i > target { end = i; break }
+            start = i
+            used = 0
+        }
+        used += sizes[i]
+    }
+    let deferred: Vec<bool> = []
+    for i in 0..sizes.len() {
+        deferred.push((i < start || i >= end) && sizes[i] > 0 && sizes[i] <= 2097152)
+    }
+    .Some(ChapterPlan { limit: 2097152, deferred: move deferred })
 }
 
 // The scanner retains offsets in the original buffer until the next push.

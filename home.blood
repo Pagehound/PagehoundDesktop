@@ -68,6 +68,7 @@ fn home_shelf(s: State, books: Vec<Book>) -> HomeShelf {
 fn Book.continue_location(b: Book) -> str {
     let mode = b.resume_mode()
     if b.source.is_some() {
+        if mode == .Read && b.device_position() is .Some(p) { return location(false, 0.0, .Some(p.spine), p.paragraph) }
         if mode == .Read { return "Paragraph ${b.unmapped_paragraph + 1}" }
         return "${timestamp(b.frame)} of ${timestamp(b.frames())}"
     }

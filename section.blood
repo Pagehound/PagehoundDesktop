@@ -115,9 +115,32 @@ fn Book.gap_between(b: Book, start: u64, end: u64) -> Option<u64> {
     .None
 }
 
+fn Book.previous_gap(b: Book, start: u64, end: u64) -> Option<u64> {
+    let prior: Option<u64> = .None
+    for n in b.unreadable {
+        if n >= end { break }
+        if n >= start { prior = .Some(n) }
+    }
+    prior
+}
+
+fn Book.pending_section(b: Book, n: u64) -> bool {
+    n < b.deferred.len() && b.deferred[n]
+}
+
+fn Book.pending_between(b: Book, start: u64, end: u64, forward: bool) -> Option<u64> {
+    if b.deferred.is_empty() { return .None }
+    for n in start..end {
+        let spine = if forward { n } else { end - 1 - (n - start) }
+        if b.pending_section(spine) { return .Some(spine) }
+    }
+    .None
+}
+
 fn Book.has_ending(b: Book) -> bool {
     !b.positions.is_empty() && b.blocked_section.is_none() &&
-        b.gap_between(b.positions[b.positions.len() - 1].spine + 1, b.sections).is_none()
+        b.gap_between(b.positions[b.positions.len() - 1].spine + 1, b.sections).is_none() &&
+        b.pending_between(b.positions[b.positions.len() - 1].spine + 1, b.sections, true).is_none()
 }
 
 fn Book.release_text(mut b: Book) {
@@ -129,6 +152,9 @@ fn Book.release_text(mut b: Book) {
     b.faces.clear()
     b.unreadable.clear()
     b.limited_sections.clear()
+    b.deferred.clear()
+    b.next_group = .None
+    b.section_error = false
     b.blocked_section = .None
     b.sections = 0
 }
@@ -136,6 +162,7 @@ fn Book.release_text(mut b: Book) {
 fn Book.select_row(mut b: Book, row: u64) {
     b.blocked_section = .None
     b.local_place = .None
+    b.section_error = false
     b.unlocated = false
     b.unmapped_paragraph = row
 }

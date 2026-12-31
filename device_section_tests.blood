@@ -1,0 +1,195 @@
+namespace pagehound_desktop
+
+test "chapter window loads the saved spine, turns both ways and follows local bookmarks" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}large.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        let pad = std.text.repeat(" ", 1835008)
+        let raw = section_archive(["<p>First</p>$pad", "<p>Second</p>$pad", "<p>Third</p>$pad",
+            "<p>Fourth</p>$pad", "<p>Fifth</p><p>End</p>$pad"], true)?
+        std.sys.Fs.write(path, raw)?
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        s.open_device()
+        assert s.add_device_file(path)
+        let c = ui.Cmds.new<Msg>()
+        s.dispatch(.Resume { index: 0 }, mut c)
+        assert s.books[0].text == ["First", "Second"] && !s.books[0].has_ending()
+        assert s.books[0].unreadable.is_empty() && s.books[0].pending_section(4)
+        s.dispatch(.ReadAt { paragraph: 1 }, mut c)
+        s.flow.height = 800.0
+        let turns = s.page_turns(s.books[0])
+        assert !turns.finish && turns.next is .Some(.OpenSection { spine: 2 })
+        s.dispatch(.FinishText, mut c)
+        assert !s.books[0].finished
+        s.dispatch(.OpenSection { spine: 2 }, mut c)
+        assert s.books[0].text == ["Third", "Fourth"] && s.flow.owns(s.books[0])
+        assert s.read_percent(s.books[0], 0) == 40
+        assert s.page_turns(s.books[0]).back is .Some(.OpenSection { spine: 1 })
+        s.dispatch(.OpenSection { spine: 1 }, mut c)
+        assert s.books[0].unmapped_paragraph == 1 && s.flow.section.start == 1
+        s.dispatch(.Show { panel: .Reading }, mut c)
+        assert s.chapter_list.rows.len() == 5
+        s.dispatch(.ReaderTab { tab: .Find }, mut c)
+        s.dispatch(.SearchBook { whole: true }, mut c)
+        s.dispatch(.Find { query: "First" }, mut c)
+        assert !s.whole_book && s.hits.is_empty()
+        s.dispatch(.Find { query: "Second" }, mut c)
+        assert s.hits == [1u64]
+        s.dispatch(.ReaderTab { tab: .Contents }, mut c)
+        s.dispatch(.OpenSection { spine: 4 }, mut c)
+        assert s.books[0].text == ["Fifth", "End"] && s.books[0].has_ending()
+        assert s.hits.is_empty() && s.query.is_empty() && s.chapter_list.rows.is_empty()
+        s.dispatch(.ReadAt { paragraph: 1 }, mut c)
+        let saved = Position { spine: 4, paragraph: 1 }
+        s.draft = "Last paragraph"
+        s.edit = .AddMark
+        s.save_edit()
+        s.dispatch(.Shelf, mut c)
+        assert s.books[0].deferred.is_empty()
+        let next = State { books: [], login: LoginStore { home: root.clone() } }
+        next.open_device()
+        next.dispatch(.Resume { index: 0 }, mut c)
+        assert next.books[0].device_position() == .Some(saved) && next.books[0].text == ["Fifth", "End"]
+        next.dispatch(.OpenSection { spine: 0 }, mut c)
+        next.dispatch(.Show { panel: .Marks }, mut c)
+        assert next.books[0].marks[0].available(next.books[0])
+        next.dispatch(.Jump { index: 0 }, mut c)
+        assert next.books[0].device_position() == .Some(saved) && next.flow.owns(next.books[0])
+        std.sys.Fs.write(path, [0u8])?
+        next.dispatch(.OpenSection { spine: 0 }, mut c)
+        assert next.books[0].section_error && next.books[0].device_position() == .Some(saved)
+        assert next.flow.owns(next.books[0]) && next.books[0].text == ["Fifth", "End"]
+    }
+}
+
+test "chapter window projection skips other groups before requesting any distant bodies" {
+    let pad = std.text.repeat(" ", 1760000)
+    let bodies: Vec<str> = []
+    for n in 0..10 { bodies.push("<p>Chapter $n</p>$pad") }
+    let raw = section_archive(bodies)?
+    assert raw.len() > EPUB_WHOLE
+    let r = RangeBook.new(raw.len(), "", "")
+    r.focus = .Some(6)
+    let b = Book { title: "", author: "", ebook: "", audio: "" }
+    loop {
+        let end = std.num.min(r.next + EPUB_WINDOW, raw.len())
+        if r.accept(raw[r.next..end].to_vec())? is .Some(archive) {
+            assert b.load_archive(archive)?
+            break
+        }
+    }
+    assert r.received < 5000000 && r.index.lookup("1.xhtml") is .Some(i) && !r.members[i].queued
+    assert b.text == ["Chapter 6", "Chapter 7"] && b.positions[0].spine == 6
+    assert b.unreadable.is_empty() && !b.has_ending() && !b.supports(.Along)
+    assert b.pending_section(0) && b.pending_section(8) && !b.pending_section(6)
+}
+
+test "chapter window skips image-only transitions and discovers a real ending" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}illustrated.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        let pad = std.text.repeat(" ", 1800000)
+        let image = "<img src='pic.png'/>$pad"
+        std.sys.Fs.write(path, section_archive(["<p>A</p>$pad", "<p>B</p>$pad", image.clone(), "<p>C</p>$pad", image])?)?
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        s.open_device()
+        assert s.add_device_file(path)
+        let c = ui.Cmds.new<Msg>()
+        s.dispatch(.Resume { index: 0 }, mut c)
+        s.dispatch(.ReadAt { paragraph: 1 }, mut c)
+        s.dispatch(.OpenSection { spine: 2 }, mut c)
+        assert s.books[0].text == ["C"] && s.flow.owns(s.books[0])
+        assert s.books[0].device_position() == .Some(Position { spine: 3, paragraph: 0 })
+        assert s.books[0].past_start() && s.books[0].continue_location() == "Section 4, paragraph 1"
+        s.books[0].remember(.Read, 4)
+        assert s.books[0].started
+        s.begin_edit(.AddMark)
+        assert s.draft == "Section 4, paragraph 1"
+        s.cancel_edit()
+        s.flow.height = 500.0
+        assert !s.books[0].has_ending()
+        s.dispatch(.OpenSection { spine: 4 }, mut c)
+        assert s.books[0].text == ["C"] && s.books[0].has_ending()
+        assert s.page_turns(s.books[0]).finish
+        s.dispatch(.OpenSection { spine: 1 }, mut c)
+        assert !s.books[0].pending_section(2) && !s.books[0].pending_section(4)
+        s.dispatch(.OpenSection { spine: 3 }, mut c)
+        assert s.books[0].has_ending() && s.books[0].text == ["C"]
+        s.dispatch(.Shelf, mut c)
+        let again = State { books: [], login: LoginStore { home: root.clone() } }
+        again.open_device()
+        assert again.books[0].started && again.books[0].continue_location() == "Section 4, paragraph 1"
+    }
+}
+
+test "chapter window keeps a new book new after a cover and retries dense chapters separately" {
+    let f = DeviceFile { path: "cover.epub", bytes: 1, modified: 0, title: "Cover" }
+    let b = Book { title: "Cover", author: "", source: .Some(f.clone()), ebook: "book", audio: "" }
+    assert b.load_epub(section_archive(["<img/>", "A"])?)?
+    assert b.positions[0].spine == 1
+    b.remember(.Read, 1)
+    assert !b.started
+    let entry = DeviceEntry { source: f, rating: 0, paragraph: 0, frame: 0, marks: [], recent: 1,
+        added: 1, position: b.device_position(), started: b.past_start() }
+    assert entry.book() is .Some(new) && !new.started
+    let dense = std.text.repeat("<p>Short</p>", 27000)
+    let raw = section_archive([dense.clone(), dense, "End"])?
+    assert !b.load_epub(raw)?
+    let data = zip.Archive.from_bytes_with(raw, epub_directory_limits())?
+    assert b.load_archive(ReaderArchive { data, focus: .Some(1) })?
+    assert b.positions.len() == 27000 && b.positions[0].spine == 1
+    assert b.pending_section(0) && b.pending_section(2) && !b.has_ending()
+    let single = section_archive([std.text.repeat("x<br/>", 50001)])?
+    let only = zip.Archive.from_bytes_with(single, epub_directory_limits())?
+    assert !b.load_archive(ReaderArchive { data: only, focus: .Some(0) })?
+    assert b.positions.len() == 27000 && b.positions[0].spine == 1
+}
+
+test "chapter window pauses between blank groups, cancels on input and stops at the nearest gap" {
+    provide { std.sys.Host, std.os.Libc, Audio, HTTPS, Media, Desktop } {
+        let root = ".blood/test-${std.Uuid.v4()?.text()}-"
+        let path = "${root}atlas.epub"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(path))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}device-books.json"))
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str("${root}source"))
+        let pad = std.text.repeat(" ", 1800000)
+        let image = "<img/>$pad"
+        std.sys.Fs.write(path, section_archive(["<p>A</p>$pad", "<p>B</p>$pad", image.clone(), image, "<p>C</p>$pad"])?)?
+        let s = State { books: [], login: LoginStore { home: root.clone() } }
+        s.open_device()
+        assert s.add_device_file(path)
+        let c = ui.Cmds.new<Msg>()
+        s.update_client(.Resume { index: 0 }, mut c)
+        s.update_client(.ReadAt { paragraph: 1 }, mut c)
+        s.update_client(.OpenSection { spine: 2 }, mut c)
+        assert s.books[0].next_group == .Some(4) && s.books[0].text == ["A", "B"]
+        s.update_client(.Show { panel: .Reading }, mut c)
+        s.update_client(.Poll, mut c)
+        assert s.books[0].next_group.is_none() && s.panel == .Reading
+        assert s.books[0].device_position() == .Some(Position { spine: 1, paragraph: 0 })
+        s.update_client(.Show { panel: .None }, mut c)
+        s.books[0].release_text()
+        s.prepare_device(0)
+        s.align_reader()
+        s.update_client(.OpenSection { spine: 2 }, mut c)
+        assert s.books[0].next_group == .Some(4)
+        s.update_client(.Poll, mut c)
+        assert s.books[0].next_group.is_none() && s.books[0].text == ["C"]
+        s.books[0].unreadable = [1, 3]
+        s.books[0].deferred = [true, false, true, false, false]
+        assert s.page_turns(s.books[0]).back is .Some(.SectionGap { spine: 3 })
+        s.panel = .Marks
+        s.books[0].marks = [Bookmark { label: "Last", mode: .Read, frame: 0, paragraph: 0, position: s.books[0].device_position() }]
+        let row = s.reading_panel(0).index(0)
+        let label = "Section 5, paragraph 1"
+        let wide = row.child("change").child(label)
+        assert s.resized_mark_button(0, wide) == row.child(label)
+        assert s.resized_mark_button(0, row.child(label)) == wide
+    }
+}

@@ -89,6 +89,15 @@ fn Book.load_epub(mut b: Book, raw: [u8]) -> bool fails { zip.Error, xml.Error }
 }
 
 fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Error, xml.Error } {
+    let dense = false
+    if b.decode_group(source, false, mut dense)? { return true }
+    // A group can fit the byte budget but contain too many short paragraphs.
+    // Drop its working buffers before retrying just the requested chapter.
+    if !dense || source.focus.is_none() { return false }
+    b.decode_group(source, true, mut dense)?
+}
+
+priv fn Book.decode_group(mut b: Book, source: ReaderArchive, single: bool, mut dense: bool) -> bool fails { zip.Error, xml.Error } {
     let archive = source.data
     let limits = epub_limits()
     let package = package_path(archive, limits)?
@@ -106,24 +115,39 @@ fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Err
     let limited: Vec<u64> = []
     if !source.limited.is_empty() && source.limited.len() != order.len() { return false }
     for slot in order {
-        if slot.href.is_empty() { paths.push(""); entries.push(.None); continue }
+        if slot.href.is_empty() { paths.push(""); sizes.push(0); entries.push(.None); continue }
         let .Some(path) = epub_path(package, slot.href) else { return false }
         paths.push(slot.href.clone())
         let entry: Option<u64> = if slot.image { .None } else { archive.find(path) }
         entries.push(entry)
-        if entry is .Some(i) { sizes.push(archive.entries()[i].uncompressed_size) }
+        sizes.push(if entry is .Some(i) { archive.entries()[i].uncompressed_size } else { 0 })
     }
-    let .Some(limit) = chapter_limit(move sizes) else { return false }
+    if !source.deferred.is_empty() && source.deferred.len() != order.len() { return false }
+    // A projection has already charged every reference against the original
+    // directory, including duplicates whose member is present in this group.
+    if !source.deferred.is_empty() {
+        for n in 0..sizes.len() { if source.deferred[n] { sizes[n] = 0 } }
+    }
+    let .Some(plan) = chapter_plan(sizes, source.focus) else { return false }
+    let deferred = if source.deferred.is_empty() { plan.deferred.clone() } else { source.deferred.clone() }
+    if single {
+        let focus = source.focus ?? 0
+        let target = if focus < order.len() { focus } else { 0 }
+        if deferred.is_empty() { deferred = Vec.filled<bool>(order.len(), false) }
+        for n in 0..order.len() {
+            if n != target && sizes[n] > 0 && sizes[n] <= plan.limit { deferred[n] = true }
+        }
+    }
     for spine in 0..order.len() {
         let slot = order[spine]
-        if slot.image { continue }
+        if slot.image || (!deferred.is_empty() && deferred[spine]) { continue }
         if !source.limited.is_empty() && source.limited[spine] {
             limited.push(spine)
             unreadable.push(spine)
             continue
         }
         let .Some(index) = entries[spine] else { unreadable.push(spine); continue }
-        if archive.entries()[index].uncompressed_size > limit {
+        if archive.entries()[index].uncompressed_size > plan.limit {
             limited.push(spine)
             unreadable.push(spine)
             continue
@@ -131,7 +155,7 @@ fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Err
         if decoded.lookup(index) is .Some(prior) {
             if prior.limited { limited.push(spine) }
             let .Some(span) = prior.rows else { unreadable.push(spine); continue }
-            if result.len() + (span.end - span.start) > 50000 { return false }
+            if result.len() + (span.end - span.start) > 50000 { dense = true; return false }
             faces[spine] = prior.face
             for at in span.start..span.end {
                 let copy = result[at].clone()
@@ -170,7 +194,12 @@ fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Err
         let .Some(paragraphs) = parsed else { unreadable.push(spine); continue }
         let .Some(path) = epub_path(package, slot.href) else { return false }
         faces[spine] = section_face(data, archive, path, limits, mut styles)
-        if result.len() + paragraphs.len() > 50000 { return false }
+        if result.len() + paragraphs.len() > 50000 {
+            if !single { dense = true; return false }
+            limited.push(spine)
+            unreadable.push(spine)
+            continue
+        }
         let span = TextSection { start: result.len(), end: result.len() + paragraphs.len() }
         decoded.insert(index, DecodedSection { rows: .Some(span), face: faces[spine] })
         for paragraph in 0..paragraphs.len() {
@@ -178,7 +207,9 @@ fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Err
             positions.push(Position { spine, paragraph })
         }
     }
-    if result.is_empty() { return false }
+    if result.is_empty() && !deferred.contains(true) { return false }
+    b.deferred = move deferred
+    b.section_error = false
     b.text = move result
     b.positions = move positions
     b.index_text_length()
@@ -187,8 +218,8 @@ fn Book.load_archive(mut b: Book, source: ReaderArchive) -> bool fails { zip.Err
     b.toc = read_labels(archive, info.navigation, package, paths, limits)
     b.limited_sections = move limited
     b.unreadable = move unreadable
-    b.blocked_section = b.gap_between(0, b.positions[0].spine)
-    if !b.unreadable.is_empty() { b.timing = Timing {} }
+    b.blocked_section = if b.positions.is_empty() { .Some(0) } else { b.gap_between(0, b.positions[0].spine) }
+    if !b.unreadable.is_empty() || !b.deferred.is_empty() { b.timing = Timing {} }
     true
 }
 

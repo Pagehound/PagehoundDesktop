@@ -457,6 +457,10 @@ fn Connection.opening(c: Connection) -> bool {
 }
 
 fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { HTTPS, Audio, Media, Desktop, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if s.current is .Some(i) && i < s.books.len() &&
+        !(msg is .Poll || msg is .Tick || msg is .RefreshLook || msg is .RefreshAccount || msg is .PollWork || msg is .ClearNotice) {
+        s.books[i].next_group = .None
+    }
     if msg is .ListenSpace {
         // Tab disarms the old button immediately. A Space delivered before
         // the next layout belongs to neither the old control nor playback.
@@ -653,7 +657,7 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         msg = .ScrollText { points: points - READER_BAR }
     }
     if msg is .ScrollText || msg is .ReadAt || msg is .BrowseText || msg is .Narrate ||
-        msg is .Passage || msg is .SectionGap || msg is .Select || msg is .Show ||
+        msg is .Passage || msg is .OpenSection || msg is .SectionGap || msg is .Select || msg is .Show ||
         msg is .Inspect || msg is .Resume || msg is .Shelf || msg is .ReturnAudio || msg is .SignOut {
         // A deliberate scroll starts at the line visible with controls open.
         s.hide_reader_tools(msg is .Show)

@@ -39,6 +39,8 @@ struct RangeBook {
     package: str = ""
     selected: Vec<u64> = []
     limited: Vec<bool> = []
+    focus: Option<u64> = .None
+    deferred: Vec<bool> = []
     cursor: u64 = 0
     projected: u64 = 22
 }
@@ -187,17 +189,19 @@ priv fn RangeBook.content(mut r: RangeBook) -> () fails { zip.Error, xml.Error }
     let sizes: Vec<u64> = []
     let entries: Vec<Option<u64>> = []
     for slot in info.order {
-        if slot.href.is_empty() { entries.push(.None); continue }
+        if slot.href.is_empty() { sizes.push(0); entries.push(.None); continue }
         let .Some(path) = epub_path(r.package, slot.href) else { fail zip.Error.Malformed }
         let entry: Option<u64> = if slot.image { .None } else { r.index.lookup(path) }
         entries.push(entry)
-        if entry is .Some(i) { sizes.push(r.members[i].plain) }
+        sizes.push(if entry is .Some(i) { r.members[i].plain } else { 0 })
     }
-    let .Some(limit) = chapter_limit(move sizes) else { fail zip.Error.Malformed }
+    let .Some(plan) = chapter_plan(sizes, r.focus) else { fail zip.Error.Malformed }
+    r.deferred = plan.deferred.clone()
     r.limited = Vec.filled<bool>(entries.len(), false)
     for spine in 0..entries.len() {
         let .Some(i) = entries[spine] else { continue }
-        if r.members[i].plain > limit { r.limited[spine] = true; continue }
+        if r.members[i].plain > plan.limit { r.limited[spine] = true; continue }
+        if !r.deferred.is_empty() && r.deferred[spine] { continue }
         r.select(i)?
     }
     if !info.navigation.is_empty() && epub_path(r.package, info.navigation) is .Some(path) &&
@@ -279,10 +283,10 @@ fn RangeBook.accept(mut r: RangeBook, move bytes: Vec<u8>) -> Option<ReaderArchi
             .Content => {
                 let book = r.archive()?
                 if !r.metadata { r.styles(book)? }
-                if r.cursor == r.selected.len() { return .Some(ReaderArchive { data: move book, limited: r.limited.clone() }) }
+                if r.cursor == r.selected.len() { return .Some(ReaderArchive { data: move book, limited: r.limited.clone(), deferred: r.deferred.clone(), focus: r.focus }) }
                 r.step = .Styles
             }
-            .Styles => return .Some(ReaderArchive { data: r.archive()?, limited: r.limited.clone() })
+            .Styles => return .Some(ReaderArchive { data: r.archive()?, limited: r.limited.clone(), deferred: r.deferred.clone(), focus: r.focus })
         }
     }
 }
@@ -311,10 +315,11 @@ fn State.receive_window(mut s: State, move bytes: Vec<u8>) -> bool {
     true
 }
 
-fn DeviceFile.device_archive(f: DeviceFile, metadata: bool) -> ReaderArchive needs { std.sys.Fs } fails { zip.Error, xml.Error } {
+fn DeviceFile.device_archive(f: DeviceFile, metadata: bool, focus: Option<u64> = .None) -> ReaderArchive needs { std.sys.Fs } fails { zip.Error, xml.Error } {
     if f.bytes <= EPUB_WHOLE {
         let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(f.path, EPUB_WHOLE) else { fail zip.Error.Malformed }
-        return ReaderArchive { data: zip.Archive.from_bytes_with(raw, epub_directory_limits())? }
+        if raw.len() != f.bytes || !f.matches() { fail zip.Error.Malformed }
+        return ReaderArchive { data: zip.Archive.from_bytes_with(raw, epub_directory_limits())?, focus }
     }
     if f.bytes > EPUB_MAX { fail zip.Error.Malformed }
     let .Ok(fd) = try std.sys.Fs.open(f.path, .ReadNonBlockNoFollow) else { fail zip.Error.Malformed }
@@ -322,6 +327,7 @@ fn DeviceFile.device_archive(f: DeviceFile, metadata: bool) -> ReaderArchive nee
     let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { fail zip.Error.Malformed }
     if st.kind != .File || st.len != f.bytes || st.modified.ns != f.modified { fail zip.Error.Malformed }
     let r = RangeBook.new(f.bytes, "", "", metadata)
+    r.focus = focus
     loop {
         let n = std.num.min(EPUB_WINDOW, f.bytes - r.next)
         let .Ok(data) = try std.sys.Fs.read_exact_at(fd, r.next, n) else { fail zip.Error.Malformed }

@@ -40,6 +40,9 @@ struct Book {
     faces: Vec<Option<ReaderFace>> = []
     unreadable: Vec<u64> = []
     limited_sections: Vec<u64> = []
+    deferred: Vec<bool> = []
+    section_error: bool = false
+    next_group: Option<u64> = .None
     // A notice has no paragraph. Keep the last real location until a jump.
     blocked_section: Option<u64> = .None
     local_place: Option<Position> = .None

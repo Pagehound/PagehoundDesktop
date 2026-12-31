@@ -20,6 +20,7 @@ priv fn saved_places(b: Book, online: bool) -> Vec<str> {
     if !online {
         if b.finished || (b.frames() > 0 && b.frame == b.frames()) { rows.push("Finished") }
         else if b.frame > 0 { rows.push("${timestamp(b.frame)} of ${timestamp(b.frames())}") }
+        else if b.past_start() && b.device_position() is .Some(p) { rows.push(location(false, 0.0, .Some(p.spine), p.paragraph)) }
         else if b.unmapped_paragraph > 0 { rows.push("Page ${page_start(b) / 2 + 1}") }
         return move rows
     }

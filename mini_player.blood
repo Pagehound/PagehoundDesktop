@@ -129,7 +129,7 @@ fn State.player_navigation(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bo
     if manage || msg is .CloseAudio || (same && msg is .ConfirmRemove && s.local.removing) || paused_action || msg is .Quit || msg is .SignOut || msg is .SignIn || msg is .LocalLibrary ||
         msg is .UseServer || (msg is .DiscardEdit && s.net.edits.changed) || msg is .RestoreLogin ||
         msg is .Resume || msg is .Select || msg is .ReadBook || msg is .ListenBook || msg is .AlongBook ||
-        msg is .Jump || msg is .Passage || msg is .StartAt || msg is .ReadAt ||
+        msg is .Jump || msg is .Passage || msg is .OpenSection || msg is .StartAt || msg is .ReadAt ||
         (msg is .Settings { screen: .Account } && !s.online()) {
         s.finish_stream()
         s.device_checkpoint(true)

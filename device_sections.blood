@@ -1,0 +1,114 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum SectionKind { Text, Pending, Empty, Broken, Limited }
+
+priv fn Book.section_kinds(b: Book) -> Vec<SectionKind> {
+    let seen = Vec.filled<SectionKind>(b.sections, .Empty)
+    for n in 0..b.sections { if b.pending_section(n) { seen[n] = .Pending } }
+    for p in b.positions { seen[p.spine] = .Text }
+    for n in b.unreadable { seen[n] = .Broken }
+    for n in b.limited_sections { seen[n] = .Limited }
+    move seen
+}
+
+// Keep the outcome of earlier loads, never their text. An image-only
+// epilogue must not turn back into a pending chapter on every page turn.
+priv fn Book.recall_sections(mut b: Book, seen: Vec<SectionKind>) {
+    if b.deferred.len() != seen.len() { return }
+    let now = b.section_kinds()
+    b.unreadable.clear()
+    b.limited_sections.clear()
+    for n in 0..b.sections {
+        let kind = if now[n] == .Pending { seen[n] } else { now[n] }
+        if kind == .Pending || kind == .Text { continue }
+        b.deferred[n] = false
+        if kind != .Empty { b.unreadable.push(n) }
+        if kind == .Limited { b.limited_sections.push(n) }
+    }
+}
+
+priv fn Book.take_group(mut b: Book, move group: Book) {
+    b.text = move group.text
+    b.positions = move group.positions
+    b.text_offsets = move group.text_offsets
+    b.faces = move group.faces
+    b.deferred = move group.deferred
+    b.unreadable = move group.unreadable
+    b.limited_sections = move group.limited_sections
+}
+
+// Leave the old rows and scroll anchor intact until an exact destination
+// or a recovery screen is ready. Page turns skip verified text-free sections.
+// Bookmarks and explicit Contents selections always target the original spine.
+priv fn Book.device_destination(mut b: Book, wanted: u64, turning: bool) -> Option<u64> needs { std.sys.Fs } {
+    let .Some(f) = b.source else { return .None }
+    let forward = wanted > (b.current_section(.Read) ?? 0)
+    let spine = wanted
+    if !f.matches() { return .None }
+    let result: Option<ReaderArchive> = try f.device_archive(false, .Some(spine))
+    let .Some(archive) = result else { return .None }
+    let group = Book { title: "", author: "", ebook: "", audio: "" }
+    if !(group.load_archive(archive) ?? false) || group.sections != b.sections || !f.matches() { return .None }
+    group.recall_sections(b.section_kinds())
+    if turning {
+        let kinds = group.section_kinds()
+        let n = spine
+        while kinds[n] == .Empty {
+            if (forward && n + 1 == b.sections) || (!forward && n == 0) {
+                b.recall_sections(kinds)
+                return .Some(b.sections)
+            }
+            if forward { n += 1 } else { n -= 1 }
+        }
+        if kinds[n] == .Pending {
+            b.recall_sections(kinds)
+            // Scan at most one group per UI event. A different reader
+            // action cancels the pending turn before the next poll.
+            b.next_group = .Some(n)
+            return .Some(b.sections)
+        }
+        spine = n
+    }
+    b.take_group(move group)
+    .Some(spine)
+}
+
+fn State.open_device_section(mut s: State, target: Position) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let .Some(i) = s.current else { return }
+    if s.online() || !s.local.active || s.mode != .Read || i >= s.books.len() ||
+        !s.books[i].pending_section(target.spine) { return }
+    s.books[i].next_group = .None
+    let previous = s.books[i].device_position()
+    let started = s.books[i].past_start()
+    let turning = s.panel == .None && s.books[i].blocked_section.is_none()
+    let .Some(spine) = s.books[i].device_destination(target.spine, turning) else {
+        s.books[i].section_error = true
+        return
+    }
+    s.books[i].section_error = false
+    if spine == s.books[i].sections { return }
+    s.flow = ReadingFlow {}
+    s.books[i].text_waiting = false
+    s.whole_book = false
+    s.find_passages("")
+    s.chapter_list = ChapterList {}
+    s.panel = .None
+    s.inspecting = false
+    s.cancel_edit()
+    s.books[i].restore_device_marks()
+    let place = Place { spine: .Some(spine), paragraph: target.paragraph }
+    if find_position(s.books[i].positions, place) is .Some(row) {
+        s.books[i].select_row(row)
+        s.books[i].finished = false
+        s.books[i].offer = .None
+    } else {
+        // A damaged entry, an image, or an old bookmark without a matching
+        // paragraph must never save a neighbouring passage.
+        s.books[i].local_place = previous
+        s.books[i].blocked_section = .Some(spine)
+        s.books[i].started = started
+    }
+    s.align_reader()
+    s.device_checkpoint(true)
+}

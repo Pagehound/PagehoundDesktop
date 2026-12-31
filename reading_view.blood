@@ -10,6 +10,17 @@ fn reader_type(t: Palette, options: Reading, face: u8) -> ui.Style {
 
 // Visit the gap before crossing it. There is no synthetic paragraph to
 // scroll, bookmark, search, or save while this replaces the reading list.
+priv fn section_problem(mut v: ui.View<Msg>, b: Book, t: Palette) {
+    if b.next_group.is_some() {
+        account_text(mut v, t, "section-pending", "Opening section…")
+        v.describe_live_polite()
+        return
+    }
+    if !b.section_error { return }
+    account_text(mut v, t, "section-error", "Couldn’t open that section. Check the original file and try again.")
+    v.describe_live_polite()
+}
+
 priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
     let prior: Option<u64> = .None
     let next: Option<u64> = .None
@@ -22,32 +33,45 @@ priv fn unavailable_section(mut v: ui.View<Msg>, b: Book, t: Palette, n: u64) {
         row = b.section_at(row).end
     }
     let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
-    let title = if !b.unreadable.contains(n) { "Saved place unavailable" }
+    let missing = !b.unreadable.contains(n) && (b.deferred.is_empty() || n >= b.sections || restart.is_some() || b.local_place is .Some(p) && p.spine == n)
+    let title = if missing { "Saved place unavailable" }
         else if named { b.toc[n].clone() } else { "Section ${n + 1}" }
     v.scroll("unavailable", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(16.0, 32.0) }) { mut v =>
         v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 28.0, ui.FACE_USER)))
         v.describe_heading()
-        if !b.unreadable.contains(n) {
+        section_problem(mut v, b, t)
+        if missing {
             account_text(mut v, t, "problem", "The book changed. Choose a section in Contents or start again.")
             v.describe_live_polite()
             if restart is .Some(at) {
                 action(mut v, t, "Start this section", .ReadAt { paragraph: at }, true)
-            } else { action(mut v, t, "Start at beginning", .ReadAt { paragraph: 0 }, true) }
+            } else if b.pending_between(0, b.sections, true) is .Some(first) && (b.positions.is_empty() || first < b.positions[0].spine) {
+                action(mut v, t, "Start at beginning", .OpenSection { spine: first }, true)
+            } else if !b.positions.is_empty() { action(mut v, t, "Start at beginning", .ReadAt { paragraph: 0 }, true) }
             return
         }
         let problem = if b.limited_sections.contains(n) { "This section is too large to display." }
+            else if !b.unreadable.contains(n) { "This section has no text." }
             else { "This section couldn’t be read." }
         account_text(mut v, t, "problem", problem)
         v.describe_live_polite()
         let actions = if v.width() < 440.0 { v.open_col("choices", ui.Box { gap: 8.0 }) }
             else { v.open_row("choices", ui.Box { gap: 8.0 }) }
-        if next is .Some(at) {
+        let forward = b.pending_between(n + 1, b.sections, true)
+        let backward = b.pending_between(0, n, false)
+        if forward is .Some(spine) && next.is_none() {
+            v.key(.Right, ui.Mods {}, .OpenSection { spine })
+            action(mut v, t, "Next section", .OpenSection { spine }, true)
+        } else if next is .Some(at) {
             v.key(.Right, ui.Mods {}, .ReadAt { paragraph: at })
             action(mut v, t, "Next section", .ReadAt { paragraph: at }, true)
         }
-        if prior is .Some(at) {
+        if backward is .Some(spine) && prior.is_none() {
+            v.key(.Left, ui.Mods {}, .OpenSection { spine })
+            action(mut v, t, "Previous section", .OpenSection { spine }, next.is_none() && forward.is_none())
+        } else if prior is .Some(at) {
             v.key(.Left, ui.Mods {}, .ReadAt { paragraph: at })
-            action(mut v, t, "Previous section", .ReadAt { paragraph: at }, next.is_none())
+            action(mut v, t, "Previous section", .ReadAt { paragraph: at }, next.is_none() && forward.is_none())
         }
         v.end(move actions)
     }
@@ -85,7 +109,8 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
     }
     for index in list.start..end {
         let n = list.rows[index].spine
-        let .Some(at) = list.rows[index].paragraph else {
+        let pending = b.pending_section(n)
+        if !pending && list.rows[index].paragraph.is_none() {
             let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
             let muted = v.style(type_style(t.tint(0.74), 16.0))
             v.row("gap-$n", ui.Box { min_h: 48.0, align: .Center, gap: 16.0, pad: ui.Insets.all(8.0) }) { mut v =>
@@ -95,18 +120,22 @@ fn contents(mut v: ui.View<Msg>, s: State, b: Book, t: Palette) {
             }
             continue
         }
-        if at >= b.positions.len() || at >= b.text.len() || b.positions[at].spine != n { continue }
+        let at = list.rows[index].paragraph ?? 0
+        if !pending && (at >= b.positions.len() || at >= b.text.len() || b.positions[at].spine != n) { continue }
         let selected = active == .Some(n)
-        let text = if n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title { b.toc[n].clone() }
+        let named = n < b.toc.len() && !b.toc[n].is_empty() && b.toc[n] != b.title
+        let text = if named { b.toc[n].clone() }
+            else if pending { "Section ${n + 1}" }
             else { excerpt(b.text[at], if v.width() < 460.0 { 48 } else { 88 }) }
         let ink = if selected { t.accent } else { t.ink }
         let box = row_target(mut v, t)
         box.min_h = 48.0
         if selected { box.style = v.style(ui.Style { bg: .Some(t.tint(0.08)), radius: 8.0 }) }
-        v.row_ix(at, box) { mut v =>
-            activate(mut v, .Passage { paragraph: at }, "Section ${n + 1}, $text")
+        v.row_ix(n, box) { mut v =>
+            let msg: Msg = if pending { .OpenSection { spine: n } } else { .Passage { paragraph: at } }
+            activate(mut v, msg, if pending && !named { text.clone() } else { "Section ${n + 1}, $text" })
             v.describe_radio(selected)
-            v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0)))
+            if !pending || named { v.text("number", "${n + 1}", v.style(type_style(t.tint(0.74), 15.0))) }
             v.text_box("text", text, .Fill, .Hug, v.style(type_style(ink, 17.0,
                 if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
             if selected { glyph(mut v, "here", .Book, 20.0, ink) }

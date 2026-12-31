@@ -79,6 +79,7 @@ struct Bookmark {
 
 fn Bookmark.available(m: Bookmark, b: Book) -> bool {
     if m.mode != .Read || b.source.is_none() { return true }
+    if !m.unlocated && m.position is .Some(p) && b.pending_section(p.spine) { return true }
     !m.unlocated && m.paragraph < b.positions.len() && (m.position.is_none() || m.position == .Some(b.positions[m.paragraph]))
 }
 
@@ -86,7 +87,7 @@ fn Book.remember(mut b: Book, mode: Mode, clock: u64) {
     b.resume = mode
     b.recent = clock
     if b.source.is_none() || b.ebook.is_empty() { b.finished = b.frames() > 0 && b.frame == b.frames() }
-    b.started = !b.finished && (b.frame > 0 || b.unmapped_paragraph > 0)
+    b.started = !b.finished && (b.frame > 0 || b.past_start())
     // Session navigation never clears a recorded place on either edition.
     for ed in b.editions {
         if ed.place is .Some(p) {
@@ -142,7 +143,8 @@ fn State.begin_edit(mut s: State, task: Edit) {
         .AddMark => {
             let .Some(i) = s.current else { return }
             let b = s.books[i]
-            s.draft = if s.mode == .Read { "Page ${page_start(b) / 2 + 1}" } else { timestamp(b.frame) }
+            s.draft = if s.mode == .Read && b.device_position() is .Some(p) { location(false, 0.0, .Some(p.spine), p.paragraph) }
+                else if s.mode == .Read { "Page ${page_start(b) / 2 + 1}" } else { timestamp(b.frame) }
         }
         _ => {}
     }
@@ -201,6 +203,8 @@ fn State.jump(mut s: State, i: u64, index: u64) needs { Audio } {
     if !s.books[i].supports(mark.mode) || !mark.available(s.books[i]) { return }
     s.player.stop(mut s.books[i])
     if mark.mode == .Read && !s.books[i].supports(.Along) {
+        // An off-window bookmark must first be resolved by the file loader.
+        if mark.position is .Some(p) && s.books[i].pending_section(p.spine) { return }
         s.books[i].select_row(mark.paragraph)
     } else {
         s.stream.tail = AudioTail {}

@@ -26,6 +26,7 @@ struct DeviceEntry {
     recent: u64
     added: u64
     completed: bool = false
+    started: bool = false
     marks: Vec<Bookmark>
 }
 
@@ -85,6 +86,7 @@ fn DeviceEntry.book(entry: DeviceEntry) -> Option<Book> {
         rating: entry.rating, marks: entry.marks.clone(), editions: [move ed],
         duration: to_frame(f.seconds), unmapped_paragraph: entry.paragraph, local_place: entry.position, unlocated: entry.unlocated }
     b.index_metadata()
+    b.started = text && entry.started
     b.frame = std.num.min(entry.frame, b.duration)
     b.remember(if text { .Read } else { .Listen }, entry.recent)
     if text && entry.completed { b.finished = true; b.started = false }
@@ -118,7 +120,7 @@ fn State.save_device(mut s: State) needs { std.sys.Fs, std.os.Libc } {
     for b in s.books {
         let .Some(f) = b.source else { return }
         index.entries.push(DeviceEntry { source: f.clone(), rating: b.rating, paragraph: b.unmapped_paragraph,
-            position: b.device_position(), unlocated: b.unlocated, marks: b.marks.clone(), completed: b.finished, frame: b.frame, added: b.added, recent: b.recent })
+            position: b.device_position(), unlocated: b.unlocated, started: b.past_start(), marks: b.marks.clone(), completed: b.finished, frame: b.frame, added: b.added, recent: b.recent })
     }
     let text = std.json.encode(index)
     if text == s.local.saved { return }
@@ -242,6 +244,7 @@ fn State.add_device_file(mut s: State, path: str) -> bool needs { Media, std.sys
         b.frame = std.num.min(b.duration, old.frame)
         b.unmapped_paragraph = old.unmapped_paragraph
         b.local_place = old.device_position()
+        b.started = old.past_start()
         // Old libraries stored only a flat row. A different file may reuse
         // that number for unrelated text. Keep it until the reader chooses.
         b.unlocated = !b.ebook.is_empty() && b.local_place.is_none() &&
@@ -265,8 +268,9 @@ fn State.prepare_device(mut s: State, i: u64) needs { std.sys.Fs } {
     let b = s.books[i]
     if !f.matches() { s.books[i].duration = 0; return }
     if !b.audio.is_empty() { s.books[i].duration = to_frame(f.seconds); return }
-    if !b.text.is_empty() { return }
-    let result: Option<ReaderArchive> = try f.device_archive(false)
+    if b.supports(.Read) { return }
+    let focus = if b.local_place is .Some(p) { p.spine } else { 0 }
+    let result: Option<ReaderArchive> = try f.device_archive(false, .Some(focus))
     let .Some(archive) = result else { return }
     if !(s.books[i].load_archive(archive) ?? false) { return }
     s.books[i].restore_device_rows()
@@ -277,8 +281,18 @@ fn State.prepare_device(mut s: State, i: u64) needs { std.sys.Fs } {
 fn Book.device_position(b: Book) -> Option<Position> {
     if b.unlocated { return .None }
     if b.local_place.is_some() { return b.local_place }
+    if !b.deferred.is_empty() && b.blocked_section.is_some() { return .None }
     if b.positions.is_empty() || (b.blocked_section.is_some() && b.unmapped_paragraph == 0 && !b.started) { return .None }
     b.positions.get_cloned(b.unmapped_paragraph)
+}
+
+// The first real paragraph can follow an image-only cover. A group-local
+// row zero is progress only if a prior text group precedes this one.
+fn Book.past_start(b: Book) -> bool {
+    if b.unmapped_paragraph > 0 { return true }
+    if b.source.is_none() || b.ebook.is_empty() { return false }
+    if b.positions.is_empty() || b.blocked_section.is_some() { return b.started }
+    !b.deferred.is_empty() && b.pending_between(0, b.positions[0].spine, false).is_some()
 }
 
 fn Book.restore_device_rows(mut b: Book) {
@@ -287,18 +301,26 @@ fn Book.restore_device_rows(mut b: Book) {
         if find_position(b.positions, Place { spine: .Some(pos.spine), paragraph: pos.paragraph }) is .Some(row) {
             b.select_row(row)
         } else { b.blocked_section = .Some(pos.spine) }
-    } else if b.unmapped_paragraph >= b.positions.len() {
+    } else if !b.deferred.is_empty() && b.unmapped_paragraph > 0 {
+        b.unlocated = true
+        b.blocked_section = .Some(b.sections)
+    } else if b.unmapped_paragraph >= b.positions.len() && b.deferred.is_empty() {
         b.blocked_section = .Some(b.sections)
     } else if b.unmapped_paragraph > 0 {
         b.blocked_section = .None
     }
+    b.restore_device_marks()
+}
+
+fn Book.restore_device_marks(mut b: Book) {
     for mark in mut b.marks {
         if mark.mode != .Read || mark.unlocated { continue }
         if mark.position is .Some(pos) {
             if find_position(b.positions, Place { spine: .Some(pos.spine), paragraph: pos.paragraph }) is .Some(row) {
                 mark.paragraph = row
             }
-        } else { mark.position = b.positions.get_cloned(mark.paragraph) }
+        } else if !b.deferred.is_empty() { mark.unlocated = true }
+        else { mark.position = b.positions.get_cloned(mark.paragraph) }
     }
 }
 
@@ -358,6 +380,27 @@ fn State.device_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
             s.books[i].text_waiting = false
             s.flow.dirty = false
             s.device_checkpoint(true)
+        }
+    }
+    if msg is .Poll && s.reading_index() is .Some(i) && s.books[i].next_group is .Some(n) {
+        s.books[i].next_group = .None
+        if s.flow.owns(s.books[i]) && s.preview.is_none() && !s.reader_controls {
+            s.open_device_section(Position { spine: n, paragraph: 0 })
+        }
+        return true
+    }
+    if msg is .OpenSection { spine } {
+        if s.panel == .None || (s.panel == .Reading && s.reading_tab == .Contents) {
+            s.open_device_section(Position { spine, paragraph: 0 })
+        }
+        return true
+    }
+    if msg is .Jump { index } && s.panel == .Marks && s.edit is .None && s.current is .Some(i) &&
+        i < s.books.len() && index < s.books[i].marks.len() {
+        let mark = s.books[i].marks[index]
+        if mark.mode == .Read && !mark.unlocated && mark.position is .Some(p) && s.books[i].pending_section(p.spine) {
+            s.open_device_section(p)
+            return true
         }
     }
     if msg is .FinishText && s.reading_index() is .Some(i) && s.flow.at_end() &&
