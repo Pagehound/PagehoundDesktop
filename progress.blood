@@ -313,6 +313,11 @@ fn progress_notice(mut v: ui.View<Msg>, sync: ProgressSync, t: Palette) {
     v.col("save-error", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
         account_text(mut v, t, "message", sync.problem)
         v.describe_live_polite()
+        if sync.pending is .Some(p) && p.from_download() {
+            if sync.conflict || p.recovered { action(mut v, t, "Reload and compare again", .UseServer) }
+            if !sync.conflict { action(mut v, t, "Retry same save", .RetryPlace) }
+            return
+        }
         if !sync.conflict && sync.pending is .Some(p) && p.recovered { action(mut v, t, "Discard local place and reload", .UseServer) }
         if sync.conflict { action(mut v, t, if sync.changed { "Reload saved places" } else { "Discard local place and reload" }, .UseServer) }
         else { action(mut v, t, "Retry save", .RetryPlace) }

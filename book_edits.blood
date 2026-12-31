@@ -239,7 +239,7 @@ priv fn State.merge_edit(mut s: State, op: BookChange, ed: Edition) -> bool {
         s.books[i].text_waiting = false
         s.books[i].index_metadata()
         s.refresh_projection(i)
-        if s.current == .Some(i) { s.net.handoff = Handoff {} }
+        if s.current == .Some(i) { s.close_comparison(); s.net.handoff = Handoff {} }
     }
     if before != s.cover_rank(i) { s.queue_covers() }
     s.net.edits.first = .None

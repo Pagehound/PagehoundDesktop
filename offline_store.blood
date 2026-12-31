@@ -5,6 +5,9 @@ namespace pagehound_desktop
 const LOAN_MS: i64 = 604800000
 const DOWNLOAD_CAP: u64 = 4294967296
 
+@derive(std.Json, Eq)
+struct DownloadMate { id: str, generation: str }
+
 @derive(std.Json)
 struct KeptBook {
     edition: EditionStamp
@@ -15,6 +18,7 @@ struct KeptBook {
     position: Option<Position> = .None
     changed: bool = false
     revision: u64 = 0
+    companion: Option<DownloadMate> = .None
 }
 
 @derive(std.Json)
@@ -36,6 +40,7 @@ struct Downloads {
     suspend: bool = false
     renewal: Option<Account> = .None
     sync_place: bool = false
+    accepted: Option<Pending> = .None
     access: str = ""
     grant_error: bool = false
     unreadable: bool = false
@@ -101,7 +106,14 @@ fn Downloads.read_index(d: Downloads) -> Option<DownloadIndex> needs { std.sys.F
     let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("${d.root}/index", 4194304) else { return .None }
     let .Ok(data) = try bytes.to_str() else { return .None }
     let .Ok(r) = try std.json.decode<DownloadRecord>(data) else { return .None }
-    if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(r.index)))) { return .None }
+    let encoded = std.json.encode(r.index)
+    if r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(encoded))) {
+        // Prior indexes predate the companion identity. Never infer the
+        // original match of an offline edit from today's catalog.
+        for book in r.index.books { if book.companion.is_some() { return .None } }
+        let old = encoded.replace(",\"companion\":null", "")
+        if old == encoded || r.checksum != std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(old))) { return .None }
+    }
     .Some(move r.index)
 }
 
@@ -231,7 +243,7 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
             } else if !item.changed { continue }
             updated.title = ed.title.clone()
             updated.author = ed.author.clone()
-            if !item.changed { updated.follow(ed) }
+            if !item.changed { updated.follow(ed, b) }
             next.books.push(move updated)
         }
     }
@@ -246,7 +258,19 @@ fn State.keep_catalog(mut s: State, now: i64) needs { std.sys.Fs, std.os.Libc } 
     s.kept.checked = true
 }
 
-fn KeptBook.follow(mut b: KeptBook, ed: Edition) {
+fn Book.download_mate(book: Book, ed: Edition) -> Option<DownloadMate> {
+    let .Some(id) = ed.pair else { return .None }
+    let .Some(i) = book.edition_index(id) else { return .None }
+    .Some(DownloadMate { id: id.clone(), generation: book.editions[i].generation.clone() })
+}
+
+fn KeptBook.same_pair(k: KeptBook, book: Book, ed: Edition) -> bool {
+    k.edition.pair == ed.pairRevision && k.companion.is_some() == ed.pair.is_some() && k.companion == book.download_mate(ed)
+}
+
+fn KeptBook.follow(mut b: KeptBook, ed: Edition, book: Book) {
+    b.edition.pair = ed.pairRevision
+    b.companion = book.download_mate(ed)
     b.position = .None
     b.revision = 0
     if ed.place is .Some(p) {
@@ -315,6 +339,10 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.F
         s.keep_catalog(now)
         return true
     }
+    if s.kept.accepted.is_some() && s.login.worker == 0 && s.online() && s.net.catalog_ready {
+        s.accept_download()
+        return true
+    }
     if s.kept.sync_place && s.kept.checked && s.online() && s.net.catalog_ready && s.login.worker == 0 {
         s.kept.sync_place = false
         if !s.kept.index.books.is_empty() && s.kept.index.scope == s.kept_scope() {
@@ -327,8 +355,8 @@ fn State.sync_downloads(mut s: State, now: i64) -> bool needs { HTTPS, std.sys.F
                 let .Some(j) = b.edition_index(b.ebook) else { continue }
                 let ed = b.editions[j]
                 if !next.books[n].matches(ed, s.net.advertised) { s.kept.invalidate(); return true }
-                if !next.books[n].changed && ed.revision() != next.books[n].revision {
-                    next.books[n].follow(ed)
+                if !next.books[n].changed && (ed.revision() != next.books[n].revision || !next.books[n].same_pair(b, ed)) {
+                    next.books[n].follow(ed, b)
                     changed = true
                 }
             }
@@ -374,7 +402,7 @@ fn State.keep_pick(s: State, row: u64) -> Option<KeptBook> {
     let ed = b.editions[j]
     let next = KeptBook { title: ed.title.clone(), author: ed.author.clone(), hash: pick.track.sha256.clone(),
         bytes: pick.track.bytes, edition: ed.stamp(s.net.advertised) }
-    next.follow(ed)
+    next.follow(ed, b)
     .Some(move next)
 }
 
@@ -395,6 +423,7 @@ fn State.keep_event(mut s: State, row: u64, remove: bool, now: i64) needs { HTTP
         s.net.originals.removing = .None
         let _ = next.books.try_remove(n)
         if !s.kept.store(move next) { s.net.originals.message = "Couldn’t remove the download."; return }
+        s.close_comparison()
         std.os.unlink_bytes_quiet(std.bytes.of_str(path))
         s.net.originals.message = if (try std.sys.Fs.lstat(path)) is .Ok { "Couldn’t delete the file. Refresh the library to retry." } else { "" }
         return

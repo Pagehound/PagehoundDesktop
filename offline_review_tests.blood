@@ -1,0 +1,323 @@
+namespace pagehound_desktop
+
+priv fn compare_kept(mut s: State) -> str needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let c = ui.Cmds.new<Msg>()
+    assert s.current == .Some(0) && s.panel == .Details
+    assert s.account_event(.ReadBook, mut c) && !s.net.opening()
+    assert s.account_event(.ListenBook, mut c) && !s.net.opening()
+    assert s.account_event(.ReviewDownload { choice: .Compare, key: s.books[0].ebook.clone() }, mut c)
+    exchange(mut s)
+    let .Some(p) = s.net.decisions.comparison else { assert false; return "" }
+    assert s.panel == .Details && s.books[0].positions.len() == 4 && !s.net.opening()
+    assert s.can_use_offline(s.books[0], p) && s.net.progress.pending.is_none()
+    p.comparison_id()
+}
+
+priv fn move_kept(mut s: State, row: u64) needs { std.sys.Fs } {
+    let next = s.kept.index.clone()
+    next.books[0].position = .Some(Position { spine: 0, paragraph: row })
+    next.books[0].changed = true
+    assert s.kept.store(move next)
+}
+
+test "disposable Pagehound offline place review" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let check = saved_edition(catalog_edition("mail", false, "mate"))
+        check.position = .Some(Position { spine: 0, paragraph: 1 })
+        assert check.observation_id("account") != check.observation_id("other account")
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { return }
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let c = ui.Cmds.new<Msg>()
+        let s = State { books: [], settings: .Account }
+        s.login.home = "$root/"
+        s.net.origin = "https://localhost:$n"
+        s.net.username = "commuter"
+        s.net.password = "sample-local-127"
+        s.net.usage.now = wall_ms()
+        s.begin_login()
+        exchange(mut s)
+        assert s.online() && s.books.len() == 1 && s.books[0].editions.len() == 2
+        let .Some(a) = s.net.account else { assert false; return }
+        let .Some(server) = s.net.server else { assert false; return }
+        s.login.marker = "scratch"
+        s.login.record = .Some(LoginRecord { origin: s.net.origin.clone(), server: server.clone(), install: "scratch",
+            user: a.userId.clone(), tokens: s.net.tokens.clone(), private_scope: a.privateLibrariesV1 })
+        s.kept.root = "$root/commuter"
+        assert s.sync_downloads(wall_ms()) && s.kept.checked
+        s.inspect_book(0, ui.Id.none())
+        s.change_book_page(.Options, mut c)
+        s.original_event(.Open, mut c)
+        assert s.net.originals.files[0].ext == "epub"
+        s.original_event(.Keep { row: 0, remove: false }, mut c)
+        assert s.download.keeping
+        await_download(mut s, mut c)
+        s.original_event(.Back, mut c)
+        s.change_book_page(.Summary, mut c)
+        let audio = s.books[0].editions[1].saved()
+        let prior = s.books[0].editions[0].saved()
+        move_kept(mut s, 1)
+        let keep = compare_kept(mut s)
+        s.review_download(.Server, "stale")
+        assert s.kept.accepted.is_none()
+        s.review_download(.Server, keep)
+        assert s.sync_downloads(wall_ms()) && !s.kept.index.books[0].changed
+        assert s.net.progress.pending.is_none() && s.books[0].editions[0].revision() == prior.revision
+
+        move_kept(mut s, 2)
+        let offline = compare_kept(mut s)
+        s.review_download(.Offline, offline)
+        let .Some(draft) = s.net.progress.pending else { assert false; return }
+        assert draft.from_download() && draft.request.base == prior.revision && draft.request.otherBase == audio.revision
+        assert draft.request.mapId.is_empty() && !draft.request.consent && draft.request.anchor.is_none() && !draft.request.otherGeneration.is_empty()
+        // The server commits, but the client goes away before processing the response.
+        s.pump(false)
+        let .Some(sent) = s.request_for() else { assert false; return }
+        assert s.net.job == .SavePlace && !s.net.progress.stored.is_empty()
+        wait_for_reply(s.net.request)
+        assert HTTPS.status(s.net.request) == 200
+        HTTPS.drop(s.net.request)
+        s.net.request = 0
+        move_kept(mut s, 3)
+        let q = State { books: [], settings: .Account, login: s.login.clone(), kept: Downloads { root: s.kept.root.clone() } }
+        q.restore_login()
+        exchange(mut q)
+        assert q.sync_downloads(wall_ms()) && q.kept.checked && q.kept.index.books[0].changed
+        assert q.net.action_pending() && !q.net.progress.problem.is_empty()
+        assert q.account_event(.RetryPlace, mut c)
+        q.pump(false)
+        let .Some(retry) = q.request_for() else { assert false; return }
+        assert retry.body == sent.body
+        exchange(mut q)
+        let _ = q.sync_downloads(wall_ms())
+        assert q.net.decisions.committed && q.net.progress.pending.is_none()
+        assert q.books[0].editions[0].revision() == prior.revision + 1 && q.books[0].editions[0].saved().paragraph == 2
+        assert q.kept.index.books[0].changed && q.kept.index.books[0].position == .Some(Position { spine: 0, paragraph: 3 })
+        q.inspect_book(0, ui.Id.none())
+        let later = compare_kept(mut q)
+        q.review_download(.Offline, later)
+        exchange(mut q)
+        assert q.sync_downloads(wall_ms()) && !q.kept.index.books[0].changed
+        assert q.kept.index.books[0].revision == prior.revision + 2 && q.books[0].editions[0].saved().paragraph == 3
+        assert q.books[0].editions[1].revision() == audio.revision && q.books[0].editions[1].saved().seconds == audio.seconds
+        move_kept(mut q, 3)
+        q.review_download(.Compare, q.books[0].ebook)
+        exchange(mut q)
+        assert q.net.decisions.comparison.is_none() && q.sync_downloads(wall_ms()) && !q.kept.index.books[0].changed
+        assert q.books[0].editions[0].revision() == prior.revision + 2
+        // Another client moves between the comparison and the click.
+        // The old choice must not replace that newer position.
+        move_kept(mut q, 2)
+        let old = compare_kept(mut q)
+        let peer = State { books: [], login: q.login.clone(), settings: .Account }
+        peer.login.home = "$root/b/"
+        peer.restore_login()
+        exchange(mut peer)
+        peer.inspect_book(0, ui.Id.none())
+        assert peer.account_event(.ReadBook, mut c)
+        exchange(mut peer)
+        assert peer.account_event(.ReadAt { paragraph: 1 }, mut c)
+        exchange(mut peer)
+        assert peer.books[0].editions[0].saved().paragraph == 1
+        q.review_download(.Offline, old)
+        exchange(mut q)
+        let _ = q.sync_downloads(wall_ms())
+        assert q.kept.index.books[0].changed && q.net.progress.pending.is_none()
+        assert !q.net.decisions.committed && q.books[0].editions[0].saved().paragraph == 1
+        let .Some(refreshed) = q.net.decisions.comparison else { assert false; return }
+        assert !q.net.decisions.message.is_empty() && q.net.decisions.rejected == q.books[0].ebook
+        let fresh = refreshed.comparison_id()
+        assert old != fresh
+        q.review_download(.Offline, old)
+        assert q.net.progress.pending.is_none()
+        q.review_download(.Server, fresh)
+        assert q.sync_downloads(wall_ms()) && !q.kept.index.books[0].changed
+        assert q.kept.index.books[0].position == .Some(Position { spine: 0, paragraph: 1 })
+        assert q.form.target == q.detail_controls_id(0).child("modes").child("Read")
+        // A follow revision invalidates the displayed choice.
+        move_kept(mut q, 3)
+        let before_switch = compare_kept(mut q)
+        q.change_book_page(.Options, mut c)
+        q.change_book_page(.Information, mut c)
+        let switch_to = if q.books[0].editions[0].follow == "ask" { "apart" } else { "ask" }
+        assert q.account_event(.Follow { mode: switch_to.clone() }, mut c)
+        exchange(mut q)
+        assert q.net.edits.free() && q.books[0].editions[0].follow == switch_to && q.net.decisions.comparison.is_none()
+        q.change_book_page(.Summary, mut c)
+        q.review_download(.Offline, before_switch)
+        assert q.net.progress.pending.is_none() && q.kept.index.books[0].changed
+        // A changed match cannot accept the old reading observation.
+        // Bookmark its paragraph instead, without moving either edition.
+        move_kept(mut q, 3)
+        q.kept.index.books[0].companion = .None
+        assert q.kept.store(q.kept.index.clone())
+        q.review_download(.Compare, q.books[0].ebook)
+        exchange(mut q)
+        let .Some(preview) = q.net.decisions.comparison.clone() else { assert false; return }
+        assert !q.can_use_offline(q.books[0], preview) && q.can_mark_offline(q.books[0], preview)
+        q.review_download(.Bookmark, preview.comparison_id())
+        assert q.net.edits.pending.is_some() && q.net.progress.pending.is_none()
+        exchange(mut q)
+        assert q.books[0].editions[0].marked_at(preview.request) && !q.can_mark_offline(q.books[0], preview)
+        assert q.books[0].editions[0].saved().paragraph == 1 && q.books[0].editions[1].revision() == audio.revision
+        // Do not let paragraph zero from a preview leak into a later Read.
+        assert !q.books[0].text.is_empty()
+        q.change_book_page(.Options, mut c)
+        q.original_event(.Open, mut c)
+        q.original_event(.Keep { row: 0, remove: true }, mut c)
+        assert q.net.originals.removing == .Some(0)
+        q.original_event(.Keep { row: 0, remove: true }, mut c)
+        assert q.kept.index.books.is_empty() && q.net.decisions.comparison.is_none() && q.books[0].text.is_empty()
+        q.original_event(.Back, mut c)
+        q.change_book_page(.Summary, mut c)
+        assert q.account_event(.ReadBook, mut c)
+        exchange(mut q)
+        assert q.reading_page() && q.books[0].unmapped_paragraph == 1
+        q.leave_account()
+        exchange(mut q)
+    }
+}
+
+priv fn comparison_fixture() -> State {
+    let s = curator()
+    let text = catalog_edition("mail", false, "audio")
+    text.place = .Some(Place { spine: .Some(0), paragraph: 0, revision: 6, finished: true })
+    let voice = catalog_edition("audio", true, "mail")
+    voice.place = .Some(Place { seconds: 7.0, revision: 3 })
+    let kept = saved_edition(text)
+    kept.position = .Some(Position { spine: 0, paragraph: 1 })
+    kept.changed = true
+    kept.companion = .Some(DownloadMate { id: voice.id.clone(), generation: voice.generation.clone() })
+    s.books = works(Catalog { items: [text, voice] })
+    let .Some(a) = s.net.account else { assert false; return move s }
+    let .Some(id) = s.net.server else { assert false; return move s }
+    s.login.marker = "fixture"
+    s.login.record = .Some(LoginRecord { origin: s.net.origin.clone(), server: id.clone(), user: a.userId.clone(),
+        tokens: s.net.tokens.clone(), install: "fixture", private_scope: false })
+    s.kept = Downloads { checked: true, index: DownloadIndex { scope: s.kept_scope(), books: [kept] } }
+    s.inspect_book(0, ui.Id.none())
+    s.net.decisions.comparing = true
+    s.offline_compared(0)
+    s.net.load_book = false
+    s.books[0].positions = [Position { spine: 0, paragraph: 0 }, Position { spine: 0, paragraph: 1 }]
+    move s
+}
+
+test "reopening a finished ebook requires a visible saved paragraph and an exact current offer" {
+    let s = comparison_fixture()
+    let .Some(p) = s.net.decisions.comparison.clone() else { assert false; return }
+    assert s.can_use_offline(s.books[0], p) && p.request.base == 6 && !p.request.finished
+    let key = p.comparison_id()
+    s.books[0].unreadable.push(0)
+    s.review_download(.Offline, key)
+    assert s.net.progress.pending.is_none()
+    s.books[0].unreadable.clear()
+    s.books[0].editions[1].place = .Some(Place { seconds: 8.0, revision: 4 })
+    s.review_download(.Server, key)
+    s.review_download(.Offline, key)
+    assert s.kept.accepted.is_none() && s.net.progress.pending.is_none()
+    let c = ui.Cmds.new<Msg>()
+    s.leave_book(.Shelf, mut c)
+    assert s.net.decisions.comparison.is_none() && s.kept.index.books[0].changed
+}
+
+test "offline intent forbids changes in audience, account, file, pair and implicit switching" {
+    let s = comparison_fixture()
+    let .Some(p) = s.net.decisions.comparison.clone() else { assert false; return }
+    assert s.permits_progress(p)
+    let bad = p.clone()
+    bad.request.mapId = "timings"
+    assert !s.permits_progress(bad)
+    bad = p.clone()
+    bad.request.consent = true
+    assert !s.permits_progress(bad)
+    bad = p.clone()
+    bad.request.otherGeneration = test_digest("changed")
+    assert !s.permits_progress(bad)
+    s.books[0].editions[0].pairRevision += 1
+    assert !s.permits_progress(p)
+    s.books[0].editions[0].pairRevision -= 1
+    s.books[0].editions[1].libraryId = "different"
+    assert !s.permits_progress(p)
+    s.books[0].editions[1].libraryId = ""
+    s.login.marker = "another"
+    assert !s.permits_progress(p)
+}
+
+test "unconfirmed offline saves preserve the exact operation without accepting a companion receipt" {
+    let s = comparison_fixture()
+    let .Some(p) = s.net.decisions.comparison.clone() else { assert false; return }
+    s.review_download(.Offline, p.comparison_id())
+    assert s.net.progress.dirty && s.net.action_pending()
+    let receipt = ManualReceipt { revision: 7, place: Place { spine: .Some(0), paragraph: 1, revision: 7 },
+        tied: .Some(false), otherRevision: .Some(4), otherPlace: .Some(Place { seconds: 9.0, revision: 4 }) }
+    assert !receipt.confirms(p)
+    s.action_result(200, std.json.encode(receipt))
+    assert s.net.action_pending() && !s.net.progress.problem.is_empty() && s.kept.accepted.is_none()
+    assert s.kept.index.books[0].changed
+}
+
+test "a changed audiobook is never silently adopted for an older ebook observation" {
+    for mutation in ["new", "different", "separated", "revision"] {
+        let s = comparison_fixture()
+        let .Some(p) = s.net.decisions.comparison.clone() else { assert false; return }
+        if mutation == "new" { s.kept.index.books[0].companion = .None }
+        if mutation == "different" { s.kept.index.books[0].companion = .Some(DownloadMate { id: "voice", generation: test_generation("audio") }) }
+        if mutation == "separated" { s.books[0].editions[0].pair = .None }
+        if mutation == "revision" { s.kept.index.books[0].edition.pair += 2 }
+        assert !s.can_use_offline(s.books[0], p)
+        s.review_download(.Offline, p.comparison_id())
+        assert s.net.progress.pending.is_none() && s.kept.index.books[0].changed
+    }
+}
+
+test "comparison choice, conflict and listening hold remain reachable in the native book page" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for width in [320.0f32, 1000.0] {
+            let s = comparison_fixture()
+            s.window_width = width
+            s.net.request = 1
+            s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
+            s.books[0].text = ["One passage.", "A different passage."]
+            let scene = ui.Scene.new<Msg>(width, 500.0)
+            let shell = ui.FakeShell {}
+            let controls = s.detail_controls_id(0)
+            let choices = controls.child("choices")
+            s.form = FormFocus { target: choices.child("Keep server place") }
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.focused() == choices.child("Keep server place")
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            assert scene.focused() == choices.child("Use offline place")
+            form_key(mut s, mut scene, mut shell, .Tab)
+            assert scene.focused() == choices.child("Keep server place")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.kept.accepted.is_some() && s.net.progress.pending.is_none()
+            s = comparison_fixture()
+            s.window_width = width
+            s.net.request = 1
+            s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
+            s.kept.index.books[0].companion = .None
+            s.form = FormFocus { target: choices.child("Keep server place") }
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            assert scene.focused() == controls.child("Bookmark offline passage")
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.edits.pending is .Some(op) && op.kind == "bookmark" && s.net.progress.pending.is_none()
+            s = comparison_fixture()
+            s.window_width = width
+            s.net.request = 1
+            s.appearance = appearance(std.sys.Fs.read_text("assets/appearance.json")?)
+            s.books[0].editions[1].held.push(Held { id: "decision", revision: 4, seconds: 8.0, updated: 1 })
+            s.form = FormFocus { target: controls.child("Review listening times") }
+            scene.invalidate()
+            settle_form(mut s, mut scene, mut shell)
+            assert scene.focused() == controls.child("Review listening times")
+            assert scene.rect_of(choices.child("Use offline place")).is_none()
+            assert scene.rect_of(controls.child("modes").child("more")).is_some()
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.panel == .Actions && s.net.decisions.comparison.is_none() && s.kept.index.books[0].changed
+        }
+    }
+}

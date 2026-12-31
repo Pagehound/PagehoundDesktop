@@ -23,6 +23,10 @@ fn ManualReceipt.confirms(r: ManualReceipt, p: Pending) -> bool {
         if op.otherGeneration.is_empty() || r.otherRevision != .Some(other.revision) ||
             other.revision <= op.otherBase || other.revision - op.otherBase != 1 { return false }
     }
+    if intent.verb == "offline" {
+        return r.tied.is_some() && r.otherPlace.is_none() && !r.place.finished &&
+            r.place.spine == .Some(op.spine) && r.place.paragraph == op.paragraph && r.place.seconds == 0.0
+    }
     if op.kind == "progress" { return r.confirms_progress(intent) }
     if intent.expected is .Some(expected) && !r.place.at_target(expected) { return false }
     if r.otherPlace is .Some(other) {
@@ -97,6 +101,7 @@ fn State.action_result(mut s: State, code: i32, data: str) {
         next.message = "This change wasn’t applied. Check the updated places before choosing again."
     } else if code == 200 && (try std.json.decode<ManualReceipt>(data)) is .Ok(r) && r.confirms(p) {
         next.committed = true
+        if p.from_download() { next.accepted = .Some(p.clone()) }
         next.finishing = !p.recovered && (intent.verb == "finish" || intent.verb == "finishBoth") &&
             r.place.finished && r.revision > p.request.base
         next.message = if p.request.kind == "progress" { "" } else if intent.verb == "undo" && intent.companion.is_some() && r.otherPlace.is_none() {
@@ -113,6 +118,13 @@ fn State.action_result(mut s: State, code: i32, data: str) {
     } else {
         s.net.progress.problem = "Couldn’t confirm the change to your saved place. Retry the same request."
         return
+    }
+    if p.from_download() && !next.committed {
+        next.rejected = p.request.item.clone()
+        if code == 409 {
+            next.message = "Your server place changed. Compare the new places before choosing again."
+            next.comparing = true
+        }
     }
     s.net.decisions = move next
     s.net.progress.pending = .None
@@ -183,6 +195,8 @@ priv fn State.merge_decisions(mut s: State, data: str) -> bool {
         s.net.decisions.first = .None
         s.net.decisions.checking = ""
         s.net.decisions.failed = false
+        if std.mem.replace(mut s.net.decisions.accepted, .None) is .Some(p) { s.kept.accepted = .Some(move p) }
+        s.offline_compared(i)
         if s.net.decisions.undo is .Some(u) && s.action_draft(i, u.request.item, "undo").is_none() {
             s.net.decisions.undo = .None
         }

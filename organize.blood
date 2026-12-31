@@ -6,6 +6,7 @@ enum Panel { None, Details, Marks, Reading, Actions, Collections, Analysis }
 // Visiting details has no effect on recency or the mode offered by Resume.
 fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
     s.cancel_edit()
+    s.close_comparison()
     if s.current != .Some(index) { s.net.drop_companion() }
     s.current = .Some(index)
     s.recommendations = related_rows(s, index)
@@ -29,6 +30,7 @@ fn State.inspect_book(mut s: State, index: u64, trigger: ui.Id) {
 }
 
 fn State.leave_book(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.close_comparison()
     if msg is .BrowseCredit { section, id } {
         s.browser = Browser { section, group: id.clone(), per_page: s.browser.per_page, rows: s.browser.rows, scope: s.browser.scope.clone() }
         if section == .Authors && s.current is .Some(i) && s.visible_book(i) {

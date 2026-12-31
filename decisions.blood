@@ -5,6 +5,7 @@ namespace pagehound_desktop
 @derive(std.Json)
 struct PlaceIntent {
     verb: str
+    offline: Option<OfflineProof> = .None
     ebook: bool = false
     held: str = ""
     heldRevision: u64 = 0
@@ -27,6 +28,10 @@ struct DecisionFields {
 }
 
 struct Decisions {
+    comparing: bool = false
+    rejected: str = ""
+    comparison: Option<Pending> = .None
+    accepted: Option<Pending> = .None
     edition: Filter = .All
     submitted: bool = false
     minimum: u64 = 0
@@ -44,6 +49,7 @@ struct Decisions {
 fn Pending.wire(p: Pending) -> str {
     let direct = p.direct && p.request.direct_place()
     let .Some(intent) = p.intent else { return if direct { p.request.direct_json() } else { p.request.wire() } }
+    if intent.verb == "offline" { return if direct { p.request.direct_json() } else { p.request.wire() } }
     if p.request.kind == "progress" { return progress_wire(p.request, intent) }
     let fields = DecisionFields { held: intent.held.clone(), heldRevision: intent.heldRevision,
         previousRevision: intent.previousRevision }
@@ -196,6 +202,7 @@ fn valid_decision(books: Vec<Book>, pending: Pending, intent: PlaceIntent) -> bo
         }
         if op.kind != "place" || !intent.held.is_empty() || (!audio && op.seconds != 0.0) ||
             (audio && op.seconds > ed.length_seconds() + 0.001) { return false }
+        if verb == "offline" { return b.valid_offline(j, op, intent) }
         if (verb == "finishBoth" || verb == "resetBoth") && (!audio || ed.pair.is_none()) { return false }
         if verb == "restore" { return ed.pair.is_some() && intent.expected.is_some() && !intent.reset }
         if intent.expected.is_some() || (intent.companion.is_some() && verb != "undo") { return false }
@@ -234,6 +241,7 @@ fn State.decision_event(mut s: State, msg: Msg) -> bool {
         if (s.panel != .Details && s.panel != .Actions) || s.net.opening() || s.net.handoff.choice.is_some() ||
             !s.net.edits.free() || s.net.action_pending() || !s.net.progress.problem.is_empty() ||
             (!s.net.decisions.checking.is_empty() && !s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_none()) { return true }
+        s.close_comparison()
         s.panel = .Actions
         if s.mini.is_some() { return true }
         if s.net.decisions.failed && s.books[i].edition_index(s.net.decisions.checking).is_some() {

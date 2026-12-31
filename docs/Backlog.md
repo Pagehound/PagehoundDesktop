@@ -51,7 +51,7 @@ Private library work added after the audit is tracked in [Private libraries and 
 - [ ] MGMT-02 · Cover permitted administration, invitation, theme, matching, portrait, artwork, conversion and EPUB inspection workflows.
 - [x] MGMT-04 · [Upload](../upload_tests.blood) and [transfer tests](../transfer_tests.blood) cover previews, cancellation and recovery of confirmed changes. After quitting, Desktop checks completed drafts and asks you to reselect files and a destination for partial transfers. The server exposes no verified byte offset. [Converted file exports](../download.blood) support cancellation and never replace the destination. [Original downloads](../original_tests.blood) check each file against the catalog checksum and require download permission.
 - [ ] OFFLINE-01 · [Waveform tests](../wave_tests.blood) cover disk reuse after restoring permitted metadata, corruption, replacement and sign-out. [EPUB checks](../offline_tests.blood) cover manual downloads, cold reading, account isolation, integrity, the seven-day limit and sign-out cleanup. Remaining work includes automatic downloads, audio, timing maps, partial transfer recovery and storage controls.
-- [ ] OFFLINE-02 · Compare device and server positions after reconnecting. Keep the chosen place for the correct account.
+- [ ] OFFLINE-02 · [Offline EPUB review](../offline_review_tests.blood) compares passages after reconnecting, preserves newer local reading through a lost reply and keeps concurrent server edits for a fresh decision. Extend the same checks to offline audio and Read Along.
 - [x] OFFLINE-03 · Bound the account artwork cache and invalidate changed or revoked items.
 
 ## Native desktop verification

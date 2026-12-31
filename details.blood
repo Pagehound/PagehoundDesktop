@@ -62,7 +62,7 @@ priv fn detail_navigation(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, wi
         if !s.online() && b.supports(.Read) {
             action(mut v, t, "Reading", .Show { panel: .Reading }, false, .None, width >= 440.0)
         }
-        if !s.net.opening() && !s.net.busy_book(b) {
+        if !s.net.opening() && !s.net.busy_book(b) && s.offline_row(b).is_none() {
             v.row("bookmarks", ui.Box { w: .Hug, min_w: 44.0, min_h: 44.0, align: .Center, justify: .Center,
                 gap: 8.0, style: detail_target(mut v, t) }) { mut v =>
                 activate(mut v, .Show { panel: .Marks }, "Bookmarks")
@@ -174,6 +174,19 @@ priv fn byline(mut v: ui.View<Msg>, b: Book, t: Palette, width: f32, wide: bool)
 
 priv fn detail_controls(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f32, compact: bool) {
     v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
+        if s.offline_row(b).is_some() {
+            comparison_controls(mut v, s, b, t, width)
+            if s.can_manage_book() && !s.net.busy_book(b) {
+                if s.net.decisions.comparison.is_some() || s.mini.is_some() || !s.kept.checked {
+                    detail_modes(mut v, [], s.mode, t, width, compact, true, s)
+                }
+                if s.mini.is_none() && b.on_hold() {
+                    let listening = for ed in b.editions { if !ed.held.is_empty() { break true } } else { false }
+                    action(mut v, t, if listening { "Review listening times" } else { "Manage editions" }, .MoreOptions)
+                }
+            }
+            return
+        }
         let ready = !s.online() || s.net.edits.free() || (s.net.edits.pending is .Some(op) && op.kind == "rating" &&
             !b.editions.is_empty() && b.editions[0].id == op.item && s.net.edits.problem.is_empty())
         if s.offer_visible(b) {
@@ -293,13 +306,7 @@ priv fn detail_modes(mut v: ui.View<Msg>, modes: Vec<Mode>, preferred: Mode, t: 
             }
         }
         if !s.local.removing {
-            v.row("more", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 56.0 }, align: .Center,
-                justify: .Center, style: detail_target(mut v, t) }) { mut v =>
-                let target = if s.book_page == .Options { BookPage.Summary } else { BookPage.Options }
-                activate(mut v, .BookView { target }, if s.book_page == .Options { "Close options" } else { "More options" })
-                v.text("dots", "•••", v.style(type_style(t.accent, 19.0, ui.FACE_SEMIBOLD)))
-                v.decorative()
-            }
+            more_button(mut v, s, t)
         }
     }
 }
@@ -323,4 +330,14 @@ priv fn detail_stars(mut v: ui.View<Msg>, b: Book, t: Palette, saved: bool, widt
     }
     if saved { v.describe_image("Your rating, ${b.rating} of 5 stars") }
     else if b.rating > 0 && width < 300.0 { action(mut v, t, "Clear", .Rate { stars: 0 }) }
+}
+
+fn more_button(mut v: ui.View<Msg>, s: State, t: Palette) {
+    v.row("more", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 56.0 }, align: .Center,
+        justify: .Center, style: detail_target(mut v, t) }) { mut v =>
+        let target = if s.book_page == .Options { BookPage.Summary } else { BookPage.Options }
+        activate(mut v, .BookView { target }, if s.book_page == .Options { "Close options" } else { "More options" })
+        v.text("dots", "•••", v.style(type_style(t.accent, 19.0, ui.FACE_SEMIBOLD)))
+        v.decorative()
+    }
 }

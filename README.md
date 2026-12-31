@@ -75,7 +75,9 @@ In **Text**, preview a passage as you change the typeface, size, spacing and pag
 
 ### Read and listen offline
 
-With a saved sign-in and download permission, choose **••• → Download → Keep offline** on an EPUB. If the server is unavailable at launch, choose **Open downloads**. Reconnect at least every seven days. Your offline place stays on this computer. To delete the copy, use **Remove offline copy** in the same book menu.
+With a saved sign-in and download permission, choose **••• → Download → Keep offline** on an EPUB. If the server is unavailable at launch, choose **Open downloads**. Reconnect at least every seven days. To delete the copy, use **Remove offline copy** in the same book menu.
+
+When you reconnect, open the book and choose **Review offline place**. Compare the two passages, then choose **Use offline place** to update the ebook on the server or **Keep server place** to update your download. If the audiobook match can’t be verified, you can bookmark the offline passage without changing your place. Close the book to decide later.
 
 Choose **On this device → Add books** and select EPUB, MP3, M4A or M4B files. Each audio file appears as a separate book. Desktop remembers file locations, your place, bookmarks, ratings and collections. Leave the files where they are. **••• → Remove from library** leaves the original file on your computer.
 

@@ -42,6 +42,7 @@ fn State.leave_account(mut s: State) {
 
 fn State.request_mode(mut s: State, mode: Mode) {
     let .Some(i) = s.current else { return }
+    if s.offline_row(s.books[i]).is_some() { s.net.jump = .None; return }
     if !s.online() || s.net.busy_book(s.books[i]) || s.net.edits.changing_follow(s.books[i]) || s.net.opening() || (mode == .Along && s.books[i].map_key().is_empty()) { return }
     if (mode == .Read && s.epub_track().is_none()) || (mode == .Listen && s.recording(s.books[i]) == 0) { return }
     // Preserve a live recording switch across EPUB preparation, retries and
@@ -132,6 +133,10 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if msg is .Poll { return true }
     if msg is .PollWork { if s.live_work() { s.poll_work() }; return true }
     if msg is .Quit { return false }
+    if msg is .ReviewDownload { choice, key } {
+        s.review_download(choice, key)
+        return true
+    }
     if msg is .StopRestore {
         if s.net.restoring && (s.net.job == .Discover || s.net.job == .Catalog) { s.restore_error("") }
         return true
@@ -709,7 +714,17 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
     let verifying = s.net.conversion.page == .Verify
+    let comparing = s.net.decisions.comparing || s.net.opening() || (s.net.decisions.comparison.is_some() && !s.net.edits.free()) ||
+        !s.net.decisions.checking.is_empty() && !s.net.decisions.failed
     s.pump(poll)
+    if comparing && s.net.edits.free() && !s.net.opening() && s.current is .Some(i) && s.panel == .Details && s.book_page == .Summary &&
+        s.offline_row(s.books[i]).is_some() && (s.net.decisions.checking.is_empty() || s.net.decisions.failed) {
+        if s.net.decisions.comparison.is_some() {
+            s.form_target(s.detail_controls_id(i).child("choices").child("Keep server place"), mut cmds)
+        } else if s.kept.accepted.is_none() {
+            s.form_target(s.detail_controls_id(i).child("modes").child("Review offline place"), mut cmds)
+        }
+    }
     if verifying && s.net.conversion.page == .Error {
         s.form_target(ui.key("window").child("page").child("conversion").child("top").child("Back"), mut cmds)
     }

@@ -76,6 +76,13 @@ fn Book.valid_progress(b: Book, j: u64, p: Pending, intent: PlaceIntent) -> bool
 // Older place operations keep their original UUID and wire format on upgrade.
 fn State.permits_progress(s: State, p: Pending) -> bool {
     let op = p.request
+    if p.from_download() {
+        let .Some(a) = s.net.account else { return false }
+        let .Some(intent) = p.intent else { return false }
+        let .Some(proof) = intent.offline else { return false }
+        return a.download && proof.source.audience.is_some() == s.net.advertised && edition_tag(proof.scope) && proof.scope == s.kept_scope() &&
+            valid_decision(s.books, p, intent)
+    }
     if op.kind != "progress" { return true }
     let .Some(a) = s.net.account else { return false }
     let .Some(intent) = p.intent else { return false }

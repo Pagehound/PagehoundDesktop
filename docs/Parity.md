@@ -19,9 +19,11 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 
 ## Offline reading
 
-**Keep offline** in an EPUB’s Download menu saves a verified copy when the signed-in account has download permission. If Desktop can open the matching saved login but cannot reach the server at launch, **Open downloads** opens a separate shelf. The quiet reader supports Contents, Find and Text. Positions stay on this computer. Signing out removes downloads. **Save as…** exports a separate file that you manage yourself.
+**Keep offline** in an EPUB’s Download menu saves a verified copy when the signed-in account has download permission. If Desktop can open the matching saved login but cannot reach the server at launch, **Open downloads** opens a separate shelf. The quiet reader supports Contents, Find and Text. When you reconnect, **Review offline place** checks both editions and compares the saved passages. **Use offline place** sends one ebook position. **Keep server place** updates only this computer. Matching places need no write. If the original audiobook match can’t be verified, **Bookmark offline passage** preserves the paragraph without moving either edition. Signing out removes downloads. **Save as…** exports a separate file that you manage yourself.
 
 The [download index](../offline_store.blood) allows up to 1,024 EPUBs, 128 MiB each and 4 GiB total, with 1 GiB left free. A verified catalog renews access for seven days. Expiry or a clock rollback over a minute locks the shelf until reconnect. The index checksum detects accidental damage. It does not protect against someone with access to the files. [The transfer test](../tools/test-export) checks verified reads, reopening, expiry during reading, corrupted files and cleanup on a disposable server.
+
+[Reconnection tests](../offline_review_tests.blood) use a disposable server with a matched ebook and audiobook. They cover a lost response, retrying the same operation after restart, further offline reading and another client changing the server place during review. The comparison currently covers text positions only. Audio downloads, Read Along timing data and offline edits remain open.
 
 ## Home and book details
 
@@ -176,7 +178,7 @@ With `progressActionsV1`, [completion changes](../manual_progress.blood) preserv
 
 ## Next steps
 
-1. Extend offline support to audio and Read Along, reconcile saved places and add automatic download and storage controls.
+1. Extend offline support to audio and Read Along, compare listening positions and add automatic download and storage controls.
 2. Complete permission-aware management and activity views across the [six platform targets](Build.md#platform-checks).
 
 ## Private libraries and uploads

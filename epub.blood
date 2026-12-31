@@ -188,6 +188,7 @@ fn State.finish_epub(mut s: State, i: u64, ok: bool) {
         return
     }
     s.net.read_error = ""
+    if s.net.decisions.comparison is .Some(p) && p.request.item == s.books[i].ebook { return }
     s.books[i].unmapped_paragraph = 0
     for ed in s.books[i].editions {
         if ed.kind != "epub" { continue }
