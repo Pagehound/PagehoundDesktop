@@ -204,3 +204,47 @@ test "Back preserves a loaded biography and its expanded state until the author 
     s.queue_covers()
     assert !s.net.author.expanded && s.net.author.text.is_empty() && s.net.author.pending
 }
+
+test "author biography keeps More/Less focused across the 520px breakpoint and on collapse" {
+    provide { std.sys.Host, std.os.Libc, Audio, Media, HTTPS, Desktop } {
+        let s = author_sample()
+        reply(mut s, 200, author_reply(std.text.repeat("A long northern coastal railway history. ", 60)))
+        offline_input(mut s)
+        s.window_width = 360.0
+        let scene = ui.Scene.new<Msg>(360.0, 360.0)
+        let shell = ui.FakeShell {}
+        let scroll = s.browser.scroller()
+        let author = scroll.child("author")
+        let compact = author.child("synopsis")
+        let wide = author.child("byline").child("credit").child("synopsis")
+        s.form.target = compact
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, scroll, compact)
+        // Expand, resize across 520px content width, then collapse Less while
+        // window_width is still stale so target resolution remaps compact -> wide.
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.author.expanded
+        scene.input_with(mut s, .Resize { width: 900.0, height: 360.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, scroll, wide)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert !s.net.author.expanded
+        expect_in_view(scene, scroll, wide)
+        s.window_width = 900.0
+        // Resize back to narrow, expand, scroll down to Less, then collapse More back into view.
+        scene.input_with(mut s, .Resize { width: 360.0, height: 360.0 }, draw_book_window, test_reader_event)
+        settle_form(mut s, mut scene, mut shell)
+        s.window_width = 360.0
+        expect_in_view(scene, scroll, compact)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.author.expanded
+        s.form.target = compact
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, scroll, compact)
+        assert scene.scroll_of(scroll) > 0.0
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert !s.net.author.expanded
+        expect_in_view(scene, scroll, compact)
+        scene.close()
+    }
+}

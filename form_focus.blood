@@ -200,6 +200,11 @@ priv fn context_row(scene: ui.Scene<Msg>, scroll: ui.Id, group: ui.Id, control: 
     control
 }
 
+fn State.author_synopsis(s: State, wide: bool) -> ui.Id {
+    let author = s.browser.scroller().child("author")
+    if wide { author.child("byline").child("credit").child("synopsis") } else { author.child("synopsis") }
+}
+
 // The shelf measures window_width after this frame's focus pass.
 priv fn State.removal_controls(s: State, i: u64) -> ui.Id {
     s.detail_controls_at(i, if s.form_size.w > 0.0 { s.form_size.w } else { s.window_width })
@@ -271,6 +276,13 @@ fn State.form_move(mut s: State, mut scene: ui.Scene<Msg>) -> ui.Id {
         let inline = shelf.child("crumb").child("Share series")
         if request.target == below && scene.rect_of(inline).is_some() { request.target = inline }
         else if request.target == inline && scene.rect_of(below).is_some() { request.target = below }
+    }
+    if s.current.is_none() && s.browser.section == .Authors && !s.browser.group.is_empty() &&
+        !request.target.is_none() {
+        let compact = s.author_synopsis(false)
+        let wide = s.author_synopsis(true)
+        if request.target == compact && scene.rect_of(wide).is_some() { request.target = wide }
+        else if request.target == wide && scene.rect_of(compact).is_some() { request.target = compact }
     }
     let root = s.form_root()
     if root.is_none() { return ui.Id.none() }

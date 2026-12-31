@@ -388,8 +388,15 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Audio } {
                 if !s.expanded {
                     s.form_target(ui.key("window").child("page").child("details-${s.books[i].id()}").child("body").child("description").child("synopsis"), mut cmds)
                 }
-            } else if s.current.is_none() && s.browser.section == .Authors && !s.net.author.short.is_empty() &&
-                s.net.author.owner.id == s.browser.group { s.net.author.expanded = !s.net.author.expanded }
+            } else if s.current.is_none() && s.settings == .Closed && !s.browser.filters && s.preview.is_none() &&
+                s.browser.section == .Authors && s.browser.offset == 0 &&
+                !s.net.author.short.is_empty() && s.net.author.owner.id == s.browser.group {
+                s.net.author.expanded = !s.net.author.expanded
+                if !s.net.author.expanded {
+                    let wide = s.window_width - 2.0 * page_margin(s.window_width) >= 520.0
+                    s.form_target(s.author_synopsis(wide), mut cmds)
+                }
+            }
         }
         .FilterBy { value } => s.filter = value
         .SeeAll { active } => {
