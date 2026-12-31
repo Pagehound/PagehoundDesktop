@@ -5,6 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 access_test="$PWD/tools/test-accessibility"
 window_test="$PWD/tools/test-window"
+wayland_test="$PWD/tools/test-wayland"
 media_test="$PWD/tools/test-media-keys"
 folder="$PWD/fixtures/audio"
 cd "$tmp"
@@ -23,6 +24,7 @@ unset WAYLAND_DISPLAY
 timeout 30 "$app/usr/bin/Pagehound" --check-audio "$folder"
 test ! -e "$app/fixtures"
 "$window_test" "$app/usr/bin/Pagehound"
+"$wayland_test" "$app/AppRun"
 "$access_test" "$app/usr/bin/Pagehound"
 "$media_test" "$app/usr/bin/Pagehound" --routes
 timeout 90 xvfb-run -a bash -ec '

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Resize and reopen the native app in a private headless Wayland session."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def wait_for(process, what, probe):
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        if process.poll() is not None:
+            raise RuntimeError(f"{what}: early exit {process.returncode}")
+        value = probe()
+        if value:
+            return value
+        time.sleep(.1)
+    raise TimeoutError(what)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def window(tree, pid):
+    if tree.get("pid") == pid and tree.get("shell") == "xdg_shell":
+        r = tree["rect"]
+        return r["width"], r["height"]
+    for child in tree["nodes"] + tree["floating_nodes"]:
+        size = window(child, pid)
+        if size:
+            return size
+
+
+def sway(env, *args):
+    raw = subprocess.check_output(["swaymsg", "-r", "-s", env["SWAYSOCK"], *args], env=env, timeout=5)
+    return json.loads(raw)
+
+
+def launch(env, expected, target=None):
+    def matches(size):
+        return window(sway(env, "-t", "get_tree"), app.pid) == size
+
+    app = subprocess.Popen([binary], env=env, cwd=binary.parent)
+    try:
+        wait_for(app, f"opening size {expected}", lambda: matches(expected))
+        time.sleep(1)
+        assert matches(expected)
+        if target:
+            result = sway(env, f"[pid={app.pid}] resize set width {target[0]} px height {target[1]} px")
+            assert result[0]["success"], result
+            wait_for(app, f"resize to {target}", lambda: matches(target))
+            time.sleep(.6)
+        # Sway sends xdg_toplevel.close to this window. Require a clean
+        # process exit and, after resizing, the exact settings on disk.
+        result = sway(env, f"[pid={app.pid}] kill")
+        assert result[0]["success"], result
+        if app.wait(timeout=10) != 0:
+            raise RuntimeError("Pagehound did not close normally")
+    finally:
+        stop(app)
+
+
+binary = Path(sys.argv[1] if len(sys.argv) > 1 else "./pagehound_desktop").resolve(strict=True)
+with tempfile.TemporaryDirectory(prefix="pagehound-wl-") as folder:
+    root = Path(folder)
+    profile = root / "Pagehound/Desktop"
+    profile.mkdir(parents=True)
+    env = dict(PATH=os.environ["PATH"], HOME=folder, XDG_RUNTIME_DIR=folder,
+               XDG_DATA_HOME=folder, XDG_CONFIG_HOME=folder, XDG_CACHE_HOME=folder,
+               WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="pixman",
+               SDL_AUDIODRIVER="dummy", PAGEHOUND_NO_MPRIS="1", LC_ALL="C.UTF-8",
+               DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/none",
+               DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={root}/none")
+    for key in ("LD_LIBRARY_PATH", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    config = root / "config"
+    config.write_text("xwayland disable\noutput * mode 1440x900 scale 1\n"
+                      "default_border none\ndefault_floating_border none\nfor_window [app_id=\".*\"] floating enable, border none\n")
+    # Sway checks host kernel modules even with a software headless backend.
+    compositor = subprocess.Popen(["sway", "--unsupported-gpu", "-c", config], env=env)
+    try:
+        def channel(pattern):
+            return next((x for x in root.glob(pattern) if x.is_socket()), None)
+        env["SWAYSOCK"] = str(wait_for(compositor, "IPC", lambda: channel("sway-ipc.*.sock")))
+        env["WAYLAND_DISPLAY"] = wait_for(compositor, "Wayland socket", lambda: channel("wayland-*")).name
+        launch(env, (1080, 660), (832, 512))
+        saved = profile / "window.json"
+        assert json.loads(saved.read_text()) == {"width": 832, "height": 512}
+        result = sway(env, "output * mode 2880x1800 scale 2")
+        assert result[0]["success"], result
+        wait_for(compositor, "double scale", lambda: sway(env, "-t", "get_outputs")[0]["scale"] == 2)
+        launch(env, (832, 512))
+        assert json.loads(saved.read_text()) == {"width": 832, "height": 512}
+        print("Wayland resize, clean close and 2× restoration passed")
+    finally:
+        stop(compositor)
