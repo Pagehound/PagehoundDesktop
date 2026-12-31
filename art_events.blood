@@ -1,0 +1,185 @@
+namespace pagehound_desktop
+
+fn cover_label(ed: Edition) -> str {
+    if ed.kind == "epub" { "Ebook cover" } else { "Audiobook cover" }
+}
+
+fn State.open_art(mut s: State, id: str, portrait: bool, trigger: ui.Id) {
+    if !s.can_change_art() || s.net.art.page != .Closed || !safe_item(id) { return }
+    let .Some(a) = s.net.account else { return }
+    let q = ArtEditor { page: .Load, trigger, id: id.clone() }
+    if portrait {
+        q.person = s.net.author.owner.clone()
+        q.title = q.person.name.clone()
+        q.library = a.library_name(q.person.library)
+        q.label = "Author portrait"
+    } else {
+        let .Some(i) = s.current else { return }
+        if i >= s.books.len() { return }
+        let .Some(j) = s.books[i].edition_index(id) else { return }
+        let ed = s.books[i].editions[j]
+        q.edition = .Some(ed.stamp(s.net.advertised))
+        q.title = ed.title.clone()
+        q.library = a.library_name(ed.library_id())
+        q.audio = ed.kind != "epub"
+        q.label = cover_label(ed)
+    }
+    if q.bound(s) { s.net.art = move q }
+}
+
+fn ArtEditor.select_file(mut q: ArtEditor, path: str) needs { HTTPS, std.sys.Fs } {
+    if q.page != .Options { return }
+    q.message = "Choose a JPEG, PNG or WebP image up to 8 MB."
+    let name = std.text.lower(path)
+    if !(name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".png") || name.ends_with(".webp")) { return }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return }
+    if st.kind != .File { q.message = "Choose the original image file."; return }
+    if st.len == 0 || st.len > 8388608 { return }
+    let handle = HTTPS.open_file(std.bytes.of_str(path))
+    if handle == 0 { return }
+    defer HTTPS.close_file(handle)
+    let size = HTTPS.file_size(handle)
+    if size != st.len { return }
+    let bytes = Vec.filled<u8>(size, 0)
+    if HTTPS.read_piece(handle, 0, mut bytes) == 0 || HTTPS.image_supported(bytes) == 0 { return }
+    q.data = move bytes
+    q.page = .Upload
+    q.message = ""
+}
+
+fn State.pick_art(mut s: State) needs { HTTPS, std.sys.Fs } {
+    if s.net.art.page != .Options || !s.net.art.bound(s) { return }
+    let data = Vec.filled<u8>(131073, 0)
+    let n = HTTPS.pick_image(mut data)
+    if n == 0 { return }
+    if n > 1 && n.to_u64() <= data.len() && data[n.to_u64()-1] == 0 &&
+        (try data[0..n.to_u64()-1].to_str()) is .Ok(path) {
+        s.net.art.select_file(path)
+    } else { s.net.art.message = "Couldn’t choose an image." }
+}
+
+fn State.art_event(mut s: State, event: ArtEvent, mut cmds: ui.Cmds<Msg>) {
+    let root = ui.key("window").child("page").child("art")
+    let back = root.child("Back")
+    let q = s.net.art
+    if q.page == .Closed {
+        if event is .Open { id, portrait, trigger } {
+            s.open_art(id, portrait, trigger)
+            if s.net.art.page == .Load { s.form_target(back, mut cmds) }
+        }
+        return
+    }
+    if q.page == .Saving { return }
+    if event is .Back {
+        if q.page == .Review || q.page == .Restore {
+            let button = if q.page == .Review { "Upload image…" } else { "Restore original" }
+            s.net.clear_art_preview()
+            s.net.art.page = .Options
+            s.form_target(root.child("content").child("details").child("actions").child(button), mut cmds)
+            return
+        }
+        let trigger = q.trigger
+        if s.net.job == .Art {
+            s.net.request = 0
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.job == .Renew && s.net.retry == .Art {
+            s.net.retry = .NoResume
+        }
+        s.net.close_art()
+        s.form_target(trigger, mut cmds)
+        return
+    }
+    if !q.bound(s) { return }
+    if event is .Retry && q.page == .Error {
+        s.net.reset_art_form()
+        s.net.art.page = .Load
+        s.net.art.message = ""
+        s.form_target(back, mut cmds)
+    } else if event is .Restore && q.page == .Options && !q.restore.is_empty() {
+        s.net.art.message = ""
+        s.net.art.page = .Restore
+        s.form_target(back, mut cmds)
+    } else if event is .Save && ((q.page == .Review && !q.picture.id.is_none() && safe_item(q.nonce)) ||
+        (q.page == .Restore && !q.restore.is_empty())) {
+        s.net.art.page = .Saving
+    }
+}
+
+fn State.refresh_art_target(mut s: State, message: str, suspend: bool = false) {
+    let item = if s.net.art.edition.is_some() { s.net.art.id.clone() } else { "" }
+    let keys: Vec<str> = []
+    if !item.is_empty() && s.current is .Some(index) && index < s.books.len() {
+        keys.push(s.art_identity(.Jacket { index }))
+        keys.push(s.art_identity(.Companion { index, item: s.books[index].companion_item() }))
+    } else if item.is_empty() {
+        keys.push(s.art_identity(.Portrait { id: s.net.art.id.clone() }))
+    }
+    // The URL and edition generation can stay the same after artwork changes.
+    // Drop both jacket entries before the new catalog can consult disk.
+    for key in keys { if !key.is_empty() { s.net.remove_art.push(key.clone()) } }
+    s.await_catalog(suspend)
+    s.net.feedback = message.clone()
+    s.net.reopen_edition = !item.is_empty()
+    s.net.reopen = move item
+    s.net.reload = true
+}
+
+fn State.art_result(mut s: State, code: i32, move data: Vec<u8>) {
+    let page = s.net.art.page
+    if !s.net.art.waiting() { return }
+    // Metadata access can be limited to a private library. Refresh grants
+    // without treating a denied edit as loss of the entire account.
+    if page == .Current && code == 404 && s.net.art.restore.is_empty() && s.net.art.bound(s) {
+        // An edition can be readable without any original image.
+        s.net.art.page = .Options
+        return
+    }
+    if code == 404 || ((page == .Verify || page == .Current) && code == 403) || !s.net.art.bound(s) {
+        s.refresh_art_target("Artwork or access changed. Review the latest details.", true)
+        return
+    }
+    if code == 403 {
+        s.refresh_art_target("You don’t have permission to change this image.")
+        return
+    }
+    if code == 409 {
+        s.refresh_art_target("Artwork or access changed. Review the latest details.")
+        return
+    }
+    if page == .Saving {
+        let saved = code == 200 && (try std.json.decode<ArtReply>(data.to_str() ?? "")) is .Ok(reply) &&
+            reply.changed && reply.sections.is_empty()
+        let result = if saved { "" }
+            else if code == 410 { "The preview expired. Choose the image again." }
+            else { "The server didn’t confirm the change. Check the current image before trying again." }
+        s.refresh_art_target(result)
+        return
+    }
+    if page == .Upload { s.net.art.data = [] }
+    if code == 200 {
+        if page == .Verify {
+            match s.net.art.access(s, data.to_str() ?? "") {
+                .Same => { s.net.art.page = .Current }
+                .Changed => { s.refresh_art_target("The details changed. Review the latest image.") }
+                .Missing => { s.refresh_art_target("Artwork or access changed. Review the latest details.", true) }
+            }
+            return
+        }
+        if page == .Image || page == .Current {
+            if data.len() >= 3 && data[0] == 255 && data[1] == 216 && data[2] == 255 {
+                s.net.art.page = .Decode
+                s.net.art.data = move data
+                return
+            }
+        } else if s.net.art.read(data.to_str() ?? "") { return }
+    }
+    s.net.clear_art_preview()
+    let invalid = page == .Upload && (code == 413 || code == 422 || code == 400)
+    s.net.art.page = if invalid { .Options } else { .Error }
+    s.net.art.message = if invalid { "Choose a JPEG, PNG or WebP image up to 8 MB." }
+        else if code == 410 { "This preview expired. Choose the image again." }
+        else if page == .Load || page == .Verify { "Couldn’t load the image options." }
+        else if code < 0 { "Couldn’t reach the server. Check your connection and try again." }
+        else { "Couldn’t load a preview. Check the image and try again." }
+}

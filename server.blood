@@ -14,6 +14,9 @@ extern service HTTPS {
     fn export_copy(url: [u8], token: [u8], job: [u8], path: [u8], archive: i32) -> u64 = "ph_export"
     fn export_progress(handle: u64) -> i32 = "ph_export_progress"
     fn publish(handle: u64) -> i32 = "ph_publish"
+    fn pick_image(mut out: [u8]) -> i32 = "ph_pick_image"
+    fn image_supported(data: [u8]) -> i32 = "ph_image_supported"
+    fn art_preview(url: [u8], token: [u8], revision: [u8], boundary: [u8], image: [u8]) -> u64 = "ph_art_preview"
     fn pick_folder(mut out: [u8]) -> i32 = "ph_pick_folder"
     fn folder_files(path: [u8], mut out: [u8]) -> i32 = "ph_folder_files"
     fn pick(mut out: [u8]) -> i32 = "ph_pick"
@@ -55,6 +58,7 @@ fn State.request_for(s: State) -> Option<Request> {
             c.transfer.request(bearer, c.advertised)
         }
         .SaveAnalysis | .CheckAnalysis | .Jobs | .WaveProbe | .RetryWave => s.work_request(bearer)
+        .Art => c.art.request(s, bearer)
         .Conversion => c.conversion.request(s, bearer)
         .SaveEdition => s.curation_request(bearer)
         .SaveCollection => c.collections.request(bearer)
@@ -183,6 +187,8 @@ fn State.schedule(mut s: State, artwork: bool = true) {
         s.net.job = if s.net.collections.refresh { .RefreshLists } else { .SaveCollection }
     } else if s.net.work.next() == .SaveAnalysis {
         s.net.job = .SaveAnalysis
+    } else if s.net.art.waiting() {
+        s.net.job = .Art
     } else if s.net.conversion.waiting() {
         s.net.job = .Conversion
     } else if s.net.transfer.running() {
@@ -514,6 +520,11 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
     if job == .Idle { return }
     if code == 401 && s.net.can_renew() {
         // A manage write has no idempotency key. Renew only to read a new form.
+        if job == .Art && s.net.art.page != .Load {
+            s.net.reset_art_form()
+            s.net.art.page = .Load
+            s.net.art.message = "Your session changed. Review the image options again."
+        }
         if job == .Conversion && s.net.conversion.page == .Saving {
             s.net.conversion.reload("Your session changed. Review the latest options.")
         }
@@ -559,6 +570,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
             if job == .SaveMarker { s.reading_reply(job, -1, ""); return }
             if job == .Activity { s.net.usage.result(-1, ""); return }
             if work_job(job) { s.work_result(job, -1, ""); return }
+            if job == .Art { s.art_result(-1, []); return }
             if job == .Conversion { s.conversion_result(-1, ""); return }
             if job == .SaveEdition { s.curation_result(-1, ""); return }
             if job == .SaveCollection || job == .RefreshLists { s.collection_result(job, -1, ""); return }
@@ -628,6 +640,7 @@ fn State.receive(mut s: State, code: i32, move bytes: Vec<u8>, now_ms: u64 = 0, 
         s.disconnect("The server’s library settings have changed. Sign in again to continue.")
         return
     }
+    if job == .Art { s.art_result(code, move bytes); return }
     if job == .Conversion { s.conversion_result(code, bytes.to_str() ?? ""); return }
     if code == 200 && (job == .CheckFollow || job == .CheckDecisions || job == .RefreshEdit || checks_position(job)) &&
         !s.same_audience(bytes.to_str() ?? "") {
@@ -838,6 +851,7 @@ fn State.pump(mut s: State, poll: bool) needs { HTTPS, std.sys.Clock, std.sys.Fs
         else if s.net.job == .Ebook && s.net.ranged is .Some(r) {
             HTTPS.range(std.bytes.of_str(url), std.bytes.of_str(req.token), std.bytes.of_str(r.tag), r.next, r.total)
         }
+        else if s.net.job == .Art && s.net.art.page == .Upload { s.net.art.send(url, req.token) }
         else { HTTPS.request(req.method, std.bytes.of_str(url), std.bytes.of_str(req.token),
             std.bytes.of_str(req.body), req.limit, req.timeout_ms,
             if s.net.job == .Personal && s.net.personal.task == .Load && s.net.managed_settings() { 1 } else { 0 }) }

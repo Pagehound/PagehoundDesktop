@@ -366,6 +366,9 @@ priv fn draw_results(mut v: ui.View<Msg>, s: State, books: Vec<Book>, t: Palette
                 if profile.owner.id == s.browser.group {
                     let person = Group { id: profile.owner.id.clone(), name: profile.owner.name.clone(), portrait: profile.photo.clone() }
                     author_heading(mut v, s.net, t, person, width, s.browser.offset == 0)
+                    if s.browser.offset == 0 && s.can_change_art() && !profile.owner.id.is_empty() {
+                        edit_art_button(mut v, t, profile.owner.id, "Change portrait", true)
+                    }
                 } else {
                     for g in groups {
                         if g.id == s.browser.group { author_heading(mut v, s.net, t, g, width, s.browser.offset == 0) }
@@ -463,10 +466,13 @@ priv fn author_heading(mut v: ui.View<Msg>, c: Connection, t: Palette, g: Group,
 }
 
 priv fn portrait(mut v: ui.View<Msg>, c: Connection, t: Palette, g: Group, side: f32) {
-    let photo = c.face(g.portrait)
+    portrait_image(mut v, t, g.name, c.face(g.portrait), side)
+}
+
+fn portrait_image(mut v: ui.View<Msg>, t: Palette, name: str, photo: ui.ImageId, side: f32) {
     v.col("portrait", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center,
         style: v.style(ui.Style { radius: side / 2.0, clip_children: true, bg: .Some(t.tint(0.08)) }) }) { mut v =>
-        if photo.is_none() { v.text("initial", initial(g.name), v.style(type_style(t.accent, side * 0.48, ui.FACE_USER))) }
+        if photo.is_none() { v.text("initial", initial(name), v.style(type_style(t.accent, side * 0.48, ui.FACE_USER))) }
         else { v.image("photo", ui.Size.new(side, side), photo) }
         v.decorative()
     }

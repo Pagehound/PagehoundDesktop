@@ -7,7 +7,7 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Area | Available in Desktop | Still needed |
 | --- | --- | --- |
 | Home and library | Continue the latest unfinished edition, browse other active and recently added books, search across editions, switch between covers and rows, filter by format and progress, sort by title, author, last opened, date added or rating | Large-library scrolling |
-| Authors, series and genres | Show server portraits, biographies and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes | Find and change portraits with permission |
+| Authors, series and genres | Show server portraits, biographies and cached covers, browse both editions’ metadata, distinguish contributor and series IDs, open linked credits and related books, order numbered books including fractional volumes and change portraits with permission | Catalog portrait search |
 | Collections and ratings | Create, rename and delete personal collections, add or remove a book, browse shared collections in order, rate a finished book, dismiss the prompt, set and clear stars | Bulk membership changes |
 | Reading | Open supported EPUBs, browse contents, search paragraphs, adjust type, size, spacing and page width, show or hide the marker | Images and richer layout |
 | Listening | Play, pause, skip 15 seconds, drag the waveform, jump to a chapter, change speed and bookmark without pausing, browse with a compact player | System controls |
@@ -15,7 +15,13 @@ Desktop follows the [web client](https://github.com/Pagehound/PagehoundServer/bl
 | Bookmarks | Save, rename, revisit and delete a passage or time | Offline note editing |
 | Appearance | Preview and apply separate light and dark themes, follow the system, switch at sunrise and sunset or use high contrast | Verify keyboard and screen reader behavior on macOS and Windows |
 | Account | Store and restore a session through the OS credential store, read the offline privacy policy and clear the session on sign-out | Wider verification across operating systems |
-| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads and audio conversion | Artwork edits and administration |
+| Management and activity | Uploads, sharing, Activity, Read Along analysis, joining and separating editions, quick metadata edits, original downloads, audio conversion and cover editing | Artwork search and administration |
+
+## Covers and portraits
+
+With metadata permission, open **Manage editions** for an ebook or audiobook cover, or **Change portrait** on an author. Select a JPEG, PNG or WebP up to 8 MiB. Desktop checks the library again, then shows the full preview and who will see it. Author pages crop portraits to a circle after saving. **Restore original** appears when the server offers it. Both operations refresh the library and invalidate the old artwork.
+
+The [disposable server test](../art_tests.blood) changes both kinds of image, restores the originals and rejects a second client’s stale preview. The [HTTPS test](../tools/test-network) checks the whole file, generic filename, multipart boundary, revision header and size and format errors.
 
 ## Offline reading and listening
 

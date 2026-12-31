@@ -38,6 +38,8 @@ priv fn symbol(msg: Msg, label: str = "") -> Option<Glyph> {
         .Select { mode } => .Some(mode_glyph(mode))
         .StartAt { source } => .Some(mode_glyph(source))
         .Curate { event: .Edit { .. } } => .Some(if label == "Edit ebook" { .Book } else { .Headphones })
+        .Art { event: .Open { portrait, .. } } => .Some(if portrait { .Author } else if label == "Ebook cover" { .Book } else { .Headphones })
+        .Art { event: .Pick } => .Some(.Upload)
         .Curate { event: .Join { .. } } => .Some(.Narration)
         .ManageEdition { value: .Audio } => .Some(.Headphones)
         .ManageEdition { value: .Ebooks } => .Some(.Book)
@@ -298,6 +300,15 @@ priv fn draw_page(s: State, mut v: ui.View<Msg>, t: Palette) {
             form_tabs(mut v)
             originals_page(mut v, s, t, std.num.min<f32>(width, 696.0))
             if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+        }
+        return
+    }
+    if s.net.art.page != .Closed {
+        v.key(.Escape, ui.Mods {}, .Art { event: .Back })
+        v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0),
+            style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+            form_tabs(mut v)
+            art_editor(mut v, s, t, std.num.min<f32>(width, 690.0))
         }
         return
     }

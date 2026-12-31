@@ -24,6 +24,14 @@ fn edition_actions(mut v: ui.View<Msg>, s: State, b: Book, t: Palette, width: f3
         action(mut v, t, "Join editions", .Curate { event: .Join { item: b.editions[0].id.clone() } })
     }
     v.end(move row)
+    if s.can_change_art() {
+        let covers = if width >= 360.0 { v.open_row("covers", ui.Box { gap: 6.0 }) }
+            else { v.open_col("covers", ui.Box { gap: 4.0 }) }
+        for ed in b.editions {
+            if s.curator_sees(ed) { edit_art_button(mut v, t, ed.id, cover_label(ed), false) }
+        }
+        v.end(move covers)
+    }
 }
 
 fn pending_edition(mut v: ui.View<Msg>, s: State, t: Palette) {

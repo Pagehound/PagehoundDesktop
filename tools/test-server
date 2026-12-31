@@ -152,6 +152,10 @@ for kind in ("mp3", "opus"):
         assert len(archive.namelist()) == 2 and all(x.endswith("." + kind) for x in archive.namelist()), archive.namelist()
 assert not list(root.glob("*/.pagehound-*.part"))
 VERIFY
+# Change artwork before the metadata test renames the author.
+mkdir "$dir/art" "$dir/art-other"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound image editor' --timeout 90
 # Run last. These clients intentionally split, rejoin and rename the seeded work.
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound edition management' --timeout 90

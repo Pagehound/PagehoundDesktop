@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum PickKind { BOOKS, FOLDER, IMAGE_FILE };
+
 #ifndef _WIN32
 static int add_path(char *out, size_t cap, size_t *used, const char *path) {
     if (!path || !*path) return 0;
@@ -51,18 +53,18 @@ done:
     return result;
 }
 
-int32_t ph_pick(char *out, size_t cap) {
+static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
     const DWORD len = 1024 * 512;
     WCHAR *names = calloc(len, sizeof(WCHAR));
     if (!names) return -1;
     OPENFILENAMEW picker = {0};
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = GetActiveWindow();
-    picker.lpstrFilter = L"Books and recordings\0*.epub;*.mp3;*.m4b;*.m4a\0";
+    picker.lpstrFilter = kind == IMAGE_FILE ? L"Images\0*.jpg;*.jpeg;*.png;*.webp\0" : L"Books and recordings\0*.epub;*.mp3;*.m4b;*.m4a\0";
     picker.lpstrFile = names;
     picker.nMaxFile = len - 1;
-    picker.lpstrTitle = L"Choose a book or recording";
-    picker.Flags = OFN_HIDEREADONLY | OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+    picker.lpstrTitle = kind == IMAGE_FILE ? L"Choose an image" : L"Choose a book or recording";
+    picker.Flags = OFN_HIDEREADONLY | OFN_EXPLORER | (kind == BOOKS ? OFN_ALLOWMULTISELECT : OFN_DONTADDTORECENT) | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
     int result = -1;
     if (!GetOpenFileNameW(&picker)) {
         result = CommDlgExtendedError() ? -1 : 0;
@@ -98,20 +100,22 @@ finish:
 #include <objc/message.h>
 #include <objc/runtime.h>
 #define SEND(type, obj, sel) ((type (*)(id,SEL))objc_msgSend)((id)(obj),sel_registerName(sel))
-static int32_t choose_open(char *out, size_t cap, int folder) {
+static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
+    int folder = kind == FOLDER;
     id pool = SEND(id, objc_getClass("NSAutoreleasePool"), "new");
     id panel = SEND(id, objc_getClass("NSOpenPanel"), "openPanel");
     int result = -1;
     if (panel) {
-        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setAllowsMultipleSelection:"),!folder);
+        ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setAllowsMultipleSelection:"),kind == BOOKS);
         ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setCanChooseDirectories:"),folder);
         ((void (*)(id,SEL,BOOL))objc_msgSend)(panel,sel_registerName("setCanChooseFiles:"),!folder);
         if (!folder) {
             id types = SEND(id, objc_getClass("NSMutableArray"), "array");
             const char *extensions[] = {"epub", "mp3", "m4a", "m4b"};
+            const char *images[] = {"jpg", "jpeg", "png", "webp"};
             for (size_t i = 0; i < sizeof extensions / sizeof extensions[0]; ++i) {
                 id ext = ((id (*)(id,SEL,const char *))objc_msgSend)(
-                    (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),extensions[i]);
+                    (id)objc_getClass("NSString"),sel_registerName("stringWithUTF8String:"),kind == IMAGE_FILE ? images[i] : extensions[i]);
                 ((void (*)(id,SEL,id))objc_msgSend)(types,sel_registerName("addObject:"),ext);
             }
             ((void (*)(id,SEL,id))objc_msgSend)(panel,sel_registerName("setAllowedFileTypes:"),types);
@@ -139,7 +143,8 @@ static int32_t choose_open(char *out, size_t cap, int folder) {
 #include <dlfcn.h>
 typedef struct Link { char *name; struct Link *next; } Link;
 #define GTK(ret, name, args) ret (*name) args = dlsym(gtk, #name); if (!name) return -1
-static int32_t choose_open(char *out, size_t cap, int folder) {
+static int32_t choose_open(char *out, size_t cap, enum PickKind kind) {
+    int folder = kind == FOLDER;
     // Keep GTK loaded after initialization. It registers process-wide types.
     static void *gtk;
     if (!gtk) gtk = dlopen("libgtk-3.so.0", RTLD_LAZY | RTLD_LOCAL);
@@ -161,19 +166,23 @@ static int32_t choose_open(char *out, size_t cap, int folder) {
     GTK(void, g_slist_free_full, (Link *, void (*)(void *)));
     GTK(void, g_free, (void *));
     if (!gtk_init_check(NULL, NULL)) return -1;
-    void *picker = gtk_file_chooser_native_new(folder ? "Choose a folder" : "Choose a book or recording",
+    void *picker = gtk_file_chooser_native_new(folder ? "Choose a folder" : kind == IMAGE_FILE ? "Choose an image" : "Choose a book or recording",
         NULL, folder ? 2 : 0, "Choose", "Cancel");
     if (!picker) return -1;
-    gtk_file_chooser_set_select_multiple(picker, !folder);
+    gtk_file_chooser_set_select_multiple(picker, kind == BOOKS);
     if (!folder) {
         void *filter = gtk_file_filter_new();
-        gtk_file_filter_set_name(filter, "Books and recordings");
+        gtk_file_filter_set_name(filter, kind == IMAGE_FILE ? "Images" : "Books and recordings");
         // GPatternSpec has no bracket classes. Include each case permutation.
         const char *types[] = {"*.epub", "*.mp3", "*.m4a", "*.m4b"};
+        const char *images[] = {"*.jpg", "*.jpeg", "*.png", "*.webp"};
         for (size_t i = 0; i < sizeof types / sizeof types[0]; ++i) {
-            for (unsigned mask = 0; mask < (i == 0 ? 16u : 4u); ++mask) {
+            const char *type = kind == IMAGE_FILE ? images[i] : types[i];
+            unsigned count = 1;
+            for (const char *s = type; *s; ++s) if (*s >= 'a' && *s <= 'z') count *= 2;
+            for (unsigned mask = 0; mask < count; ++mask) {
                 char pattern[7];
-                strcpy(pattern, types[i]);
+                strcpy(pattern, type);
                 unsigned bit = 1;
                 for (char *p = pattern + 2; *p; ++p) {
                     if (*p >= 'a' && *p <= 'z') {
@@ -206,9 +215,10 @@ static int32_t choose_open(char *out, size_t cap, int folder) {
 }
 #endif
 
+int32_t ph_pick(char *out, size_t cap) { return choose_open(out, cap, BOOKS); }
+int32_t ph_pick_image(char *out, size_t cap) { return choose_open(out, cap, IMAGE_FILE); }
 #ifndef _WIN32
-int32_t ph_pick(char *out, size_t cap) { return choose_open(out, cap, 0); }
-int32_t ph_pick_folder(char *out, size_t cap) { return choose_open(out, cap, 1); }
+int32_t ph_pick_folder(char *out, size_t cap) { return choose_open(out, cap, FOLDER); }
 #endif
 
 // The suggested name is one short, sanitized component. The export worker

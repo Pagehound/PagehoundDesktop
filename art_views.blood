@@ -1,0 +1,68 @@
+namespace pagehound_desktop
+
+fn edit_art_button(mut v: ui.View<Msg>, t: Palette, id: str, label: str, portrait: bool) {
+    let trigger = v.scope_id().child(label)
+    action(mut v, t, label, .Art { event: .Open { id: id.clone(), portrait, trigger } })
+}
+
+fn art_editor(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let q = s.net.art
+    let page = q.page
+    v.scroll("art", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 18.0, pad: ui.Insets.xy(0.0, 26.0) }) { mut v =>
+        if page == .Saving { account_text(mut v, t, "saving", "Saving…"); v.describe_live_polite(); return }
+        action(mut v, t, "Back", .Art { event: .Back })
+        let wide = width >= 598.0
+        let show = page == .Options || page == .Review || page == .Restore
+        let content = if wide { v.open_row("content", ui.Box { gap: 32.0, align: .Center }) }
+            else { v.open_col("content", ui.Box { gap: 18.0 }) }
+        if show {
+            let size: f32 = if wide { 196.0 } else { std.num.clamp<f32>((v.height() - 340.0) / 1.5, 80.0, 132.0) }
+            let picture = if page == .Review { q.picture } else { q.original }
+            v.col("picture", ui.Box { align: .Center, w: if wide { .Fixed { pt: size } } else { .Fill } }) { mut v =>
+                if !picture.id.is_none() {
+                    let image = jacket_size(picture.ratio, size, size * 1.5)
+                    v.image("preview", ui.Size.new(image.image_w, image.image_h), picture.id)
+                    let which = if page == .Review { "Proposed" } else { "Current" }
+                    v.describe_image(if q.edition.is_none() { "$which portrait of ${q.title}" } else { "$which cover for ${q.title}" })
+                } else if q.edition.is_none() {
+                    portrait_image(mut v, t, q.title, picture.id, std.num.min<f32>(size, 160.0))
+                } else {
+                    let b = Book { title: q.title.clone(), author: "", cover: picture.id, cover_ratio: picture.ratio,
+                        ebook: if !q.audio { q.id.clone() } else { "" }, audio: "" }
+                    detail_cover(mut v, b, t, size)
+                }
+            }
+        }
+        let room = if wide && show { width - 228.0 } else { width }
+        v.col("details", ui.Box { gap: 20.0 }) { mut v =>
+            v.col("subject", ui.Box { gap: 6.0 }) { mut v =>
+                v.text_box("title", q.title, .Fill, .Hug, v.style(type_style(t.ink, if wide { 34.0 } else { 28.0 }, ui.FACE_USER)))
+                v.describe_heading()
+                let label = if q.library.is_empty() { q.label.clone() } else { "${q.label}  ·  ${q.library}" }
+                v.text_box("kind", label, .Fill, .Hug, v.style(type_style(t.tint(0.76), 16.0)))
+            }
+            let checking = page == .Load || page == .Verify || page == .Current
+            if checking || page == .Upload || page == .Image || page == .Decode {
+                account_text(mut v, t, "loading", if checking { "Checking options…" } else { "Preparing preview…" })
+                v.describe_live_polite()
+                return
+            }
+            if !q.message.is_empty() { account_text(mut v, t, "notice", q.message); v.describe_live_polite() }
+            if page == .Error {
+                action(mut v, t, "Check again", .Art { event: .Retry }, true)
+                return
+            }
+            if page == .Review || page == .Restore {
+                account_text(mut v, t, "question", if page == .Restore { q.restore.clone() } else { q.confirmation.clone() })
+                action(mut v, t, if page == .Restore { "Restore original" } else { "Save" }, .Art { event: .Save }, true)
+                return
+            }
+            let buttons = if room >= 380.0 { v.open_row("actions", ui.Box { gap: 12.0 }) }
+                else { v.open_col("actions", ui.Box { gap: 6.0 }) }
+            action(mut v, t, "Upload image…", .Art { event: .Pick }, true)
+            if !q.restore.is_empty() { action(mut v, t, "Restore original", .Art { event: .Restore }) }
+            v.end(move buttons)
+        }
+        v.end(move content)
+    }
+}

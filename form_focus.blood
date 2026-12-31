@@ -16,7 +16,7 @@ fn State.form_root(s: State) -> ui.Id {
     if s.preview.is_some() { return picker_sheet() }
     if s.net.transfer.stage == .Recover { return ui.key("window").child("page").child("transfer") }
     if s.net.transfer.stage != .Closed || !(s.edit is .None) { return ui.Id.none() }
-    if s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
+    if s.net.art.page != .Closed || s.net.conversion.page != .Closed || s.settings == .Storage || s.settings == .Jobs || s.panel == .Actions || s.net.curation.page != .Closed { return ui.key("window").child("page") }
     if s.panel == .Details && s.book_page == .Options { return options_menu() }
     if (s.settings == .Closed && (s.panel == .Reading || s.panel == .Details || s.current.is_none())) ||
         (s.current.is_none() && (s.settings == .Appearance || s.settings == .Defaults || s.settings == .Profile)) {

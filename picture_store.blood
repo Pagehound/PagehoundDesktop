@@ -26,7 +26,7 @@ fn State.art_key(s: State, picture: Picture) -> str {
 }
 
 // Reconciliation must retain both editions across visits to other books.
-priv fn State.art_identity(s: State, picture: Picture) -> str {
+fn State.art_identity(s: State, picture: Picture) -> str {
     if !s.online() || !s.net.catalog_ready { return "" }
     let .Some(a) = s.net.account else { return "" }
     let .Some(server) = s.net.server else { return "" }
@@ -169,6 +169,22 @@ fn State.cached_picture(mut s: State, target: Picture, mut window: ui.Window) ->
 fn State.images(mut s: State, mut window: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     for id in s.net.release { s.fans.release(id, mut window) }
     s.net.release.clear()
+    if s.net.art.page == .Decode {
+        let bytes = std.mem.take(mut s.net.art.data)
+        let texture = ReviewArt {}
+        texture.load(bytes, mut window)
+        if texture.id.is_none() {
+            s.net.clear_art_preview()
+            s.net.art.message = "Couldn’t display the preview."
+            s.net.art.page = .Error
+        } else if s.net.art.nonce.is_empty() {
+            s.net.art.original = texture
+            s.net.art.page = .Options
+        } else {
+            s.net.art.picture = texture
+            s.net.art.page = .Review
+        }
+    }
     if !s.net.image.is_empty() {
         let bytes = std.mem.take(mut s.net.image)
         let target = std.mem.replace(mut s.net.image_target, .None)

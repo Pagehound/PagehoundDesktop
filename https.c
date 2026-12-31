@@ -30,6 +30,7 @@ typedef struct {
     size_t body_size;
     uint64_t file, offset;
     char range[80], expected[96], tag[68];
+    char multipart[112], revision[544];
     int span_ok, tag_ok, verify_audio;
     uint64_t start, timeout_ms, server_ms;
 } Transfer;
@@ -164,10 +165,17 @@ static int fetch(Transfer *r) {
         if (!MultiByteToWideChar(CP_UTF8, 0, h, -1, headers, 4608) ||
             !WinHttpAddRequestHeaders(req, headers, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)) goto end;
     }
+    if (*r->multipart) {
+        const char *fields[] = { r->multipart, r->revision };
+        for (size_t i = 0; i < 2; ++i) {
+            if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, fields[i], -1, headers, 4608) ||
+                !WinHttpAddRequestHeaders(req, headers, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)) goto end;
+        }
+    }
     n = (DWORD)r->body_size;
     const WCHAR *type = r->file ? L"Content-Type: application/octet-stream" : L"Content-Type: application/json";
     if (expired(r)) { if (*r->range) status = TRANSFER_RETRY; goto end; }
-    if (!WinHttpSendRequest(req, n ? type : NULL, n ? (DWORD)-1 : 0,
+    if (!WinHttpSendRequest(req, n && !*r->multipart ? type : NULL, n && !*r->multipart ? (DWORD)-1 : 0,
         n ? r->body : NULL, n, n, 0) || !WinHttpReceiveResponse(req, NULL) ||
         !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              NULL, &code, &size, NULL)) {
@@ -323,9 +331,14 @@ static int fetch(Transfer *r) {
     CURL *c = curl_easy_init();
     if (!c) return -1;
     long status = -1;
-    struct curl_slist *headers = curl_slist_append(NULL, r->file ? "Content-Type: application/octet-stream" : *r->body ? "Content-Type: application/json" : "Content-Type:");
+    struct curl_slist *headers = curl_slist_append(NULL, *r->multipart ? r->multipart : r->file ? "Content-Type: application/octet-stream" : *r->body ? "Content-Type: application/json" : "Content-Type:");
     if (!headers) goto end;
-    if (r->file) {
+    if (*r->multipart) {
+        struct curl_slist *next = curl_slist_append(headers, r->revision);
+        if (!next) goto end;
+        headers = next;
+    }
+    if (r->file || *r->multipart) {
         struct curl_slist *next = curl_slist_append(headers, "Expect:");
         if (!next) goto end;
         headers = next;
@@ -431,10 +444,52 @@ static char *copy_string(const char *prefix, const char *src, size_t n) {
     return s;
 }
 
+// A single image part. The local filename is never part of the request.
+// These slices belong to Blood only until start_transfer returns.
+typedef struct {
+    const char *revision, *boundary;
+    size_t nr, nb;
+} ImageForm;
+
+static const char *preview_type(const char *image, size_t n) {
+    const char *type = NULL;
+    if (n >= 8 && !memcmp(image, "\x89PNG\r\n\x1a\n", 8)) type = "png";
+    if (n >= 3 && !memcmp(image, "\xff\xd8\xff", 3)) type = "jpeg";
+    if (n >= 12 && !memcmp(image, "RIFF", 4) && !memcmp(image+8, "WEBP", 4)) type = "webp";
+    return type;
+}
+
+int32_t ph_image_supported(const char *image, size_t n) {
+    return preview_type(image, n) != NULL;
+}
+
+static void make_preview(Transfer *r, const ImageForm *form, const char *image, size_t n) {
+    if (!form->nr || form->nr > 512 || form->nb != 36 || !n || n > 8388608) return;
+    for (size_t i = 0; i < form->nr; ++i)
+        if (form->revision[i] <= ' ' || form->revision[i] >= 127) return;
+    for (size_t i = 0; i < form->nb; ++i)
+        if (!form->boundary[i] || !strchr("0123456789abcdef-", form->boundary[i])) return;
+    const char *type = preview_type(image, n);
+    if (!type) return;
+    snprintf(r->multipart, sizeof r->multipart, "Content-Type: multipart/form-data; boundary=%.36s", form->boundary);
+    snprintf(r->revision, sizeof r->revision, "X-Pagehound-Revision: %.*s", (int)form->nr, form->revision);
+    char head[256], tail[64];
+    int h = snprintf(head, sizeof head, "--%.36s\r\nContent-Disposition: form-data; name=\"file\"; "
+        "filename=\"image.%s\"\r\nContent-Type: image/%s\r\n\r\n", form->boundary, type, type);
+    int k = snprintf(tail, sizeof tail, "\r\n--%.36s--\r\n", form->boundary);
+    if (h <= 0 || k <= 0 || (size_t)h >= sizeof head || (size_t)k >= sizeof tail) return;
+    r->body_size = n + (size_t)h + (size_t)k;
+    r->body = malloc(r->body_size);
+    if (!r->body) return;
+    memcpy(r->body, head, h);
+    memcpy(r->body+h, image, n);
+    memcpy(r->body+h+n, tail, k);
+}
+
 static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const char *token, size_t nt,
-                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file, int want_error, SaveFile *save) {
+                    const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, const char *digest, uint64_t start, uint64_t total, uint64_t file, int want_error, SaveFile *save, const ImageForm *form) {
     if (nu < 9 || nu >= 8192 || memcmp(url, "https://", 8) || nt > 4096 ||
-        nb > (file ? 8388608 : 524288) || limit > 32*1024*1024 || method < 0 || method > 2 ||
+        nb > (file || form ? 8388608 : 524288) || limit > 32*1024*1024 || method < 0 || method > 2 ||
         !timeout_ms || timeout_ms > (file ? 1800000 : 180000)) return 0;
     for (size_t i = 0; i < nt; ++i) if (token[i] <= ' ' || token[i] >= 127) return 0;
 #ifndef _WIN32
@@ -460,7 +515,8 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
         SelectedFile *selected = (SelectedFile *)(uintptr_t)file;
         SDL_AtomicIncRef(&selected->refs);
         r->body = malloc(nb);
-    } else r->body = copy_string("", body, nb);
+    } else if (form) make_preview(r, form, body, nb);
+    else r->body = copy_string("", body, nb);
     r->auth = nt ? copy_string("Authorization: Bearer ", token, nt) : NULL;
     r->start = SDL_GetTicks64();
     SDL_AtomicSet(&r->refs, 2);
@@ -472,15 +528,23 @@ static uint64_t start_transfer(int32_t method, const char *url, size_t nu, const
     return (uintptr_t)r;
 }
 
+uint64_t ph_art_preview(const char *url, size_t nu, const char *token, size_t nt,
+                        const char *revision, size_t nr, const char *boundary, size_t nb,
+                        const char *image, size_t size) {
+    if (!nt) return 0;
+    ImageForm form = { revision, boundary, nr, nb };
+    return start_transfer(1, url, nu, token, nt, image, size, 1048576, 180000, NULL, 0, 0, 0, 0, NULL, &form);
+}
+
 uint64_t ph_request(int32_t method, const char *url, size_t nu, const char *token, size_t nt,
                     const char *body, size_t nb, uint64_t limit, uint64_t timeout_ms, int32_t want_error) {
-    return start_transfer(method, url, nu, token, nt, body, nb, limit, timeout_ms, NULL, 0, 0, 0, want_error, NULL);
+    return start_transfer(method, url, nu, token, nt, body, nb, limit, timeout_ms, NULL, 0, 0, 0, want_error, NULL, NULL);
 }
 
 uint64_t ph_chunk(const char *url, size_t nu, const char *token, size_t nt,
                   uint64_t file, uint64_t offset, uint64_t size) {
     if (!nt || !file || !size || size > 8388608) return 0;
-    return start_transfer(1, url, nu, token, nt, NULL, (size_t)size, 65536, 1800000, NULL, offset, 0, file, 0, NULL);
+    return start_transfer(1, url, nu, token, nt, NULL, (size_t)size, 65536, 1800000, NULL, offset, 0, file, 0, NULL, NULL);
 }
 
 uint64_t ph_range(const char *url, size_t nu, const char *token, size_t nt, const char *digest, size_t nd,
@@ -489,7 +553,7 @@ uint64_t ph_range(const char *url, size_t nu, const char *token, size_t nt, cons
     for (size_t i = 0; i < nd; ++i)
         if (!digest[i] || !strchr("0123456789abcdef", digest[i])) return 0;
     uint64_t n = total - start;
-    return start_transfer(0, url, nu, token, nt, "", 0, n < 262144 ? n : 262144, 20000, digest, start, total, 0, 0, NULL);
+    return start_transfer(0, url, nu, token, nt, "", 0, n < 262144 ? n : 262144, 20000, digest, start, total, 0, 0, NULL, NULL);
 }
 
 int32_t ph_status(uint64_t id) {
@@ -564,7 +628,7 @@ static uint64_t export_file(const char *url, size_t nu, const char *token, size_
     memcpy(s->mime, mime, nm);
     snprintf(s->tag,sizeof s->tag,"\"%.*s\"",(int)nj,job);
     SDL_AtomicSet(&s->last_write,(int)SDL_GetTicks());
-    uint64_t id = start_transfer(0,url,nu,token,nt,"",0,0,45000,NULL,0,0,0,0,s);
+    uint64_t id = start_transfer(0,url,nu,token,nt,"",0,0,45000,NULL,0,0,0,0,s, NULL);
     if (!id) save_release(s);
     return id;
 }

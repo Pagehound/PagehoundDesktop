@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from uuid import UUID
 import json
 import os
 import ssl
@@ -84,7 +85,21 @@ class Server(BaseHTTPRequestHandler):
     def do_POST(self):
         auth = self.headers.get("Authorization")
         hits[self.path, auth] += 1
-        op = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/preview/covers/letter":
+            assert auth == "Bearer first"
+            assert self.headers.get_content_type() == "multipart/form-data"
+            boundary = self.headers.get_boundary()
+            assert UUID(boundary).version == 4
+            code = (413, 422)[hits[self.path, auth] - 1]
+            assert self.headers.get_all("X-Pagehound-Revision") == [f"review-{code}"]
+            assert body == (
+                b"--" + boundary.encode() + b'\r\nContent-Disposition: form-data; name="file"; '
+                b'filename="image.png"\r\nContent-Type: image/png\r\n\r\n'
+                + Path("fixtures/mail.png").read_bytes() + b"\r\n--" + boundary.encode() + b"--\r\n"
+            )
+            return self.reply(code, {"error": "image rejected"})
+        op = json.loads(body)
         if self.path == "/v1/change" and auth == "Bearer first":
             if op.get("item") != "a" or op.get("seconds") != 4 or not op.get("id"):
                 failures.append("wrong checkpoint")
@@ -130,9 +145,10 @@ with TemporaryDirectory(dir=".blood") as folder:
             server.shutdown()
 
 assert not failures, failures
+assert hits["/v1/preview/covers/letter", "Bearer first"] == 2
 assert hits["/v1/activity", "Bearer first"] == 1
 assert saved.is_set() and hits["/v1/change", "Bearer first"] == 1
 assert hits["/v1/refresh", None] == 1 and hits[cover, "Bearer first"] == 3
 assert hits[file, "Bearer first"] == hits[file, "Bearer second"] == hits[cover, "Bearer second"] == 1
 assert hits["/v1/manage", "Bearer second"] == 2
-print("Verified foreground checkpoint, one rotation for artwork and playback, and bounded JSON errors.")
+print("Verified foreground checkpoint, one rotation for artwork and playback, multipart previews and bounded JSON errors.")

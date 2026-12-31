@@ -1,0 +1,303 @@
+namespace pagehound_desktop
+
+priv fn art_editor_sample(portrait: bool = false) -> State {
+    let s = if portrait { author_sample() } else { curator() }
+    let .Some(account) = s.net.account.clone() else { assert false; return move s }
+    account.nativeManage = true
+    account.metadata = true
+    s.net.account = .Some(move account)
+    s.net.job = .Idle
+    s.net.get_reading = false
+    s.net.usage = SessionUse {}
+    move s
+}
+
+priv fn art_form() -> str {
+    "{\"changed\":false,\"revision\":\"r1\",\"sections\":[{\"actions\":[{\"id\":\"search\",\"label\":\"Find images\",\"fields\":[{\"key\":\"query\"}]},{\"id\":\"restore\",\"label\":\"Restore\",\"destructive\":true,\"confirmation\":\"Restore the original cover for everyone in this library?\"}]}]}"
+}
+
+priv fn preview_form() -> str {
+    "{\"changed\":false,\"revision\":\"r1\",\"sections\":[{\"actions\":[{\"id\":\"save\",\"label\":\"Use cover\",\"image\":\"key\",\"values\":{\"nonce\":\"key\"},\"confirmation\":\"Use this cover for everyone in this library?\"}]}]}"
+}
+
+test "artwork requires a visible edition or exact author and a fresh management grant" {
+    let s = curator()
+    s.open_art("letter", false, ui.Id.none())
+    assert s.net.art.page == .Closed
+    s = art_editor_sample()
+    s.open_art("voice", false, ui.Id.none())
+    assert s.net.art.page == .Closed
+    s.open_art("letter", false, ui.Id.none())
+    s.schedule()
+    assert s.net.job == .Art && s.request_for() is .Some(r) && r.path == "/v1/manage" && r.body == "{\"area\":\"covers\",\"id\":\"letter\"}"
+    s.books[0].editions[0].metadataRevision += 1
+    assert s.request_for().is_none()
+    reply(mut s, 200, art_form())
+    assert s.net.art.page == .Closed && s.net.reload
+    s = art_editor_sample(true)
+    s.open_art("other", true, ui.Id.none())
+    assert s.net.art.page == .Closed
+    s.open_art("north", true, ui.Id.none())
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body == "{\"area\":\"portraits\",\"id\":\"north\"}"
+    reply(mut s, 200, art_form())
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/authors/north"
+    s.browser.group = "other"
+    assert s.request_for().is_none()
+    reply(mut s, 403)
+    assert !s.net.catalog_ready && s.net.art.page == .Closed && s.net.reload && s.kept.suspend
+}
+
+priv fn verified_art_form(mut s: State) {
+    s.schedule()
+    reply(mut s, 200, art_form())
+    s.schedule()
+    assert s.net.art.page == .Verify && s.request_for() is .Some(r) && r.path == "/v1/items/letter"
+    reply(mut s, 200, std.json.encode(s.books[0].editions[0]))
+    current_art_reply(mut s)
+}
+
+priv fn current_art_reply(mut s: State) {
+    assert s.net.art.page == .Current
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.path == "/v1/covers/letter"
+    s.receive(200, [255u8, 216, 255, 1])
+    assert s.net.art.page == .Decode
+    s.net.art.data = []
+    s.net.art.original = ReviewArt { id: ui.ImageId { raw: 90 } }
+    s.net.art.page = .Options
+}
+
+test "artwork refuses a move before the editor opened and rechecks any missing target" {
+    for code in [200i32, 404] {
+        let s = State { books: [] }
+        let page = mixed_login(mut s)
+        reply(mut s, 200, page)
+        let .Some(a) = s.net.account.clone() else { assert false; return }
+        a.nativeManage = true
+        a.metadata = true
+        s.net.account = .Some(move a)
+        s.current = .Some(0)
+        s.panel = .Actions
+        s.net.job = .Idle
+        s.open_art("e", false, ui.Id.none())
+        s.schedule()
+        reply(mut s, 200, art_form())
+        s.schedule()
+        assert s.net.art.page == .Verify && s.net.art.library == "Private"
+        let .Some(j) = s.books[0].edition_index("e") else { assert false; return }
+        let ed = s.books[0].editions[j].clone()
+        ed.libraryId = "home"
+        ed.visibility = "shared"
+        ed.audienceRevision = .Some(3)
+        reply(mut s, code, std.json.encode(ed))
+        assert s.net.reload && s.net.art.page == .Closed && s.kept.suspend
+    }
+}
+
+test "an artwork metadata conflict keeps the offline lease" {
+    let s = art_editor_sample()
+    s.open_art("letter", false, ui.Id.none())
+    s.schedule()
+    reply(mut s, 200, art_form())
+    s.schedule()
+    let newer = s.books[0].editions[0].clone()
+    newer.metadataRevision += 1
+    reply(mut s, 200, std.json.encode(newer))
+    assert s.net.reload && !s.kept.suspend && s.net.art.page == .Closed
+}
+
+test "a denied cover change refreshes the edition without suspending downloads" {
+    let s = art_editor_sample()
+    let .Some(a) = s.net.account.clone() else { assert false; return }
+    a.manage = false
+    s.net.account = .Some(move a)
+    s.open_art("letter", false, ui.Id.none())
+    s.schedule()
+    assert s.request_for().is_some()
+    reply(mut s, 403)
+    assert s.online() && s.net.reload && !s.kept.suspend && s.net.art.page == .Closed
+    assert s.net.reopen == "letter" && s.net.reopen_edition && s.net.feedback.contains("permission")
+}
+
+test "artwork accepts exactly one server thumbnail at the reviewed revision" {
+    for bad in [preview_form().replace("r1", "r2"), preview_form().replace("key", "../foreign"),
+        preview_form().replace("nonce", "other"), preview_form().replace("\"nonce\":\"key\"", "\"nonce\":\"key\",\"extra\":\"x\""),
+        preview_form().replace("\"id\":\"save\"", "\"id\":\"save\",\"fields\":[{\"key\":\"unexpected\"}]")] {
+        let q = ArtEditor { page: .Upload, revision: "r1" }
+        assert !q.read(bad) && q.nonce.is_empty()
+    }
+    let s = art_editor_sample()
+    s.open_art("letter", false, ui.Id.none())
+    assert !s.net.art.read(art_form().replace("r1", "r\\n1"))
+    assert !s.net.art.read(art_form().replace("search", "unknown"))
+    verified_art_form(mut s)
+    s.net.art.page = .Upload
+    s.net.art.data = [1, 2, 3]
+    s.schedule()
+    assert s.request_for() is .Some(u) && u.path == "/v1/preview/covers/letter" && u.body.is_empty()
+    reply(mut s, 200, preview_form())
+    assert s.net.art.page == .Image && s.net.art.data.is_empty()
+    s.schedule()
+    assert s.request_for() is .Some(p) && p.path == "/v1/art/image/key" && p.method == 0
+    let cmds = ui.Cmds.new<Msg>()
+    s.art_event(.Save, mut cmds)
+    assert s.net.art.page == .Image
+    reply(mut s, 410)
+    assert s.net.art.page == .Error && s.net.art.nonce.is_empty()
+    s.art_event(.Retry, mut cmds)
+    s.schedule()
+    reply(mut s, 200, art_form())
+    s.schedule()
+    reply(mut s, 200, std.json.encode(s.books[0].editions[0]))
+    current_art_reply(mut s)
+    s.art_event(.Restore, mut cmds)
+    s.art_event(.Save, mut cmds)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"action\":\"restore\"")
+    reply(mut s, 401)
+    assert s.net.job == .Renew && s.net.art.page == .Load && s.net.art.nonce.is_empty()
+}
+
+test "artwork keyboard review has a safe way back on narrow windows" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        let s = art_editor_sample()
+        let c = ui.Cmds.new<Msg>()
+        let scene = ui.Scene.new<Msg>(320.0, 380.0)
+        let shell = ui.FakeShell {}
+        let trigger = ui.key("window").child("page").child("panel").child("book-${s.books[0].id()}-${s.panel}").child("covers").child("Ebook cover")
+        s.art_event(.Open { id: "letter", portrait: false, trigger }, mut c)
+        verified_art_form(mut s)
+        s.net.request = 1
+        let root = ui.key("window").child("page").child("art")
+        settle_form(mut s, mut scene, mut shell)
+        expect_in_view(scene, root, root.child("Back"))
+        form_key(mut s, mut scene, mut shell, .Tab)
+        expect_in_view(scene, root, root.child("content").child("details").child("actions").child("Upload image…"))
+        form_key(mut s, mut scene, mut shell, .Tab)
+        form_key(mut s, mut scene, mut shell, .Enter)
+        assert s.net.art.page == .Restore && scene.focused() == root.child("Back")
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.net.art.page == .Options && scene.focused() == root.child("content").child("details").child("actions").child("Restore original")
+        form_key(mut s, mut scene, mut shell, .Escape)
+        assert s.net.art.page == .Closed && scene.focused() == trigger
+    }
+}
+
+priv fn current_from_server(mut s: State) -> str needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    exchange(mut s)
+    if s.net.art.page == .Options {
+        assert s.net.art.restore.is_empty() && s.net.art.original.id.is_none()
+        return ""
+    }
+    assert s.net.art.page == .Decode && s.net.art.nonce.is_empty()
+    assert (try image.decode(s.net.art.data, image.Caps { max_pixels: 4194304 })) is .Ok
+    let digest = std.enc.hex_str(std.crypto.sha256(s.net.art.data))
+    s.net.art.original = ReviewArt { id: ui.ImageId { raw: 40 } }
+    s.net.art.data = []
+    s.net.art.page = .Options
+    digest
+}
+
+priv fn test_art_preview(mut s: State, file: str) -> str needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    assert s.net.art.page == .Options && !s.net.art.revision.is_empty()
+    s.net.art.select_file(file)
+    assert s.net.art.page == .Upload
+    exchange(mut s)
+    assert s.net.art.page == .Decode && !s.net.art.nonce.is_empty() && !s.net.art.confirmation.is_empty()
+    let .Ok(raw) = try image.decode(s.net.art.data, image.Caps { max_pixels: 4194304 }) else { assert false; return "" }
+    assert raw.w > 0 && raw.h > 0 && raw.w <= 450 && raw.h <= 600
+    // The headless test has no display. Model the native texture only after decoding.
+    let digest = std.enc.hex_str(std.crypto.sha256(s.net.art.data))
+    s.net.art.picture = ReviewArt { id: ui.ImageId { raw: 41 } }
+    s.net.art.data = []
+    s.net.art.page = .Review
+    digest
+}
+
+priv fn commit_art(mut s: State) needs { HTTPS, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random } {
+    let cmds = ui.Cmds.new<Msg>()
+    s.art_event(.Save, mut cmds)
+    assert s.net.art.page == .Saving
+    exchange(mut s)
+    assert s.net.art.page == .Closed && s.net.catalog_ready && s.online()
+}
+
+test "disposable Pagehound image editor saves only previewed art and restores originals" {
+    provide { std.sys.Host, std.os.Libc, HTTPS, Media } {
+        let blank = art_editor_sample()
+        blank.open_art("letter", false, ui.Id.none())
+        verified_art_form(mut blank)
+        let corrupt = ".blood/image-${std.Uuid.v4()?.text()}.png"
+        defer std.os.unlink_bytes_quiet(std.bytes.of_str(corrupt))
+        std.sys.Fs.write_atomic(corrupt, std.bytes.of_str("not an image"))?
+        blank.net.art.select_file(corrupt)
+        assert blank.net.art.page == .Options && blank.net.art.data.is_empty() && blank.net.art.message.contains("JPEG")
+        blank.net.art.select_file("fixtures/mail.epub")
+        assert blank.net.art.page == .Options && blank.net.art.data.is_empty()
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        let s = State { books: [], settings: .Account, login: LoginStore { home: "$root/art/" } }
+        let other = State { books: [], settings: .Account, login: LoginStore { home: "$root/art-other/" } }
+        defer HTTPS.drop(s.net.request)
+        defer HTTPS.drop(other.net.request)
+        s.net.origin = "https://localhost:$n"
+        other.net.origin = s.net.origin.clone()
+        login_client(mut s, "matched")
+        login_client(mut other, "matched")
+        let id = s.books[0].ebook.clone()
+        let author = s.books[0].editions[0].contributors[0].id.clone()
+        let c = ui.Cmds.new<Msg>()
+        manage_book(mut other, id)
+        other.open_art(id, false, ui.Id.none())
+        let _ = current_from_server(mut other)
+        let _ = test_art_preview(mut other, "fixtures/orchard.png")
+        manage_book(mut s, id)
+        s.open_art(id, false, ui.Id.none())
+        let _ = current_from_server(mut s)
+        let revision = s.net.art.revision.clone()
+        let _ = test_art_preview(mut s, "fixtures/mail.png")
+        s.art_event(.Back, mut c)
+        assert s.net.art.picture.id.is_none() && s.net.art.nonce.is_empty() && s.net.art.revision == revision
+        assert s.net.release.contains(ui.ImageId { raw: 41 })
+        let saved = test_art_preview(mut s, "fixtures/mail.png")
+        commit_art(mut s)
+        assert s.current.is_some() && s.panel == .Details && cover_path(s.books[0]) == "/v1/covers/$id"
+        commit_art(mut other)
+        assert other.net.notice.contains("changed")
+        manage_book(mut other, id)
+        other.books[0].cover = ui.ImageId { raw: 99 }
+        other.open_art(id, false, ui.Id.none())
+        assert current_from_server(mut other) == saved && other.net.art.original.id.raw != 99
+        other.art_event(.Back, mut c)
+        assert other.net.release.contains(ui.ImageId { raw: 40 })
+        manage_book(mut s, id)
+        s.open_art(id, false, ui.Id.none())
+        assert current_from_server(mut s) == saved
+        assert s.net.art.revision != revision && !s.net.art.restore.is_empty()
+        s.art_event(.Restore, mut c)
+        commit_art(mut s)
+        manage_book(mut s, id)
+        s.open_art(id, false, ui.Id.none())
+        let _ = current_from_server(mut s)
+        assert s.net.art.restore.is_empty()
+        s.art_event(.Back, mut c)
+        s.leave_book(.BrowseCredit { section: .Authors, id: author.clone() }, mut c)
+        s.queue_covers()
+        exchange(mut s)
+        s.open_art(author, true, ui.Id.none())
+        let _ = current_from_server(mut s)
+        let portrait = test_art_preview(mut s, "assets/pagehound.png")
+        commit_art(mut s)
+        assert s.current.is_none() && s.browser.group == author && s.net.author.owner.id == author
+        assert !s.net.remove_art.is_empty()
+        s.open_art(author, true, ui.Id.none())
+        assert current_from_server(mut s) == portrait
+        s.art_event(.Restore, mut c)
+        commit_art(mut s)
+        assert s.net.author.owner.id == author && s.net.author.photo.is_empty()
+    }
+}

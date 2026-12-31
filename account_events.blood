@@ -248,6 +248,7 @@ fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         }
         return true
     }
+    if msg is .Art { event } { s.art_event(event, mut cmds); return true }
     if msg is .Convert { event } { s.copy_event(event, mut cmds); return true }
     if msg is .Curate { event } { s.edition_event(event, mut cmds); return true }
     if s.work_event(msg, mut cmds) { return true }
@@ -517,6 +518,16 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         msg is .Show { panel: .Reading } || msg is .Show { panel: .None } || msg is .SectionGap ||
         msg is .ReadAt || msg is .ReaderTab || msg is .ContentsPage || msg is .SearchBook || msg is .Find ||
         msg is .FindPage || msg is .Passage || msg is .Resize || msg is .Typography || msg is .Marker) { return }
+    if s.net.art.page != .Closed && !(msg is .Art || msg is .Poll || msg is .Quit || msg is .Tick) { return }
+    if msg is .Art { event: .Pick } {
+        s.pick_art()
+        if s.net.art.page == .Upload {
+            s.form_target(ui.key("window").child("page").child("art").child("Back"), mut cmds)
+            s.net.usage.input(wall_ms(), false)
+            s.pump(false)
+        }
+        return
+    }
     if msg is .Original { event } {
         s.original_event(event, mut cmds)
         if s.online() { s.net.usage.input(wall_ms(), false) }
@@ -738,10 +749,14 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
+    let saving_art = s.net.art.page == .Saving
     let verifying = s.net.conversion.page == .Verify
     let comparing = s.net.decisions.comparing || s.net.opening() || (s.net.decisions.comparison.is_some() && !s.net.edits.free()) ||
         !s.net.decisions.checking.is_empty() && !s.net.decisions.failed
     s.pump(poll)
+    if saving_art && s.net.art.page == .Load {
+        s.form_target(ui.key("window").child("page").child("art").child("Back"), mut cmds)
+    }
     if comparing && s.net.edits.free() && !s.net.opening() && s.current is .Some(i) && s.panel == .Details && s.book_page == .Summary &&
         s.offline_row(s.books[i]).is_some() && (s.net.decisions.checking.is_empty() || s.net.decisions.failed) {
         if s.net.decisions.comparison.is_some() {

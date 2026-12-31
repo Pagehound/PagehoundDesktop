@@ -1,0 +1,209 @@
+namespace pagehound_desktop
+
+// A preview is scoped to a single management panel. It never enters the
+// catalog, the offline index or the thumbnail cache.
+@derive(Copy, Eq, std.Show)
+enum ArtPage { Closed, Load, Verify, Current, Options, Upload, Image, Decode, Review, Restore, Saving, Error }
+
+enum ArtEvent {
+    Open { id: str, portrait: bool, trigger: ui.Id }
+    Pick
+    Restore
+    Save
+    Back
+    Retry
+}
+
+@derive(std.Json)
+struct ArtField { key: str }
+
+@derive(std.Json)
+struct ArtAction {
+    id: str
+    label: str
+    confirmation: str = ""
+    destructive: bool = false
+    image: str = ""
+    fields: Vec<ArtField> = []
+    values: Map<str, str> = Map.new<str, str>()
+}
+
+@derive(std.Json)
+struct ArtSection { actions: Vec<ArtAction> = [] }
+
+@derive(std.Json)
+struct ArtReply {
+    changed: bool
+    revision: str = ""
+    sections: Vec<ArtSection>
+}
+
+struct ArtEditor {
+    page: ArtPage = .Closed
+    id: str = ""
+    title: str = ""
+    library: str = ""
+    label: str = ""
+    audio: bool = false
+    trigger: ui.Id = ui.Id.none()
+    edition: Option<EditionStamp> = .None
+    person: AuthorKey = AuthorKey {}
+    revision: str = ""
+    restore: str = ""
+    confirmation: str = ""
+    nonce: str = ""
+    message: str = ""
+    data: Vec<u8> = []
+    picture: ReviewArt = ReviewArt {}
+    original: ReviewArt = ReviewArt {}
+}
+
+fn ArtEditor.area(q: ArtEditor) -> str { if q.edition.is_some() { "covers" } else { "portraits" } }
+
+fn ArtEditor.waiting(q: ArtEditor) -> bool {
+    q.page == .Load || q.page == .Verify || q.page == .Current || q.page == .Upload || q.page == .Image || q.page == .Saving
+}
+
+fn Connection.clear_art_preview(mut c: Connection) {
+    if !c.art.picture.id.is_none() { c.release.push(c.art.picture.id) }
+    c.art.picture = ReviewArt {}
+    c.art.data = []
+    c.art.confirmation = ""
+    c.art.nonce = ""
+}
+
+fn Connection.reset_art_form(mut c: Connection) {
+    c.clear_art_preview()
+    if !c.art.original.id.is_none() { c.release.push(c.art.original.id) }
+    c.art.original = ReviewArt {}
+    c.art.revision = ""
+    c.art.restore = ""
+}
+
+fn Connection.close_art(mut c: Connection) {
+    c.reset_art_form()
+    c.art = ArtEditor {}
+}
+
+fn State.can_change_art(s: State) -> bool {
+    s.net.account is .Some(a) && a.nativeManage && a.metadata && s.can_curate() &&
+        s.net.curation.page == .Closed && s.net.curation.stored.is_empty() && s.net.curation.error.is_empty() &&
+        s.net.conversion.page == .Closed && s.net.originals.files.is_empty() && s.download.handle == 0
+}
+
+fn ArtEditor.bound(q: ArtEditor, s: State) -> bool {
+    if !s.can_change_art() || !safe_item(q.id) { return false }
+    if q.edition is .Some(stamp) {
+        if s.panel != .Actions || stamp.item != q.id { return false }
+        let .Some(i) = s.current else { return false }
+        if i >= s.books.len() { return false }
+        let .Some(j) = s.books[i].edition_index(q.id) else { return false }
+        let ed = s.books[i].editions[j]
+        return s.curator_sees(ed) && ed.stamp(s.net.advertised) == stamp
+    }
+    !q.person.library.is_empty() && q.person.id == q.id && s.net.author.owner == q.person && s.selected_author() == q.person
+}
+
+fn ArtEditor.request(q: ArtEditor, s: State, bearer: str) -> Option<Request> {
+    if !q.bound(s) || !q.waiting() { return .None }
+    let root = "{\"area\":\"${q.area()}\",\"id\":${std.json.encode(q.id)}"
+    if q.page == .Load {
+        return .Some(Request { method: 1, path: "/v1/manage", token: bearer.clone(), body: "$root}" })
+    }
+    if !art_revision(q.revision) { return .None }
+    if q.page == .Verify {
+        if q.edition.is_some() {
+            return .Some(Request { path: "/v1/items/${q.id}", token: bearer.clone(), limit: 8388608 })
+        }
+        return .Some(Request { path: "/v1/authors/${q.id}", token: bearer.clone(), limit: 262144 })
+    }
+    if q.page == .Current {
+        // A different curator may already have replaced the cached thumbnail.
+        return .Some(Request { path: "/v1/${q.area()}/${q.id}", token: bearer.clone(), limit: 4194304 })
+    }
+    if q.page == .Upload {
+        if q.data.is_empty() || q.data.len() > 8388608 { return .None }
+        return .Some(Request { method: 1, path: "/v1/preview/${q.area()}/${q.id}", token: bearer.clone() })
+    }
+    if q.page == .Image && safe_item(q.nonce) {
+        return .Some(Request { path: "/v1/art/image/${q.nonce}", token: bearer.clone(), limit: 2097152 })
+    }
+    if q.page != .Saving { return .None }
+    let write = if q.nonce.is_empty() && !q.restore.is_empty() { "\"action\":\"restore\"" }
+        else if safe_item(q.nonce) && !q.picture.id.is_none() && !q.confirmation.is_empty() {
+            "\"action\":\"save\",\"values\":{\"nonce\":${std.json.encode(q.nonce)}}"
+        } else { return .None }
+    .Some(Request { method: 1, path: "/v1/manage", token: bearer.clone(),
+        body: "$root,\"revision\":${std.json.encode(q.revision)},$write}" })
+}
+
+fn art_revision(token: str) -> bool {
+    if token.is_empty() || token.len() > 512 { return false }
+    for c in std.bytes.of_str(token) { if c <= 32 || c >= 127 { return false } }
+    true
+}
+
+// The server's opaque editor revision protects subsequent writes. A move
+// before we received it could still put a different audience on this form.
+@derive(Copy)
+enum ArtAccess { Same, Changed, Missing }
+
+fn ArtEditor.access(q: ArtEditor, s: State, data: str) -> ArtAccess {
+    if q.edition is .Some(stamp) {
+        let .Ok(ed) = try std.json.decode<Edition>(data) else { return .Missing }
+        let next = ed.stamp(s.net.advertised)
+        if !s.curator_sees(ed) || next.item != stamp.item || next.generation != stamp.generation ||
+            next.library != stamp.library || next.visibility != stamp.visibility || next.audience != stamp.audience {
+            return .Missing
+        }
+        if next != stamp || ed.kind != (if q.audio { "audio" } else { "epub" }) || ed.title != q.title {
+            return .Changed
+        }
+        return .Same
+    }
+    let .Ok(author) = try std.json.decode<AuthorReply>(data) else { return .Missing }
+    if author.libraryId != q.person.library || author.id != q.person.id { return .Missing }
+    if author.name.trim() != q.person.name { return .Changed }
+    .Same
+}
+
+fn ArtEditor.read(mut q: ArtEditor, data: str) -> bool {
+    let .Ok(reply) = try std.json.decode<ArtReply>(data) else { return false }
+    if reply.changed || !art_revision(reply.revision) || reply.sections.len() != 1 { return false }
+    let actions = reply.sections[0].actions
+    if q.page == .Load {
+        let search = false
+        let restore = ""
+        for a in actions {
+            if a.id == "search" {
+                if search || a.destructive { return false }
+                search = true
+                continue
+            }
+            if a.id != "restore" { continue }
+            if !a.destructive || !a.fields.is_empty() || !a.values.is_empty() || !restore.is_empty() ||
+                a.confirmation.trim().is_empty() || a.confirmation.len() > 1024 { return false }
+            restore = a.confirmation.clone()
+        }
+        if !search { return false }
+        q.revision = reply.revision.clone()
+        q.restore = move restore
+        q.page = .Verify
+        return true
+    }
+    if q.page != .Upload || reply.revision != q.revision || actions.len() != 1 { return false }
+    let a = actions[0]
+    if a.id != "save" || !a.fields.is_empty() || a.destructive || a.confirmation.trim().is_empty() ||
+        a.confirmation.len() > 1024 || !safe_item(a.image) || a.values.len() != 1 ||
+        a.values.lookup("nonce") != .Some(a.image.clone()) { return false }
+    q.confirmation = a.confirmation.clone()
+    q.nonce = a.image.clone()
+    q.page = .Image
+    true
+}
+
+fn ArtEditor.send(q: ArtEditor, url: str, token: str) -> u64 needs { HTTPS, std.sys.Random } {
+    let .Ok(boundary) = try std.Uuid.v4() else { return 0 }
+    HTTPS.art_preview(std.bytes.of_str(url), std.bytes.of_str(token), std.bytes.of_str(q.revision),
+        std.bytes.of_str(boundary.text()), q.data)
+}
