@@ -1,0 +1,308 @@
+namespace pagehound_desktop
+
+priv fn admin_select(mut s: State, key: str, value: str) {
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Field { key: key.clone() }, mut c)
+    assert s.net.admin.page == .Pick
+    s.admin_event(.Value { key: key.clone(), value: value.clone() }, mut c)
+    assert s.net.admin.page == .Edit
+}
+
+priv fn admin_start(mut s: State, id: str) {
+    let c = ui.Cmds.new<Msg>()
+    assert s.net.admin.page == .Home
+    s.admin_event(.Section { id: id.clone() }, mut c)
+    assert s.net.admin.page == .Edit
+}
+
+priv fn admin_confirm(mut s: State) {
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Review, mut c)
+    assert s.net.admin.page == .Review && !s.net.admin.scan
+    s.admin_event(.Confirm, mut c)
+    assert s.net.admin.page == .Saving
+}
+
+test "disposable Pagehound server administration checks two editors, a scan and private library changes" {
+    provide { std.sys.Host, std.os.Libc, HTTPS } {
+        let s = State { books: [], settings: .Account }
+        assert !s.may_administer()
+        let .Some(root) = std.sys.Env.var("PAGEHOUND_TEST_CLIENTS") else { return }
+        let .Some(port) = std.sys.Env.var("PAGEHOUND_TEST_PORT") else { assert false; return }
+        let n = std.num.parse_u64(port)?
+        assert n >= 1024 && n <= 65535 && !root.is_empty()
+        s.login.home = "$root/admin/"
+        let other = State { books: [], settings: .Account, login: LoginStore { home: "$root/admin-other/" } }
+        defer HTTPS.drop(s.net.request)
+        defer HTTPS.drop(other.net.request)
+        s.net.origin = "https://localhost:$n"
+        other.net.origin = s.net.origin.clone()
+        login_client(mut s, "matched")
+        login_client(mut other, "matched")
+        let c = ui.Cmds.new<Msg>()
+        s.settings = .Appearance
+        other.settings = .Appearance
+        s.admin_event(.Open, mut c)
+        other.admin_event(.Open, mut c)
+        exchange(mut s)
+        exchange(mut other)
+        assert s.net.admin.page == .Home && s.net.admin.sections.len() == 7
+        admin_start(mut s, "general")
+        admin_start(mut other, "general")
+        s.admin_event(.Value { key: "name", value: "Walnut Library" }, mut c)
+        other.admin_event(.Value { key: "name", value: "Stale" }, mut c)
+        admin_confirm(mut s)
+        exchange(mut s)
+        assert s.net.admin.notice.contains("saved")
+        admin_confirm(mut other)
+        exchange(mut other)
+        assert other.net.admin.page == .Closed && other.net.notice.contains("changed")
+        other.admin_event(.Open, mut c)
+        exchange(mut other)
+        admin_start(mut other, "general")
+        assert other.net.admin.draft[0] == "Walnut Library"
+        admin_start(mut s, "analysis")
+        admin_select(mut s, "processor", "cpu")
+        admin_confirm(mut s)
+        exchange(mut s)
+        assert s.net.admin.notice.contains("saved")
+        admin_start(mut s, "conversion")
+        admin_select(mut s, "format", "opus")
+        admin_confirm(mut s)
+        exchange(mut s)
+        assert s.net.admin.notice.contains("saved")
+        admin_start(mut s, "library")
+        admin_select(mut s, "scan", "manual")
+        admin_confirm(mut s)
+        exchange(mut s)
+        assert s.net.admin.notice.contains("saved")
+        admin_start(mut s, "library")
+        assert s.net.admin.draft[1] == "manual"
+        s.admin_event(.Scan, mut c)
+        assert s.net.admin.page == .Review && s.net.admin.scan
+        s.admin_event(.Confirm, mut c)
+        exchange(mut s)
+        assert s.net.admin.notice.contains("Scan requested")
+        admin_start(mut s, "permissions")
+        s.admin_event(.Field { key: "invite_manager" }, mut c)
+        admin_confirm(mut s)
+        exchange(mut s)
+        assert s.net.admin.page == .Closed && s.may_administer() && s.settings == .Appearance
+        other.admin_event(.Back, mut c)
+        other.admin_event(.Back, mut c)
+        other.admin_event(.Open, mut c)
+        exchange(mut other)
+        admin_start(mut other, "general")
+        other.admin_event(.Value { key: "name", value: "Stale" }, mut c)
+        for mode in ["1", "2"] {
+            s.admin_event(.Open, mut c)
+            exchange(mut s)
+            admin_start(mut s, "private-libraries")
+            if mode == "1" {
+                assert s.net.admin.draft[0] == "0"
+                admin_select(mut s, "destination", "private")
+                s.admin_event(.Value { key: "quota", value: "bad limit" }, mut c)
+                admin_confirm(mut s)
+                exchange(mut s)
+                assert s.net.admin.page == .Edit && s.net.admin.notice.contains("limit") && s.net.admin.draft[1] == "private"
+                s.admin_event(.Value { key: "quota", value: "5 GB" }, mut c)
+            } else { assert s.net.admin.draft[0] == "1" && s.net.admin.draft[1] == "private" && s.net.admin.draft[2] == "5 GB" }
+            admin_select(mut s, "enabled", mode)
+            admin_confirm(mut s)
+            exchange(mut s)
+            assert s.net.admin.page == .Closed && s.may_administer() && s.settings == .Appearance
+            if mode == "1" {
+                admin_confirm(mut other)
+                exchange(mut other)
+                assert other.net.admin.page == .Closed && other.net.private_enabled()
+                assert other.net.options is .Some(opts) && opts.defaultPrivate
+            }
+        }
+        s.admin_event(.Open, mut c)
+        exchange(mut s)
+        admin_start(mut s, "private-libraries")
+        assert s.net.admin.draft[0] == "2"
+    }
+}
+
+priv fn admin_form() -> ManageForm {
+    let general = ManageAction { id: "general", label: "Save server name", fields: [
+        ManageField { key: "name", label: "Server name", kind: "text", required: true, value: "Pagehound" }] }
+    let library = ManageAction { id: "library", label: "Save library", fields: [
+        ManageField { key: "pair", label: "Join matching editions", kind: "toggle", value: "1" },
+        ManageField { key: "scan", label: "Scan for new books", kind: "choice", value: "manual", choices: [
+            ManageChoice { value: "manual", label: "Manually" }, ManageChoice { value: "hour", label: "Every hour" }] }] }
+    let theme = ManageField { key: "theme", label: "Server default", kind: "choice", value: "removed" }
+    for i in 0..22 { theme.choices.push(ManageChoice { value: "id-$i", label: "Palette $i" }) }
+    ManageForm { changed: false, revision: "revision-1", sections: [
+        ManageSection { title: "General", actions: [move general] },
+        ManageSection { title: "New user", actions: [ManageAction { id: "create-user", label: "Create" }] },
+        ManageSection { title: "Reader", actions: [ManageAction { id: "edit-user", label: "Edit" }] },
+        ManageSection { title: "Library", actions: [move library, ManageAction { id: "scan", label: "Scan now" }] },
+        ManageSection { title: "Themes", actions: [ManageAction { id: "default-theme", label: "Save", fields: [move theme] },
+            ManageAction { id: "remove-theme", label: "Remove", destructive: true }] }
+    ] }
+}
+
+priv fn admin_sample() -> State {
+    let s = theme_sample()
+    let c = ui.Cmds.new<Msg>()
+    s.admin_event(.Open, mut c)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body == "{\"area\":\"admin\"}" && r.limit == 8388608
+    reply(mut s, 200, std.json.encode(admin_form()))
+    assert s.net.admin.page == .Home && s.net.admin.sections.len() == 3
+    move s
+}
+
+test "administration only accepts complete offered sections, scope and current choices" {
+    let c = ui.Cmds.new<Msg>()
+    let s = theme_sample(false)
+    s.admin_event(.Open, mut c)
+    assert s.net.admin.page == .Closed
+    let q = Administration {}
+    let form = admin_form()
+    form.sections[4].actions[0].fields[0].choices[0].label = "  "
+    let named = theme_sample()
+    named.admin_event(.Open, mut c)
+    named.schedule()
+    reply(mut named, 200, std.json.encode(form))
+    assert named.net.admin.sections.len() == 3
+    admin_start(mut named, "default-theme")
+    admin_select(mut named, "theme", "id-0")
+    assert named.net.admin.draft[0] == "id-0" && named.net.admin.sections[2].fields[0].choices[0].label == "Untitled theme"
+    assert named.net.admin.dirty() && named.net.admin.problem().is_empty()
+    form.sections[3].actions[0].fields[1].choices[0].label = ""
+    assert !q.load(form)
+    form = admin_form()
+    form.sections[3].actions[0].fields[1].key = "pair"
+    assert !q.load(form)
+    form = admin_form()
+    form.sections[4].actions[0].fields[0].choices[1].value = "id-0"
+    assert !q.load(form)
+    form = admin_form()
+    form.sections[3].actions[1].confirmation = "A new operation"
+    assert !q.load(form)
+    form = admin_form()
+    form.revision = ""
+    assert !q.load(form)
+    s = admin_sample()
+    s.admin_event(.Section { id: "edit-user" }, mut c)
+    assert s.net.admin.page == .Home
+    admin_start(mut s, "default-theme")
+    s.admin_event(.Value { key: "theme", value: "id-2" }, mut c)
+    assert !s.net.admin.dirty()
+    s.admin_event(.Field { key: "theme" }, mut c)
+    s.admin_event(.Value { key: "theme", value: "unknown" }, mut c)
+    assert s.net.admin.page == .Pick && !s.net.admin.dirty()
+    s.admin_event(.Value { key: "theme", value: "id-2" }, mut c)
+    admin_confirm(mut s)
+    s.schedule()
+    assert s.request_for() is .Some(r) && r.body.contains("\"theme\":\"id-2\"")
+    reply(mut s, 200, "{\"changed\":true,\"sections\":[]}")
+    assert s.net.update_look && s.net.admin.page == .Loading
+    s = admin_sample()
+    admin_start(mut s, "general")
+    for name in [" ", "one\ntwo", std.text.repeat("é", 37)] {
+        s.admin_event(.Value { key: "name", value: name.clone() }, mut c)
+        s.admin_event(.Review, mut c)
+        assert s.net.admin.page == .Edit && !s.net.admin.notice.is_empty()
+    }
+    s.admin_event(.Value { key: "name", value: std.text.repeat("é", 36) }, mut c)
+    admin_confirm(mut s)
+    s.schedule()
+    assert s.request_for().is_some()
+    s.net.origin = "https://different.invalid"
+    assert s.request_for().is_none()
+    s.admin_reply(200, "{\"changed\":true,\"sections\":[]}")
+    assert s.net.admin.page == .Closed
+}
+
+test "scanning does not change the schedule and uncertain server changes only refresh" {
+    let c = ui.Cmds.new<Msg>()
+    for scan in [true, false] {
+        for code in [401i32,403,409,429,503,0,200] {
+            let s = admin_sample()
+            admin_start(mut s, "library")
+            if scan {
+                s.admin_event(.Scan, mut c)
+                assert s.net.admin.page == .Review
+                s.admin_event(.Confirm, mut c)
+            } else {
+                admin_select(mut s, "scan", "hour")
+                s.admin_event(.Field { key: "pair" }, mut c)
+                s.admin_event(.Scan, mut c)
+                assert s.net.admin.page == .Edit
+                admin_confirm(mut s)
+            }
+            s.schedule()
+            let .Some(req) = s.request_for() else { assert false; return }
+            assert req.path == "/v1/manage" && req.body.contains("\"revision\":\"revision-1\"")
+            if scan { assert req.body.contains("\"action\":\"scan\"") && req.body.contains("\"values\":{}") }
+            else { assert req.body.contains("\"action\":\"library\"") && req.body.contains("\"scan\":\"hour\"") && req.body.contains("\"pair\":\"0\"") }
+            s.admin_event(.Back, mut c)
+            assert s.net.admin.page == .Saving
+            reply(mut s, code, "{}")
+            if code == 403 || code == 409 { assert s.net.admin.page == .Closed && s.net.reload; continue }
+            assert s.net.admin.page == .Loading && !s.net.admin.notice.is_empty() && s.net.admin.draft.is_empty() && !s.net.admin.scan
+            if code == 401 { assert s.net.job == .Renew; continue }
+            s.schedule()
+            assert s.request_for() is .Some(r) && r.body == "{\"area\":\"admin\"}"
+        }
+    }
+}
+
+test "administration keyboard reaches the last theme, backs out of a review and discards explicitly" {
+    provide { std.sys.Host, std.os.Libc, Media, HTTPS, Audio, Desktop } {
+        for w in [320.0f32, 840.0] {
+            let s = admin_sample()
+            s.net.request = 1
+            let scene = ui.Scene.new<Msg>(w, 480.0)
+            let shell = ui.FakeShell {}
+            let c = ui.Cmds.new<Msg>()
+            let root = admin_root()
+            s.admin_focus(mut c)
+            settle_form(mut s, mut scene, mut shell)
+            expect_in_view(scene, root, root.child("Settings"))
+            form_key(mut s, mut scene, mut shell, .Tab, true)
+            expect_in_view(scene, root, root.child("default-theme"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            assert s.net.admin.page == .Pick
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Up)
+            expect_in_view(scene, root, root.child("option-21"))
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("theme"))
+            assert s.net.admin.draft[0] == "id-21"
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("Back"))
+            assert s.net.admin.page == .Review
+            form_key(mut s, mut scene, mut shell, .Escape)
+            form_key(mut s, mut scene, mut shell, .Escape)
+            assert s.net.admin.page == .Discard
+            form_key(mut s, mut scene, mut shell, .Tab)
+            form_key(mut s, mut scene, mut shell, .Enter)
+            expect_in_view(scene, root, root.child("default-theme"))
+            assert s.net.admin.draft.is_empty()
+            form_key(mut s, mut scene, mut shell, .Escape)
+            let parent = ui.key("window").child("page").child("settings").child("appearance")
+            expect_in_view(scene, parent, parent.child("account").child("admin"))
+        }
+    }
+}
+
+test "paused playback defers grant refresh without opening an upload using stale destinations" {
+    let s = theme_sample()
+    s.mini = .Some(MiniPlayer { index: 0, item: "voice", generation: test_generation("voice"),
+        mode: .Listen, trigger: ui.Id.none() })
+    assert s.transfer_ready()
+    s.refresh_manage_grants(false, "Access changed.")
+    assert s.net.grants_stale && s.net.update_pairs && !s.transfer_ready()
+    s.mini = .None
+    assert s.transfer_event(.Upload) && s.net.transfer.stage == .Closed
+    s.schedule()
+    assert s.net.job == .Catalog && !s.net.update_pairs
+}

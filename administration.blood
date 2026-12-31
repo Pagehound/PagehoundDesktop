@@ -1,0 +1,237 @@
+namespace pagehound_desktop
+
+@derive(Copy, Eq)
+enum AdminPage { Closed, Loading, Home, Edit, Pick, Review, Discard, Saving, Failed }
+
+enum AdminEvent {
+    Open
+    Back
+    Retry
+    Section { id: str }
+    Field { key: str }
+    Value { key: str, value: str }
+    Review
+    Scan
+    Confirm
+    Discard
+}
+
+struct AdminSection {
+    id: str
+    title: str
+    detail: str
+    libraries: str = ""
+    fields: Vec<ManageField>
+    policy: str = ""
+    scan: bool = false
+}
+
+struct Administration {
+    page: AdminPage = .Closed
+    origin: str = ""
+    server: Option<ServerId> = .None
+    actor: str = ""
+    revision: str = ""
+    sections: Vec<AdminSection> = []
+    index: u64 = 0
+    draft: Vec<str> = []
+    field: u64 = 0
+    scan: bool = false
+    notice: str = ""
+}
+
+fn State.may_administer(s: State) -> bool {
+    s.online() && s.net.catalog_ready && !s.net.grants_stale && s.net.account is .Some(a) && a.nativeManage && a.admin
+}
+
+fn Administration.bound(q: Administration, s: State) -> bool {
+    s.may_administer() && s.settings == .Appearance && q.origin == s.net.origin && q.server == s.net.server &&
+        s.net.account is .Some(a) && a.userId == q.actor
+}
+
+fn Administration.waiting(q: Administration) -> bool { q.page == .Loading || q.page == .Saving }
+
+fn Administration.reset(mut q: Administration, notice: str, page: AdminPage = .Loading) {
+    q = Administration { actor: q.actor.clone(), origin: q.origin.clone(), server: q.server.clone(), page, notice: notice.clone() }
+}
+
+fn Connection.leave_admin(mut c: Connection) {
+    if c.job != .Admin || c.request == 0 || c.admin.page != .Saving { c.admin = Administration {} }
+}
+
+// One revision covers every editable section. Ignore the interleaved account
+// actions, which require their own grants, confirmations and user revisions.
+priv fn admin_keys(id: str, n: u64) -> Vec<str> {
+    match id {
+        "general" => ["name"]
+        "library" => ["pair", "scan"]
+        "private-libraries" => ["enabled", "destination", "quota"]
+        "analysis" => ["auto", "processor", "hours", "jobs"]
+        "conversion" => ["format", "bitrate", "zip"]
+        "default-theme" => ["theme"]
+        "permissions" => {
+            let keys: Vec<str> = ["invite_manager", "upload_manager", "upload_reader", "manage_manager", "manage_reader", "allow_reader", "allow_manager"]
+            if n == 9 { keys.push("private_manager"); keys.push("private_reader") }
+            move keys
+        }
+        _ => []
+    }
+}
+
+fn ManageField.offered_value(f: ManageField, value: str) -> bool {
+    for opt in f.choices { if opt.value == value { return true } }
+    false
+}
+
+priv fn valid_admin_field(f: ManageField, id: str) -> bool {
+    if f.label.trim().is_empty() || f.label.len() > 512 || f.value.len() > 1024 { return false }
+    if f.key == "name" || f.key == "quota" { return f.kind == "text" && f.choices.is_empty() && f.required == (f.key == "name") }
+    if id == "permissions" || f.key == "pair" || f.key == "auto" {
+        return f.kind == "toggle" && f.choices.is_empty() && (f.value == "0" || f.value == "1")
+    }
+    if f.kind != "choice" || f.choices.is_empty() || f.choices.len() > 128 { return false }
+    let seen = std.Set.new<str>()
+    for opt in f.choices {
+        if opt.value.is_empty() || opt.value.len() > 256 || (opt.label.trim().is_empty() && f.key != "theme") || opt.label.len() > 640 || !seen.insert(opt.value.clone()) { return false }
+    }
+    if f.key == "enabled" {
+        if !f.offered_value(f.value) || f.choices.len() > 2 { return false }
+        if f.value == "0" { return !f.offered_value("2") && (f.choices.len() == 1 || f.offered_value("1")) }
+        return f.offered_value("1") && f.offered_value("2")
+    }
+    if f.key == "destination" { return f.choices.len() == 2 && f.offered_value("private") && f.offered_value("shared") }
+    true
+}
+
+fn Administration.load(mut q: Administration, form: ManageForm) -> bool {
+    if form.changed || !manage_revision(form.revision) || form.revision.len() > 256 || form.sections.len() > 4096 { return false }
+    let seen = std.Set.new<str>()
+    let sections: Vec<AdminSection> = []
+    for row in form.sections {
+        if row.actions.is_empty() { continue }
+        let a = row.actions[0]
+        let keys = admin_keys(a.id, a.fields.len())
+        if keys.is_empty() { continue }
+        if keys.len() != a.fields.len() || !seen.insert(a.id.clone()) || row.title.trim().is_empty() || row.title.len() > 256 ||
+            a.detail.len() > 2048 || a.destructive || !a.confirmation.is_empty() { return false }
+        let fields = std.Set.new<str>()
+        for f in a.fields {
+            if !fields.insert(f.key.clone()) || !valid_admin_field(f, a.id) { return false }
+        }
+        for key in keys { if !fields.contains(key) { return false } }
+        let part = AdminSection { id: a.id.clone(), title: row.title.clone(), detail: a.detail.clone(), fields: a.fields.clone() }
+        if a.id == "default-theme" {
+            for i in 0..part.fields[0].choices.len() {
+                part.fields[0].choices[i].label = theme_label(part.fields[0].choices[i].label)
+            }
+        }
+        if a.id == "analysis" {
+            for i in 0..part.fields.len() {
+                if part.fields[i].key == "auto" { part.fields[i].label = "Analyze newly matched editions for Read Along" }
+            }
+        }
+        if a.id == "private-libraries" {
+            let .Some(token) = a.values.lookup("policyRevision") else { return false }
+            if a.values.len() != 1 || !manage_revision(token) || a.detail.trim().is_empty() { return false }
+            part.policy = token
+        } else if !a.values.is_empty() { return false }
+        if a.id == "library" {
+            if row.detail.len() <= 4096 { part.libraries = row.detail.clone() }
+            if row.actions.len() == 2 {
+                let scan = row.actions[1]
+                if scan.id != "scan" || scan.destructive || !scan.confirmation.is_empty() || !scan.values.is_empty() || !scan.fields.is_empty() { return false }
+                part.scan = true
+            } else if row.actions.len() > 2 { return false }
+        } else if a.id != "default-theme" && row.actions.len() > 1 { return false }
+        sections.push(move part)
+    }
+    if sections.is_empty() { return false }
+    q.revision = form.revision.clone()
+    q.sections = move sections
+    q.page = .Home
+    true
+}
+
+fn Administration.dirty(q: Administration) -> bool {
+    if q.index >= q.sections.len() { return false }
+    let fields = q.sections[q.index].fields
+    if fields.len() != q.draft.len() { return false }
+    for i in 0..fields.len() { if fields[i].value != q.draft[i] { return true } }
+    false
+}
+
+fn Administration.problem(q: Administration) -> str {
+    if q.index >= q.sections.len() || !q.dirty() { return "Choose a change first." }
+    let part = q.sections[q.index]
+    for i in 0..part.fields.len() {
+        let field = part.fields[i]
+        let value = q.draft[i]
+        if field.kind == "choice" && !field.offered_value(value) { return "Choose a value for ${field.label}." }
+        if field.kind == "toggle" && value != "1" && value != "0" { return "Check your selection." }
+        if field.key == "name" {
+            if value.trim().is_empty() || std.text.char_count(value) > 36 { return "Enter a server name of 1 to 36 characters." }
+            for ch in value.chars() { if ch < 32 || (ch >= 127 && ch <= 159) { return "Use a single line for the server name." } }
+        }
+        if field.key == "quota" && value.len() > 64 { return "Enter a size like 5 GB or leave the limit blank." }
+    }
+    ""
+}
+
+fn Administration.request(q: Administration, s: State, bearer: str) -> Option<Request> {
+    if !q.bound(s) || !q.waiting() { return .None }
+    let body = "{\"area\":\"admin\"}"
+    if q.page == .Saving {
+        if !manage_revision(q.revision) || q.index >= q.sections.len() { return .None }
+        let part = q.sections[q.index]
+        let values = Map.new<str, str>()
+        let id = if q.scan { "scan" } else { part.id.clone() }
+        if q.scan {
+            if !part.scan || q.dirty() { return .None }
+        } else {
+            if !q.problem().is_empty() { return .None }
+            if !part.policy.is_empty() { let _ = values.insert("policyRevision", part.policy.clone()) }
+            for i in 0..part.fields.len() { let _ = values.insert(part.fields[i].key.clone(), q.draft[i].clone()) }
+        }
+        body = "{\"area\":\"admin\",\"revision\":${std.json.encode(q.revision)},\"action\":\"$id\",\"values\":${std.json.encode(values)}}"
+    }
+    .Some(Request { method: 1, path: "/v1/manage", body, token: bearer.clone(), limit: 8388608 })
+}
+
+fn State.admin_reply(mut s: State, code: i32, data: str) {
+    if !s.net.admin.bound(s) { s.net.admin = Administration {}; return }
+    let saving = s.net.admin.page == .Saving
+    let done = false
+    if code == 200 && (try std.json.decode<ManageForm>(data)) is .Ok(form) {
+        if !saving && s.net.admin.load(form) { return }
+        done = saving && form.changed && form.sections.is_empty()
+    }
+    if code == 403 {
+        s.net.admin = Administration {}
+        s.refresh_manage_grants(false, "Your administration permissions changed.")
+        return
+    }
+    let q = s.net.admin
+    if !saving {
+        let before = q.notice.clone()
+        s.net.admin.reset(if before.is_empty() { "Couldn’t load server settings." } else { "$before Couldn’t load server settings." }, .Failed)
+        return
+    }
+    let id = q.sections[q.index].id.clone()
+    if code == 400 && !q.scan {
+        s.net.admin.page = .Edit
+        s.net.admin.notice = if id == "private-libraries" { "Check the storage limit. Use a size like 5 GB or leave it blank." } else { "Check the values and try again." }
+        return
+    }
+    let note = if done { if q.scan { "Scan requested." } else { "Server settings saved." } }
+        else if code == 409 { "Server settings changed. Review the new values." }
+        else if code == 429 { "The server is busy. Review the settings before trying again." }
+        else if q.scan { "Couldn’t confirm the scan request." }
+        else { "Couldn’t confirm the change. Check the current settings." }
+    if id == "default-theme" { s.net.update_look = true }
+    // Any 409 can represent a change to private upload defaults. All
+    // administration actions share a revision, even the server name.
+    if code == 409 || ((id == "permissions" || id == "private-libraries") && code != 429) {
+        s.net.admin = Administration {}
+        s.refresh_manage_grants(false, note)
+    } else { s.net.admin.reset(note) }
+}

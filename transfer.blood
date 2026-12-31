@@ -235,6 +235,11 @@ fn Connection.preferred(c: Connection, scope: str) -> str {
 }
 
 fn State.transfer_ready(s: State) -> bool {
+    !s.net.grants_stale && s.transfer_idle()
+}
+
+// A deferred catalog reload must still run while upload destinations are stale.
+fn State.transfer_idle(s: State) -> bool {
     s.online() && !s.net.personal_busy() && s.net.catalog_ready && s.net.progress.pending.is_none() && s.net.progress.problem.is_empty() &&
         s.net.edits.free() && s.net.collections.free() && s.net.work.free() && !s.net.opening() && !s.net.reload && s.net.decisions.checking.is_empty() &&
         s.net.save.is_none() && (s.mini.is_none() || !s.player.playing) && s.stream.handle == 0 && s.net.transfer.stage == .Closed

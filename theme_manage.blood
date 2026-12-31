@@ -84,7 +84,7 @@ fn ThemeDesk.load(mut q: ThemeDesk, form: ManageForm, admin: bool) -> GrantCheck
     for i in 1..form.sections.len() {
         let row = form.sections[i]
         if row.title.len() > 640 || row.actions.len() > 1 { return .Invalid }
-        let entry = InstalledTheme { name: if row.title.trim().is_empty() { "Untitled theme" } else { row.title.clone() } }
+        let entry = InstalledTheme { name: theme_label(row.title) }
         if !row.actions.is_empty() {
             let remove = row.actions[0]
             if !admin || remove.id != "remove" || !remove.destructive || remove.confirmation.trim().is_empty() ||
@@ -145,7 +145,7 @@ fn ThemeDesk.preview(mut q: ThemeDesk, form: ManageForm) -> bool {
     }
     q.colors = move pair
     q.nonce = form.revision.clone()
-    q.name = if row.title.trim().is_empty() { "Untitled theme" } else { row.title.clone() }
+    q.name = theme_label(row.title)
     q.warning = install.confirmation.clone()
     q.detail = row.detail.clone()
     q.page = .Preview

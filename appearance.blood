@@ -57,6 +57,8 @@ struct Sample {
     generated: bool = false
 }
 
+fn theme_label(name: str) -> str { if name.trim().is_empty() { "Untitled theme" } else { name.clone() } }
+
 fn Appearance.sample(a: Appearance, id: str, dark: bool) -> Sample {
     let key = if id.is_empty() { a.defaultTheme.clone() } else { id.clone() }
     for theme in a.themes {
@@ -65,7 +67,7 @@ fn Appearance.sample(a: Appearance, id: str, dark: bool) -> Sample {
         let .Some(paper) = rgb(swatch.background) else { break }
         let .Some(ink) = rgb(swatch.text) else { break }
         let .Some(accent) = rgb(swatch.accent) else { break }
-        return Sample { name: theme.name.clone(), colors: Palette { paper, ink, accent }, generated: swatch.generated }
+        return Sample { name: theme_label(theme.name), colors: Palette { paper, ink, accent }, generated: swatch.generated }
     }
     Sample { name: "Paper & Ink", colors: palette(dark) }
 }

@@ -1,0 +1,258 @@
+namespace pagehound_desktop
+
+priv fn admin_root() -> ui.Id { ui.key("window").child("page").child("administration") }
+
+priv fn AdminPage.top(page: AdminPage) -> bool { page == .Home || page == .Loading || page == .Failed }
+
+fn State.admin_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let q = s.net.admin
+    if q.page == .Saving || s.settings != .Appearance { return }
+    let root = admin_root()
+    let target = root.child(if q.page.top() { "Settings" } else { "Back" })
+    if q.page == .Closed {
+        target = if s.may_administer() && s.net.save.is_none() {
+            ui.key("window").child("page").child("settings").child("appearance").child("account").child("admin")
+        } else { s.review_trigger(.Theme) }
+    } else if q.page == .Pick {
+        let f = q.sections[q.index].fields[q.field]
+        for i in 0..f.choices.len() { if f.choices[i].value == q.draft[q.field] { target = root.child("option-$i") } }
+    } else if q.page == .Edit && q.sections[q.index].id == "general" && q.notice.is_empty() {
+        target = root.child("name")
+    }
+    s.form_target(target, mut cmds)
+}
+
+fn State.admin_event(mut s: State, event: AdminEvent, mut cmds: ui.Cmds<Msg>) {
+    let page = s.net.admin.page
+    if page == .Saving { return }
+    if page == .Closed {
+        if event is .Open && s.may_administer() && s.settings == .Appearance && s.preview.is_none() &&
+            !s.net.confirm_logout && !s.kept.confirm_reset && !s.net.loading() && !s.net.reload && s.net.save.is_none() &&
+            s.current.is_none() && s.net.transfer.stage == .Closed && s.net.account is .Some(a) {
+            s.net.admin = Administration { page: .Loading, actor: a.userId.clone(), origin: s.net.origin.clone(), server: s.net.server.clone() }
+            s.admin_focus(mut cmds)
+        }
+        return
+    }
+    if !s.net.admin.bound(s) || (event is .Back && page.top()) {
+        if s.net.job == .Admin {
+            s.net.request = 0
+            s.net.job = .Idle
+            s.net.retry = .Idle
+        } else if s.net.job == .Renew && s.net.retry == .Admin { s.net.retry = .NoResume }
+        s.net.admin = Administration {}
+        s.admin_focus(mut cmds)
+        return
+    }
+    let focus = s.net.admin.change(event)
+    if !focus.is_none() { s.form_target(focus, mut cmds) }
+    else if s.net.admin.page != page { s.admin_focus(mut cmds) }
+}
+
+priv fn Administration.change(mut q: Administration, event: AdminEvent) -> ui.Id {
+    let root = admin_root()
+    if event is .Back || (q.page == .Discard && event is .Discard) {
+        q.notice = ""
+        if q.page == .Edit && q.dirty() { q.page = .Discard }
+        else if q.page == .Edit || (q.page == .Discard && event is .Discard) {
+            q.draft = []
+            q.page = .Home
+            return root.child(q.sections[q.index].id)
+        } else {
+            let picking = q.page == .Pick
+            let scan = q.scan
+            q.page = .Edit
+            q.scan = false
+            if picking { return root.child(q.sections[q.index].fields[q.field].key) }
+            if scan { return root.child("Scan now…") }
+        }
+    } else if q.page == .Failed && event is .Retry {
+        q.reset("")
+    } else if q.page == .Home && event is .Section { id } {
+        for i in 0..q.sections.len() {
+            if q.sections[i].id != id { continue }
+            q.index = i
+            q.draft = []
+            for f in q.sections[i].fields { q.draft.push(f.value.clone()) }
+            q.notice = ""
+            q.page = .Edit
+            break
+        }
+    } else if q.page == .Edit || q.page == .Pick {
+        let part = q.sections[q.index]
+        for i in 0..part.fields.len() {
+            let f = part.fields[i]
+            if q.page == .Edit && event is .Field { key } && key == f.key {
+                if f.kind == "toggle" { q.draft[i] = if q.draft[i] == "1" { "0" } else { "1" } }
+                if f.kind == "choice" { q.page = .Pick; q.field = i }
+                q.notice = ""
+                return ui.Id.none()
+            }
+            if event is .Value { key, value } && key == f.key {
+                if q.page == .Edit && f.kind == "text" { q.draft[i] = value.clone(); q.notice = "" }
+                else if q.page == .Pick && q.field == i && f.offered_value(value) {
+                    q.draft[i] = value.clone()
+                    q.page = .Edit
+                    return root.child(f.key)
+                }
+                return ui.Id.none()
+            }
+        }
+        if q.page != .Edit { return ui.Id.none() }
+        if event is .Scan && part.scan && !q.dirty() { q.scan = true; q.notice = ""; q.page = .Review }
+        if event is .Review && q.dirty() {
+            for i in 0..q.draft.len() {
+                if q.sections[q.index].fields[i].kind == "text" { q.draft[i] = q.draft[i].trim().clone() }
+            }
+            q.notice = q.problem()
+            if !q.notice.is_empty() { return root.child("Back") }
+            q.page = .Review
+        }
+    } else if q.page == .Review && event is .Confirm {
+        q.page = .Saving
+    }
+    ui.Id.none()
+}
+
+priv fn ManageField.display(f: ManageField, value: str) -> str {
+    if f.kind == "toggle" { return enabled_label(value == "1") }
+    if f.kind == "choice" {
+        for item in f.choices { if item.value == value { return item.label.clone() } }
+        return "Choose…"
+    }
+    if f.key == "quota" && value.is_empty() { return "Unlimited" }
+    value.clone()
+}
+
+priv fn admin_icon(id: str) -> Glyph {
+    match id {
+        "library" => .Library
+        "analysis" => .Narration
+        "conversion" => .Convert
+        "default-theme" => .Appearance
+        "permissions" => .Author
+        "private-libraries" => .Lock
+        _ => .Settings
+    }
+}
+
+priv fn admin_editor(mut v: ui.View<Msg>, q: Administration, t: Palette, part: AdminSection) {
+    if !part.libraries.is_empty() { account_text(mut v, t, "libraries", part.libraries) }
+    if !part.policy.is_empty() || part.id == "default-theme" { account_text(mut v, t, "detail", part.detail) }
+    if part.id == "permissions" { account_text(mut v, t, "scope", "Reader defaults include guests. Shared permissions require library access.") }
+    for i in 0..part.fields.len() {
+        let f = part.fields[i]
+        let value = q.draft[i]
+        let msg = Msg.Admin { event: .Field { key: f.key.clone() } }
+        if f.kind == "toggle" { setting_toggle(mut v, t, f.key, f.label, msg, value == "1") }
+        else if f.kind == "text" {
+            v.text_box("label-$i", f.label, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            let key = f.key.clone()
+            let style = field_style(mut v, t)
+            v.field(f.key, "", value, style, |move text| { .Admin { event: .Value { key: key.clone(), value: move text } } })
+            v.describe_label(f.label)
+            v.on_key(.Enter, ui.Mods {}, .Admin { event: .Review })
+        } else {
+            let selected = f.display(value)
+            let hit = row_target(mut v, t)
+            hit.min_h = 48.0
+            v.row(f.key, hit) { mut v =>
+                activate(mut v, msg, "${f.label}, $selected")
+                v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text_box("name", f.label, .Fill, .Hug, v.style(type_style(t.ink, 17.0, ui.FACE_SEMIBOLD)))
+                    account_text(mut v, t, "current", selected)
+                }
+                v.text("arrow", "›", v.style(type_style(t.accent, 23.0)))
+                v.decorative()
+            }
+        }
+    }
+    if q.dirty() { action(mut v, t, "Review changes", .Admin { event: .Review }, true) }
+    else if part.scan { action(mut v, t, "Scan now…", .Admin { event: .Scan }) }
+}
+
+priv fn admin_options(mut v: ui.View<Msg>, q: Administration, t: Palette, f: ManageField) {
+    let hint = match f.key {
+        "processor" => "Auto tries NVIDIA first, then uses the CPU."
+        "jobs" => "Fewer jobs can help if playback slows down."
+        "bitrate" => "Match source uses the recording’s average bitrate."
+        "format" => "M4B copies appear under Editions."
+        "zip" => "You can create another archive after a download expires."
+        _ => ""
+    }
+    account_text(mut v, t, "hint", hint)
+    let ids: Vec<ui.Id> = []
+    for i in 0..f.choices.len() { ids.push(admin_root().child("option-$i")) }
+    for i in 0..f.choices.len() {
+        let item = f.choices[i]
+        let selected = item.value == q.draft[q.field]
+        v.row("option-$i", option_row(mut v, t, selected, 12.0)) { mut v =>
+            activate(mut v, .Admin { event: .Value { key: f.key.clone(), value: item.value.clone() } }, item.label)
+            v.describe_radio(selected)
+            focus_keys(mut v, ids, i)
+            v.text_box("name", item.label, .Fill, .Hug, v.style(type_style(t.ink, 17.0)))
+            if selected { glyph(mut v, "tick", .Tick, 20.0, t.accent); v.decorative() }
+        }
+    }
+}
+
+priv fn admin_review(mut v: ui.View<Msg>, q: Administration, t: Palette, part: AdminSection) {
+    if q.scan {
+        if !part.libraries.is_empty() { account_text(mut v, t, "libraries", part.libraries) }
+        action(mut v, t, "Scan now", .Admin { event: .Confirm }, true)
+        return
+    }
+    let activating = false
+    if !part.policy.is_empty() { account_text(mut v, t, "policy", part.detail) }
+    for i in 0..part.fields.len() {
+        let f = part.fields[i]
+        if q.draft[i] == f.value { continue }
+        if f.key == "enabled" && f.value == "0" && q.draft[i] == "1" { activating = true }
+        v.col("change-$i", ui.Box { gap: 5.0 }) { mut v =>
+            let before = f.display(f.value)
+            let after = if f.key == "enabled" && q.draft[i] == "1" { "On" } else { f.display(q.draft[i]) }
+            let label = if f.key == "quota" { "Private storage per account" } else { f.label.clone() }
+            v.text_box("label", label, .Fill, .Hug, v.style(type_style(t.ink, 16.0, ui.FACE_SEMIBOLD)))
+            account_text(mut v, t, "value", "$before → $after")
+        }
+    }
+    action(mut v, t, if activating { "Enable private libraries" } else { "Save changes" }, .Admin { event: .Confirm }, true)
+}
+
+fn admin_screen(mut v: ui.View<Msg>, s: State, t: Palette, margin: f32, width: f32) {
+    let q = s.net.admin
+    if q.page != .Saving { v.key(.Escape, ui.Mods {}, .Admin { event: .Back }) }
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(margin, 0.0), style: v.style(ui.Style { bg: .Some(t.paper) }) }) { mut v =>
+        form_tabs(mut v)
+        v.scroll("administration", ui.Box { w: .Fixed { pt: std.num.min<f32>(width, 600.0) }, h: .Fill,
+            pad: ui.Insets.xy(0.0, 22.0), gap: 12.0 }) { mut v =>
+            if q.page != .Saving { action(mut v, t, if q.page.top() { "Settings" } else { "Back" }, .Admin { event: .Back }) }
+            if q.waiting() {
+                account_text(mut v, t, "pending", if q.page == .Loading { "Loading server settings…" } else { "Sending changes…" })
+                v.describe_live_polite()
+                return
+            }
+            let title = match q.page {
+                .Edit => q.sections[q.index].title.clone()
+                .Pick => q.sections[q.index].fields[q.field].label.clone()
+                .Review => if q.scan { "Scan libraries?" } else { q.sections[q.index].title.clone() }
+                .Discard => "Discard your changes?"
+                _ => "Administration"
+            }
+            v.text_box("title", title, .Fill, .Hug, v.style(type_style(t.ink, 30.0, ui.FACE_USER)))
+            v.describe_heading()
+            if !q.notice.is_empty() { account_text(mut v, t, "notice", q.notice); v.describe_live_polite() }
+            if q.page == .Home {
+                for part in q.sections {
+                    settings_action(mut v, t, part.id, part.title, admin_icon(part.id), .Admin { event: .Section { id: part.id.clone() } })
+                }
+            }
+            if q.page == .Failed { action(mut v, t, "Try again", .Admin { event: .Retry }, true) }
+            if q.page == .Edit { admin_editor(mut v, q, t, q.sections[q.index]) }
+            if q.page == .Pick { admin_options(mut v, q, t, q.sections[q.index].fields[q.field]) }
+            if q.page == .Review { admin_review(mut v, q, t, q.sections[q.index]) }
+            if q.page == .Discard { action(mut v, t, "Discard", .Admin { event: .Discard }, true) }
+        }
+        if s.mini.is_some() { minimized_player(mut v, s, t, width) }
+    }
+}

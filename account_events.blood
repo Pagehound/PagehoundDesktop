@@ -130,6 +130,7 @@ fn State.return_to_shelf(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn State.account_event(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if msg is .Admin { event } { s.admin_event(event, mut cmds); return true }
     if msg is .Themes { event } { s.theme_event(event, mut cmds); return true }
     if msg is .ImportEpub { event } { s.import_event(event, mut cmds); return true }
     if msg is .Invite { event } { s.invite_event(event, mut cmds); return true }
@@ -465,6 +466,10 @@ fn State.update_client(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         let .Some(action) = s.form_input(move msg, mut cmds) else { return }
         msg = move action
     }
+    if s.net.admin.page != .Closed {
+        if msg is .Quit { s.net.leave_admin() }
+        else if !(msg is .Admin || msg is .Poll || msg is .Tick || (s.mini.is_some() && (msg is .Play || msg is .Skip))) { return }
+    }
     if s.net.themes.page != .Closed {
         if msg is .Quit { s.net.leave_themes() }
         else if !(msg is .Themes || msg is .Poll || msg is .Tick || (s.mini.is_some() && (msg is .Play || msg is .Skip))) { return }
@@ -768,6 +773,7 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     }
     if (s.online() || s.local.loaded) && (reindex || (leaving && !s.online())) { s.queue_covers() }
     if old != 0 && old != s.net.request { HTTPS.drop(old) }
+    let admin_page = s.net.admin.page
     let theme_page = s.net.themes.page
     let import_page = s.net.importer.page
     let invite_page = s.net.invitation.page
@@ -776,6 +782,7 @@ fn State.dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { H
     let comparing = s.net.decisions.comparing || s.net.opening() || (s.net.decisions.comparison.is_some() && !s.net.edits.free()) ||
         !s.net.decisions.checking.is_empty() && !s.net.decisions.failed
     s.pump(poll)
+    if s.net.admin.page != admin_page { s.admin_focus(mut cmds) }
     if s.net.themes.page != theme_page { s.theme_focus(mut cmds) }
     if s.net.importer.page != import_page { s.import_focus(mut cmds) }
     if s.net.invitation.page != invite_page && s.net.invitation.page != .Closed {

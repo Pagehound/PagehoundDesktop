@@ -190,6 +190,10 @@ bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certific
 mkdir "$dir/art" "$dir/art-other"
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound image editor' --timeout 90
-# Run last. These clients intentionally split, rejoin and rename the seeded work.
+# These clients intentionally split, rejoin and rename the seeded work.
 bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
     -- tools/blood-linux test -k 'disposable Pagehound edition management' --timeout 90
+# Run last because these tests change server defaults and activate private libraries.
+mkdir "$dir/admin" "$dir/admin-other"
+bwrap --bind / / --dev /dev --ro-bind "$dir/cert.pem" /etc/ssl/certs/ca-certificates.crt \
+    -- tools/blood-linux test -k 'disposable Pagehound server administration' --timeout 100
