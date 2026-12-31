@@ -238,10 +238,19 @@ static int fetch(Transfer *r) {
             if (ms > 11644473600000ULL) r->server_ms = ms - 11644473600000ULL;
         }
     }
+    int exact_length = 0;
     if (code == 206 && *r->range) {
         r->span_ok = unique_header(req, WINHTTP_QUERY_CONTENT_RANGE, r->expected);
         r->tag_ok = unique_header(req, WINHTTP_QUERY_ETAG, r->tag);
         if (!r->span_ok || !r->tag_ok) { status = RANGE_INVALID; goto end; }
+        if (!r->save && !absent_header(req, WINHTTP_QUERY_CONTENT_LENGTH)) {
+            char count[32];
+            snprintf(count, sizeof count, "%zu", r->limit);
+            if (!unique_header(req, WINHTTP_QUERY_CONTENT_LENGTH, count) ||
+                !absent_header(req, WINHTTP_QUERY_TRANSFER_ENCODING) ||
+                !absent_header(req, WINHTTP_QUERY_CONTENT_ENCODING)) { status = RANGE_INVALID; goto end; }
+            exact_length = 1;
+        }
     }
     if (code == (*r->range ? 206 : 200)) {
         do {
@@ -252,6 +261,9 @@ static int fetch(Transfer *r) {
                 goto end;
             }
         } while (n);
+        // WinHTTP can report a clean EOF even after only part of the
+        // declared range arrived. Retry the block from its original offset.
+        if (exact_length && r->length < r->limit) { status = TRANSFER_RETRY; goto end; }
     }
     status = code > 0 ? (int)code : -1;
 end:

@@ -72,21 +72,27 @@ class RangeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body[:800])
             time.sleep(23)  # The production deadline is 20 seconds.
             return
-        if scenario == "dropped" and first == 0 and attempt == 1:
+        if scenario in ("dropped", "empty") and first == 0 and attempt == 1:
             # Simulate a broken connection after a valid partial header.
-            body = body[:800]
+            body = body[:800] if scenario == "dropped" else b""
         self.wfile.write(body)
 
 
 with loopback(root, RangeHandler) as port:
     env = dict(os.environ, PAGEHOUND_RANGE_PORT=str(port),
                PAGEHOUND_RANGE_BYTES=str(len(audio)), PAGEHOUND_EPUB_BYTES=str(len(epub)))
-    subprocess.run(sys.argv[2:], check=True, env=env)
+    try:
+        subprocess.run(sys.argv[2:], check=True, env=env)
+    except subprocess.CalledProcessError:
+        print("Range fixture requests by scenario and byte offset", attempts, flush=True)
+        raise
 
 assert not failures, failures
 for name in ("whole", "total", "changed", "short", "duplicate", "cancel"):
     assert attempts[name, 0] == 1, attempts
-assert attempts["timeout", 0] == 2 and attempts["dropped", 0] == 2 and attempts["offline", 0] == 3, attempts
+for name in ("timeout", "dropped", "empty"):
+    assert attempts[name, 0] == 2, attempts
+assert attempts["offline", 0] == 3, attempts
 
 spans = [start for name, start in attempts if name == "e"]
 assert 0 in spans and all(start % 262144 == 0 and attempts["e", start] == 1 for start in spans)
